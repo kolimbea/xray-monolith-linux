@@ -1,4 +1,4 @@
-NATIVE UPSCALING BINARIES COMPATIBILITY PATCH - 0.73
+NATIVE UPSCALING BINARIES COMPATIBILITY PATCH - 0.731
 https://github.com/brodrigz/xray-monolith
 
 INSTALL
@@ -8,7 +8,7 @@ INSTALL
 3. Install this ZIP through MO2:
    - Page 1: leave the required SSS 23.5 option checked.
    - Page 2: choose your installed Atmospherics version, or None.
-     The RC8 and RC8.1 choices work with whatever options you
+     The RC8 and RC8.2 choices work with whatever options you
      picked in the Atmospherics installer.
    - Page 3: select only the add-ons you have installed.
 4. Enable this patch BELOW SSS, Atmospherics and any other shader mods
@@ -36,9 +36,9 @@ Better Beef's NVGs (.19):
   Put its patches below its main files, and this compatibility patch last.
   Clear the shader cache through the launcher after changing NVG mods.
 
-Glossy Puddles Overhaul v2.6 (Erandis):
+Glossy Puddles Overhaul v2.7 (Erandis):
   Select only if the original mod is installed and enabled.
-  Requires Glossy Puddles v2.6; with older versions the game fails to
+  Requires Glossy Puddles v2.7; with older versions the game fails to
   compile shaders. Update Glossy Puddles first.
   The patch picks the matching version from your Atmospherics choice:
     Atmospherics RC8.x                 -> Glossy Puddles "PBR Shader Based Weathers"
@@ -48,14 +48,23 @@ Glossy Puddles Overhaul v2.6 (Erandis):
 ATMOSPHERICS
 ------------
 Supported: stock GAMMA Atmospherics (2.68.93 Hotfix 3), 2.69 RC8 hotfix 4
-and 2.69 RC8.1. RC7.x and earlier RC8 hotfixes are no longer supported.
+and 2.69 RC8.2. RC7.x, RC8.1 and earlier RC8 hotfixes are no longer
+supported.
 
-RC8.1 dithers some lighting data with noise that changes every frame. With
-DLSS / FSR on, the RC8.1 choice holds that noise still, since the upscaler
+RC8.2 dithers some lighting data with noise that changes every frame. With
+DLSS / FSR on, the RC8.2 choice holds that noise still, since the upscaler
 shows it as grain:
   - material data on hands, weapons, foliage and other PBR objects
   - hand and weapon screen-space shadows, from the sun and from lights
-With the upscaler off, RC8.1 is unchanged.
+With the upscaler off, RC8.2 is unchanged.
+
+WHAT'S NEW IN 0.731
+-------------------
+- Same Native Upscaling Binaries as 0.73; only this patch changes.
+- Atmospherics RC8.2 replaces the RC8.1 choice, with the same fixes.
+  RC8 hotfix 4 stays supported.
+- Glossy Puddles v2.7 (required; older versions fail to compile shaders
+  with RC8.2).
 
 WHAT'S NEW IN 0.73
 ------------------

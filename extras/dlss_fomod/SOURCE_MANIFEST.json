@@ -11,12 +11,12 @@
   ],
   "atmos_sources": [
     {
-      "version": "2.69 RC8.1",
+      "version": "2.69 RC8.2",
       "file": "deffer_impl_flat.ps",
       "archive_member": "In common/gamedata/shaders/r3/deffer_impl_flat.ps",
       "original_sha256": "6a9054005cac185ace066623d4e54182df97fe81ceee2a5180c8d8c1a75dc35e",
       "original_sha256_lf": "829b2657ef5882bce7da7d60be2f3bb3600444531e09c314af5db6e212168e98",
-      "component": "atmos_rc81",
+      "component": "atmos_rc82",
       "patched_from": "extras/dlss_gamma/gamedata/shaders/r3/deffer_impl_flat.ps",
       "patched_sha256": "10b9272bbcbdee1d6af5c40a75097999d5a2dad3fd73ba700a0e87254d234fe8"
     },
@@ -28,11 +28,11 @@
       "original_sha256_lf": "042ee6b4a495c8d49205bf1b7d28f7afb13fbcec998af12240bcbed6bb727344",
       "component": "atmos_rc8",
       "patched_from": "extras/dlss_gamma/gamedata/shaders/r3/deffer_impl_flat.ps",
-      "note": "differs from RC8.1's file by one comment line; installs the same patched file",
+      "note": "differs from RC8.2's file by one comment line; installs the same patched file",
       "patched_sha256": "10b9272bbcbdee1d6af5c40a75097999d5a2dad3fd73ba700a0e87254d234fe8"
     },
     {
-      "version": "2.69 RC8.1",
+      "version": "2.69 RC8.2",
       "file": "deffer_grass.vs",
       "archive_member": "In common/gamedata/shaders/r3/deffer_grass.vs",
       "original_sha256": "7102c426c2735384d78b5732d2ff54ac8700eb6907b8f2368662056b7e094a2c",
@@ -43,24 +43,24 @@
       "patched_sha256": "45b19e2717642a11c4139803779684edb2adbc5cf47764ba887cf3d77e5d855c"
     },
     {
-      "version": "2.69 RC8.1",
+      "version": "2.69 RC8.2",
       "file": "atmos_hud_mtl.h",
       "archive_member": "In common/gamedata/shaders/r3/atmos_hud_mtl.h",
       "original_sha256": "ec235d46be13a66de0d552cc95e5f4c3026a090377dfa0255fcc7b4317259032",
       "original_sha256_lf": "ec235d46be13a66de0d552cc95e5f4c3026a090377dfa0255fcc7b4317259032",
-      "component": "atmos_rc81",
-      "patched_from": "extras/dlss_fomod/atmos_rc81/gamedata/shaders/r3/atmos_hud_mtl.h",
+      "component": "atmos_rc82",
+      "patched_from": "extras/dlss_fomod/atmos_rc82/gamedata/shaders/r3/atmos_hud_mtl.h",
       "patched": "per-frame noise held still while dlss_params.x is set",
       "patched_sha256": "d8d93a46623482c10688d6517d4ba2a3f6a3ef40c61d33bc1ce961f6fe853db8"
     },
     {
-      "version": "2.69 RC8.1",
+      "version": "2.69 RC8.2",
       "file": "screenspace_shadows.h",
       "archive_member": "In common/gamedata/shaders/r3/screenspace_shadows.h",
       "original_sha256": "109a4b42e9148f6d04b2670949e7a99f05a1655990a80718a5868ae05af4592b",
       "original_sha256_lf": "8163a5dd1be862ab16eb2e2f54b13aab57d1622ee84d6bcc53a9f6ae1731f673",
-      "component": "atmos_rc81",
-      "patched_from": "extras/dlss_fomod/atmos_rc81/gamedata/shaders/r3/screenspace_shadows.h",
+      "component": "atmos_rc82",
+      "patched_from": "extras/dlss_fomod/atmos_rc82/gamedata/shaders/r3/screenspace_shadows.h",
       "patched": "per-frame noise held still while dlss_params.x is set",
       "patched_sha256": "cf40226fee46a36af67c98c9a61be7698ed57e36a6de7bc657da6269abb45529"
     }
@@ -104,9 +104,9 @@
         "patched_sha256": "4a01f6e42cbb8b6236c61e305cbf725ca5f645492daab6391effde84f4ca7950"
       },
       {
-        "component": "better_beefs_atmos_rc81",
+        "component": "better_beefs_atmos_rc82",
         "file": "combine_2_naa.ps",
-        "source": "Atmospherics 2.69 RC8.1/In common/gamedata/shaders/r3/combine_2_naa.ps",
+        "source": "Atmospherics 2.69 RC8.2/In common/gamedata/shaders/r3/combine_2_naa.ps",
         "original_sha256": "e05bd6f12af124e96ed4c7a0356426939a6e5f6d70fcd0e101f82a2973bd380c",
         "original_sha256_lf": "c61242d4f0af13fded77019c402be3922056254345cf3d2ee6d0500b8e59c51a",
         "patched_sha256": "efaae539759b518aa34d7f0a9d8faa88837a8b33748128048574c5342b30a6f5"
@@ -114,13 +114,13 @@
     ]
   },
   "glossy_puddles": {
-    "source_package": "Glossy Puddles Overhaul v2.6 - Erandis",
-    "source_archive_sha256": "4ebceaa4ac2d113078a2be582b7327537417d020169893ed4174d3af55bd403e",
+    "source_package": "Glossy Puddles Overhaul v2.7 - Erandis",
+    "source_archive_sha256": "917a0c1a0b0fc27ba76b2c6450b494eb7fd17f4868eb02125132918ecb174b03",
     "files": [
       {
         "component": "glossy_puddles_pbr",
         "file": "deffer_impl_flat.ps",
-        "source": "Glossy Puddles v2.6 - PBR Puddles - Erandis\\gamedata\\shaders\\r3\\deffer_impl_flat.ps",
+        "source": "Glossy Puddles v2.7 - PBR Puddles - Erandis\\gamedata\\shaders\\r3\\deffer_impl_flat.ps",
         "original_sha256": "5e639c00af151a108997c64f770bbde5525bab435215ff453afe0f0070fe1c61",
         "original_sha256_lf": "c89a9a2cadf093ddc4073d0007bd90f6d662587c167b483b4f212e55b890cfb0",
         "patched_sha256": "5d12ef43a6c5aa90ca57930d923158fcefc76c2dfee3f0eeec87317210125e0a"
@@ -128,7 +128,7 @@
       {
         "component": "glossy_puddles_sss",
         "file": "deffer_impl_flat.ps",
-        "source": "Glossy Puddles v2.6 - SSS Puddles - Erandis\\gamedata\\shaders\\r3\\deffer_impl_flat.ps",
+        "source": "Glossy Puddles v2.7 - SSS Puddles - Erandis\\gamedata\\shaders\\r3\\deffer_impl_flat.ps",
         "original_sha256": "258acc8599ce279cef88e6e22fe38a848148be21c266ec6b6fdea2fb6c1faf98",
         "original_sha256_lf": "d7551a92232181b9f254f706e77767f07ef4fefcbbdf69ac87a1d5a65307ca96",
         "patched_sha256": "0f983de74775dfab546d84ea46278f92f4c948acdfca101b892421fa4e0606aa"
@@ -139,8 +139,8 @@
     "archive": "Atmospherics 2.69 RC8 hotfix 4.7z",
     "sha256": "dc67abab9d864ac85dc35e38c27addd703090561e52af9e4cd143e06dfaa6596"
   },
-  "atmos_rc81_archive": {
-    "archive": "Atmospherics 2.69 RC8.1.7z",
-    "sha256": "c183324cd91fea0db7788de5f154beaa72c288ed7cf5de3d0351967a5c5763a7"
+  "atmos_rc82_archive": {
+    "archive": "Atmospherics 2.69 RC8.2.7z",
+    "sha256": "b271c6bbaf5ea21f144bc262d0bedbb1932da8b96746f80e73d8618405fd30c7"
   }
 }

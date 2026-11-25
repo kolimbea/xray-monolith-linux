@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://qconsulting.ca/fo3/ModConfig5.0.xsd">
-  <moduleName>Native Upscaling Binaries Compatibility Patch - 0.73</moduleName>
+  <moduleName>Native Upscaling Binaries Compatibility Patch - 0.731</moduleName>
   <requiredInstallFiles>
     <folder source="docs" destination="DLSS Compatibility - Instructions" priority="0" />
   </requiredInstallFiles>
@@ -71,11 +71,11 @@ Keep only one Atmospherics version enabled.</description>
               <description>Choose this for Atmospherics 2.69 RC8,
 with any sunshaft, AO, fog, horizon, IL and SSR options picked in its installer.
 
-For RC8.1, choose the next option. RC7.x is no longer supported.
+For RC8.2, choose the next option. RC7.x and RC8.1 are no longer supported.
 
 Keep only one Atmospherics version enabled.</description>
               <files>
-                <!-- RC8 hotfix 4's deffer_impl_flat.ps differs from RC8.1's by one comment line. -->
+                <!-- RC8 hotfix 4's deffer_impl_flat.ps differs from RC8.2's by one comment line. -->
                 <folder source="components\atmos_rc8\gamedata" destination="gamedata" priority="100" />
                 <file source="selections\atmos_rc8.txt" destination="DLSS Compatibility - Instructions\Selected Atmospherics.txt" priority="0" />
               </files>
@@ -87,17 +87,17 @@ Keep only one Atmospherics version enabled.</description>
                 <type name="Optional" />
               </typeDescriptor>
             </plugin>
-            <plugin name="Atmospherics 2.69 RC8.1">
-              <description>Choose this for Atmospherics 2.69 RC8.1,
+            <plugin name="Atmospherics 2.69 RC8.2">
+              <description>Choose this for Atmospherics 2.69 RC8.2,
 with any sunshaft, AO, fog, horizon, IL and SSR options picked in its installer.
 
 Keep only one Atmospherics version enabled.</description>
               <files>
-                <folder source="components\atmos_rc81\gamedata" destination="gamedata" priority="100" />
-                <file source="selections\atmos_rc81.txt" destination="DLSS Compatibility - Instructions\Selected Atmospherics.txt" priority="0" />
+                <folder source="components\atmos_rc82\gamedata" destination="gamedata" priority="100" />
+                <file source="selections\atmos_rc82.txt" destination="DLSS Compatibility - Instructions\Selected Atmospherics.txt" priority="0" />
               </files>
               <conditionFlags>
-                <flag name="dlss_atmos_rc81">On</flag>
+                <flag name="dlss_atmos_rc82">On</flag>
                 <flag name="dlss_weather_family">pbr</flag>
               </conditionFlags>
               <typeDescriptor>
@@ -138,14 +138,14 @@ Leave unchecked for stock GAMMA / stock Beef's NVG.</description>
                 <type name="Optional" />
               </typeDescriptor>
             </plugin>
-            <plugin name="Glossy Puddles Overhaul v2.6 compatibility">
-              <description>Select if Glossy Puddles Overhaul v2.6 (Erandis) is installed.
+            <plugin name="Glossy Puddles Overhaul v2.7 compatibility">
+              <description>Select if Glossy Puddles Overhaul v2.7 (Erandis) is installed.
 Keeps its puddles and footstep ripples and adds the ground motion vectors DLSS / FSR need.
 
 Matches the Atmospherics choice on page 2:
 - Atmospherics RC8.x: for "PBR Shader Based Weathers" in Glossy Puddles.
 - Otherwise: for "SSS Based Weathers" in Glossy Puddles.
-Requires Glossy Puddles v2.6; older versions fail to compile shaders.
+Requires Glossy Puddles v2.7; older versions fail to compile shaders.
 
 Keep the original Glossy Puddles mod enabled, above this patch.</description>
               <files>
@@ -174,14 +174,14 @@ Keep the original Glossy Puddles mod enabled, above this patch.</description>
           <folder source="components\better_beefs_atmos_rc8\gamedata" destination="gamedata" priority="300" />
         </files>
       </pattern>
-      <!-- RC8.1's combine_2_naa.ps has its own debanding, dither and bloom. -->
+      <!-- RC8.2's combine_2_naa.ps has its own debanding, dither and bloom. -->
       <pattern>
         <dependencies operator="And">
-          <flagDependency flag="dlss_atmos_rc81" value="On" />
+          <flagDependency flag="dlss_atmos_rc82" value="On" />
           <flagDependency flag="dlss_better_beefs" value="On" />
         </dependencies>
         <files>
-          <folder source="components\better_beefs_atmos_rc81\gamedata" destination="gamedata" priority="300" />
+          <folder source="components\better_beefs_atmos_rc82\gamedata" destination="gamedata" priority="300" />
         </files>
       </pattern>
       <!-- Glossy Puddles replaces deffer_impl_flat.ps; one version per weather family. -->

@@ -19,17 +19,17 @@ removed overrides remain in git history if the GTAO noise offset is ever
 needed again.
 
 extras/dlss_fomod/sss235 contains SSS 23.5's deffer_impl_flat.ps with motion
-vectors, installed by the mandatory base component. The RC8 hotfix 4 and RC8.1
-choices replace it with Atmospherics' version at priority 100; RC8.1 also gets
-two RC8.1 headers (see ATMOSPHERICS). WearableDevices is installed
+vectors, installed by the mandatory base component. The RC8 hotfix 4 and RC8.2
+choices replace it with Atmospherics' version at priority 100; RC8.2 also gets
+two RC8.2 headers (see ATMOSPHERICS). WearableDevices is installed
 only when selected, with priority 200.
 
 The Better Beef's checkbox installs its three shader overrides at priority
-200. When combined with RC8 hotfix 4 or RC8.1, a conditional priority-300 merge
+200. When combined with RC8 hotfix 4 or RC8.2, a conditional priority-300 merge
 replaces only combine_2_naa.ps. With the checkbox off, none of these overrides is installed.
 
 The flat extras/dlss_gamma payload is retained for existing release
-workflows; its deffer_impl_flat.ps is the Atmospherics RC8.1 version.
+workflows; its deffer_impl_flat.ps is the Atmospherics RC8.2 version.
 Use tools/dlss/package_compatibility.py to build the multi-variant FOMOD.
 
 BASE SOURCES
@@ -56,52 +56,55 @@ Atmospherics_GAMMA_2.68.93_hotfix3.7z. It does not supply deffer_impl_flat.ps,
 so its choice retains the SSS base. Its separate sky shader includes
 night_vision.h, which is why the existing header remains in the shared base.
 
-Atmospherics 2.69 RC8 hotfix 4 and RC8.1 are the 2.69 choices since 0.73;
-RC7.x and earlier RC8 hotfixes are no longer supported. Both work with every
+Atmospherics 2.69 RC8 hotfix 4 and RC8.2 are the 2.69 choices since 0.731
+(0.73 had RC8.1); RC7.x, RC8.1 and earlier RC8 hotfixes are no longer supported. The files
+below were first audited on RC8.1; RC8.2's deffer_impl_flat.ps,
+deffer_grass.vs, atmos_hud_mtl.h, screenspace_shadows.h and combine_2_naa.ps
+are byte-identical to RC8.1's, so the hashes recorded for them are unchanged. Both work with every
 sunshaft, AO, fog, horizon, IL and SSR option in their installers, since none
 of those files is touched.
 
-atmos_rc8 / atmos_rc81 deffer_impl_flat.ps (extras/dlss_gamma):
-  Start with RC8.1's "In common" file, newlines normalized. Add the
+atmos_rc8 / atmos_rc82 deffer_impl_flat.ps (extras/dlss_gamma):
+  Start with RC8.2's "In common" file, newlines normalized. Add the
   motion-vector header and assign O.velocity before returning. RC8 hotfix 4's
-  file differs from RC8.1's only by one comment line, so both choices install
+  file differs from RC8.2's only by one comment line, so both choices install
   this one.
 
-RC8.1 dithers several values with noise that changes over time, which only an
+RC8.2 dithers several values with noise that changes over time, which only an
 accumulating TAA hides. DLSS and FSR are not denoisers: noise in their inputs
 shows as grain or shimmer, most on the HUD, where SSS rejects most history
-while the weapon sways. The atmos_rc81 component (extras/dlss_fomod/atmos_rc81)
-replaces two RC8.1 headers. Each change applies only while dlss_params.x is
-set (DLSS / FSR active in the main view), so RC8.1 renders as shipped otherwise.
+while the weapon sways. The atmos_rc82 component (extras/dlss_fomod/atmos_rc82)
+replaces two RC8.2 headers. Each change applies only while dlss_params.x is
+set (DLSS / FSR active in the main view), so RC8.2 renders as shipped otherwise.
 
-atmos_rc81/atmos_hud_mtl.h:
-  Start with RC8.1's "In common" file. Include dlss_contract.h. Add
+atmos_rc82/atmos_hud_mtl.h:
+  Start with RC8.2's "In common" file. Include dlss_contract.h. Add
   atmos_code_dither, 0.5 under the upscaler and atmos_code_noise otherwise,
   and use it for the material codes packed into the albedo's low bits
   (metalness, translucency, grass AO). The cloth flag uses a 0.5 threshold
   under the upscaler instead of a noise threshold. The codes are then rounded
   (30-31 levels, 4 for grass AO) rather than dithered. atmos_code_noise itself
-  is unchanged, so RC8.1's blood decals keep their temporal dither (see below).
+  is unchanged, so RC8.2's blood decals keep their temporal dither (see below).
 
-atmos_rc81/screenspace_shadows.h:
-  Start with RC8.1's "In common" file. Include dlss_contract.h. Under the
+atmos_rc82/screenspace_shadows.h:
+  Start with RC8.2's "In common" file. Include dlss_contract.h. Under the
   upscaler, HUD pixels use the interleaved-gradient ray offset without its
   time term, and atmos_sss_point_hud (light shadows on the HUD, lit directly
   with no history) uses a still interleaved gradient instead of per-frame
-  white noise. World pixels keep RC8.1's noise, which SSS accumulates.
+  white noise. World pixels keep RC8.2's noise, which SSS accumulates.
 
-RC8.1's own jitter handling needs no change: ssfx_jitter carries the
-upscaler's clip-space jitter in these binaries, and RC8.1 removes it the same
+RC8.2's own jitter handling needs no change: ssfx_jitter carries the
+upscaler's clip-space jitter in these binaries, and RC8.2 removes it the same
 way it removes SSS's TAA jitter.
 
-RC8.1 adds its own deffer_grass.vs, which the base component's version
-overrides: RC8.1's drops our previous-frame wave (wave_prev / dir2D_prev) and
+RC8.2 adds its own deffer_grass.vs, which the base component's version
+overrides: RC8.2's drops our previous-frame wave (wave_prev / dir2D_prev) and
 the upscaler jitter on swaying grass, and adds a per-blade direction in M2.xy
 that its deffer_grass.ps uses for the fake up normal (falling back to a fixed
 (1, 0) when M2.xy is zero). The base deffer_grass.vs writes the same M2.xy.
 Every other grass pixel shader in the supported stacks reads only M2.z.
 
-RC8.1's effects_wallmark_blood.ps reads ssfx_upscaling_setup (SSS 24's engine
+RC8.2's effects_wallmark_blood.ps reads ssfx_upscaling_setup (SSS 24's engine
 constant: upscaler 0 off / 1 FSR / 2 DLSS, then render scale) to choose
 temporally varying dither for blood decals. These binaries bind it since 0.73.
 Its other shaders read ssfx_timedelta, volume_range and s_patched_normal,
@@ -125,8 +128,10 @@ glossy_puddles_pbr / glossy_puddles_sss deffer_impl_flat.ps:
   its settings_screenspace_PUDDLES.h also declares it.
 
 Older versions are not supported: v2.5's pbr_brdf_terrain.h uses
-ALBEDO_AMOUNT, which RC8.1 no longer defines, so 35 RC8.1 shaders fail to
-compile with it, with or without this patch.
+ALBEDO_AMOUNT, which RC8.1 and later no longer define, so 35 RC8.1 shaders
+fail to compile with it, with or without this patch. v2.6's
+pbr_brdf_terrain.h replaces RC8.2's, which brings in terrain_bump_share, so
+RC8.2's rain_patch_normal.ps (all three variants) fails to compile with it.
 
 v2.6 supports RC8.1 (its PBR terrain files are rebuilt for RC8.1's PBR
 terrain textures, adding gp_terrain_pbr.h, shadow_direct_terrain.vs and a
@@ -135,10 +140,16 @@ tint fed by a new shader bus lane (bus_emission_afterglow, from
 glossy_puddles_afterglow_mcm.script in its new Common folder) and include
 the new gp_prank.h (a debug colouring, 0 unless its "I didn't read" installer
 option sets it). The patched files now start from v2.6, so they need v2.6
-installed (gp_prank.h and G_PUDDLES_AFTERGLOW_DAMP are v2.6's). Its terrain
-shaders keep their motion vectors.
+or later installed (gp_prank.h and G_PUDDLES_AFTERGLOW_DAMP are v2.6's). Its
+terrain shaders keep their motion vectors.
 
-Every Atmospherics choice sets dlss_weather_family: pbr for RC8.1, sss
+v2.7 supports RC8.2: it updates the PBR Puddles terrain files
+(deffer_terrain_high_flat_d.ps, gp_terrain_pbr.h, pbr_brdf_terrain.h,
+settings_screenspace_PUDDLES.h, also in the RC3 folder). Both
+deffer_impl_flat.ps files are byte-identical to v2.6's, so the patched
+files and their recorded hashes are unchanged.
+
+Every Atmospherics choice sets dlss_weather_family: pbr for RC8.2, sss
 otherwise. With the checkbox on, a conditional install at priority 250 picks
 the matching file. Its other files (scripts, terrain shader, SSR header) keep
 motion vectors or touch nothing this patch overrides and are not included.
@@ -190,10 +201,10 @@ better_beefs_atmos_rc8/combine_2_naa.ps:
   the same Better Beef's LUT-mask condition. Only installed when BOTH RC8
   hotfix 4 and Better Beef's are selected.
 
-better_beefs_atmos_rc81/combine_2_naa.ps:
-  Start with Atmospherics RC8.1's "In common" file, newlines normalized.
+better_beefs_atmos_rc82/combine_2_naa.ps:
+  Start with Atmospherics RC8.2's "In common" file, newlines normalized.
   Add the same Better Beef's LUT-mask condition around ssfx_lut_pp, keeping
-  RC8.1's debanding, dither and bloom. Only installed when BOTH RC8.1 and
+  RC8.2's debanding, dither and bloom. Only installed when BOTH RC8.2 and
   Better Beef's are selected.
 
 The original mod remains responsible for its generation shaders, settings
@@ -227,6 +238,15 @@ updating this provenance and the stated compatibility versions deliberately.
 
 STATUS
 ------
+0.731: compatibility patch only, for the same 0.73 binaries. The RC8.1
+choice becomes RC8.2 and the RC8.1 one is removed: RC8.2's five files this
+patch starts from are byte-identical to RC8.1's, so the components move
+unchanged. Glossy Puddles moves to v2.7, since v2.6's pbr_brdf_terrain.h
+breaks RC8.2's rain_patch_normal.ps. Checked with fxc on RC8.2 with the
+Atmos feature set: the same shaders pass as on RC8.1, and Glossy Puddles
+v2.7 PBR (with its Atmos SSR files) adds no failure on RC8.2 or RC8 hotfix 4.
+Not installed through MO2 or played on RC8.2.
+
 0.73: Atmospherics RC8.1 is added and the RC7 choice removed; RC8 stays as
 RC8 hotfix 4. Glossy Puddles moves to v2.6. The RC8.1 choice also holds RC8.1's
 per-frame material and HUD shadow noise still under DLSS / FSR. Checked with

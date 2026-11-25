@@ -2,7 +2,7 @@
 <fomod>
   <Name>Native Upscaling Binaries Compatibility Patch</Name>
   <Author>bepis</Author>
-  <Version>0.73</Version>
+  <Version>0.731</Version>
   <Description>Requires SSS 23.5 and Native Upscaling Binaries 0.73.</Description>
   <Website>https://github.com/brodrigz/xray-monolith</Website>
 </fomod>
