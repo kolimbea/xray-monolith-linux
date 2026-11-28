@@ -7,7 +7,7 @@ namespace xrvk
 void not_implemented(const char* what)
 {
     Msg("! vk: %s not implemented", what);
-    FlushLog();
+    xrLogger::FlushLog();
     Debug.fatal(DEBUG_INFO, "Vulkan renderer: %s is not implemented yet", what);
     abort(); // fatal does not return; keeps [[noreturn]] honest if it ever did
 }
@@ -22,7 +22,7 @@ namespace
 void engine_log(const char* line)
 {
     Msg("%s", line);
-    FlushLog();
+    xrLogger::FlushLog();
 }
 struct LogHook
 {

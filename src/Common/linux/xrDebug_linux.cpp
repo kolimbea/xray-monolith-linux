@@ -149,7 +149,7 @@ void xrDebug::gather_info(const char* expression, const char* description, const
 			if (shared_str_initialized)
 			{
 				Msg("%s", assertion_info);
-				FlushLog();
+				xrLogger::FlushLog();
 			}
 			buffer = assertion_info;
 			endline = "\r\n";
@@ -186,7 +186,7 @@ void xrDebug::gather_info(const char* expression, const char* description, const
 		//        }
 
 		if (shared_str_initialized)
-			FlushLog();
+			xrLogger::FlushLog();
 
 		os_clipboard::copy_to_clipboard(assertion_info);
 	}
@@ -194,7 +194,7 @@ void xrDebug::gather_info(const char* expression, const char* description, const
 
 void xrDebug::do_exit(const std::string& message)
 {
-	FlushLog();
+	xrLogger::FlushLog();
 	MessageBox(NULL, message.c_str(), "Error", MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
 	_exit(1);
 }
@@ -220,7 +220,7 @@ void xrDebug::backend(const char* expression, const char* description, const cha
 	if (handler)
 		handler();
 
-	FlushLog();
+	xrLogger::FlushLog();
 	save_crash_log();
 	MessageBox(NULL, assertion_info, "Fatal Error", MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
 
@@ -348,7 +348,8 @@ int out_of_memory_handler(size_t size)
 		Memory.mem_compact();
 		size_t process_heap = Memory.mem_usage();
         u32 eco_strings_count = 0;
-		int eco_strings = (int)g_pStringContainer->stat_economy(eco_strings_count);
+		u32 eco_strings_unique = 0;
+		int eco_strings = (int)g_pStringContainer->stat_economy(eco_strings_count, eco_strings_unique);
 		int eco_smem = (int)g_pSharedMemoryContainer->stat_economy();
 		Msg("* [x-ray]: process heap[%llu K]", process_heap / 1024);
 		Msg("* [x-ray]: strings: memory[%ld K], count[%lu]", eco_strings / 1024, eco_strings_count);
@@ -397,7 +398,7 @@ void open_crash_report(const char* what, int sig)
 {
 	if (g_crash_fd >= 0)
 		return;
-	const char* log = log_file_path();
+	const char* log = xrLogger::GetLogPath();
 	static char path[4096];
 	size_t n = 0, dir_end = 0;
 	for (; log && log[n] && n < sizeof(path) - 64; ++n)
@@ -449,7 +450,7 @@ void save_crash_log()
 		open_crash_report("fatal error", 0);
 	if (g_crash_fd < 0)
 		return;
-	const char* log = log_file_path();
+	const char* log = xrLogger::GetLogPath();
 	FILE* in = (log && *log) ? fopen(log, "rb") : nullptr;
 	if (in)
 	{
@@ -474,7 +475,7 @@ void fatal_signal(int sig, siginfo_t* info, void*)
 	{
 		Msg("! FATAL: signal %d (%s), address %p", sig, strsignal(sig), info ? info->si_addr : nullptr);
 		LogStackTrace("stack trace:", true);
-		FlushLog();
+		xrLogger::FlushLog();
 		save_crash_log();
 	}
 	crash_saving::save();
