@@ -1236,23 +1236,17 @@ bool CScriptStorage::namespace_loaded(LPCSTR N, bool remove_from_stack)
 
 bool CScriptStorage::object(LPCSTR identifier, int type)
 {
+	// A raw lookup of the key in the table on the stack top, then the table is popped. The original walked
+	// the whole table with lua_next and strcmp'd every key: engine callbacks into Lua (functor() each frame,
+	// e.g. player_hud::finalize_hands_ik) scanned GAMMA's large script namespaces, ~2 % of the main thread.
 	int start = lua_gettop(lua());
-	lua_pushnil(lua());
-	while (lua_next(lua(), -2))
-	{
-		if ((lua_type(lua(), -1) == type) && !xr_strcmp(identifier, lua_tostring(lua(), -2)))
-		{
-			VERIFY(lua_gettop(lua()) >= 3);
-			lua_pop(lua(), 3);
-			VERIFY(lua_gettop(lua()) == start - 1);
-			return (true);
-		}
-		lua_pop(lua(), 1);
-	}
-	VERIFY(lua_gettop(lua()) >= 1);
-	lua_pop(lua(), 1);
+	lua_pushstring(lua(), identifier);
+	lua_rawget(lua(), -2);
+	const bool found = lua_type(lua(), -1) == type;
+	VERIFY(lua_gettop(lua()) >= 2);
+	lua_pop(lua(), 2);
 	VERIFY(lua_gettop(lua()) == start - 1);
-	return (false);
+	return found;
 }
 
 bool CScriptStorage::object(LPCSTR namespace_name, LPCSTR identifier, int type)
