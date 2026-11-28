@@ -144,6 +144,15 @@ IC float _inertion(float _val_cur, float _val_trgt, float _friction)
 template <class T>
 struct _quaternion;
 
+// Standard headers must not be parsed under pack(1): MSVC's STL sets its own packing, libstdc++ does not, so
+// a first include of e.g. <functional> from _flags.h (via magic_enum) gave std::_Any_data alignment 1 in some
+// TUs and the default in others; std::function managers then disagreed on local storage (ODR) and freed a
+// function pointer as heap memory at the first luabind registration.
+#include <bitset>
+#include <map>
+#include <string_view>
+#include "../3rd party/magic_enum/magic_enum.hpp"
+
 #pragma pack(push)
 #pragma pack(1)
 
