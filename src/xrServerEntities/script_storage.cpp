@@ -914,7 +914,7 @@ static xr_string join_list(const xr_vector<xr_string>& items_vec, xr_string deli
 static bool unlocalRegex(xr_set<xr_string>& unlocals, xr_string& s, const std::regex& pattern, const int group, const xr_string& replacement) {
 	if (std::regex_match(s, pattern)) {
 		//Msg("matching local function pattern");
-		std::smatch match;
+		std::match_results<xr_string::const_iterator> match;
 		std::regex_search(s, match, pattern);
 		xr_string variable = std::string(match[group]).c_str();
 		if (unlocals.find(variable) != unlocals.end()) {
@@ -1051,7 +1051,7 @@ bool CScriptStorage::do_file(LPCSTR caScriptName, LPCSTR caNameSpaceName)
 			//local x; local y; - unsupported yet
 			pattern = std::regex(R"((^local)([\t ]+)(.*))");
 			if (std::regex_match(s, pattern)) {
-				std::smatch match;
+				std::match_results<xr_string::const_iterator> match;
 				std::regex_search(s, match, pattern);
 				xr_string m = std::string(match[3]).c_str();
 
@@ -1059,7 +1059,7 @@ bool CScriptStorage::do_file(LPCSTR caScriptName, LPCSTR caNameSpaceName)
 				std::regex r = std::regex(R"((.*)--.*)");
 				if (std::regex_match(m, r)) {
 					//Msg("found comments\n");
-					std::smatch noncomments;
+					std::match_results<xr_string::const_iterator> noncomments;
 					std::regex_search(m, noncomments, r);
 					m = std::string(noncomments[1]).c_str();
 				}
@@ -1080,7 +1080,7 @@ bool CScriptStorage::do_file(LPCSTR caScriptName, LPCSTR caNameSpaceName)
 							std::regex r = std::regex(R"((.*)(--.*))");
 							if (std::regex_match(s, r)) {
 								//Msg("found comments\n");
-								std::smatch noncomments;
+								std::match_results<xr_string::const_iterator> noncomments;
 								std::regex_search(s, noncomments, r);
 								s = xr_string((std::string(noncomments[1]) + "= nil " + std::string(noncomments[2])).c_str());
 							} else {

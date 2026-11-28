@@ -458,7 +458,12 @@ HANDLE thread_spawn_ex(thread_t* entry, const char* name, unsigned stack, void* 
     // _beginthreadex (not _beginthread): its handle stays valid and joinable
     // until the caller CloseHandle()s it; _beginthread's handle is closed
     // automatically on thread exit, making it unsafe to wait on.
+#ifdef __linux__
+    // Joinable thread from the Win32 shim (Common/linux/win32_file.h): WaitForSingleObject + CloseHandle work.
+    return CreateThread(nullptr, stack, [](void* p) -> uint32_t { return thread_entry_ex(p); }, startup, 0, nullptr);
+#else
     return (HANDLE)_beginthreadex(NULL, stack, thread_entry_ex, startup, 0, NULL);
+#endif
 }
 
 //void spline1(float t, Fvector* p, Fvector* ret)

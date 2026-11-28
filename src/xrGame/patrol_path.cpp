@@ -194,7 +194,7 @@ bool CPatrolPath::parse_point_link(const xr_string& link, const xr_map<shared_st
 	Msg("[PP] Linking %s", link.c_str());
 
 	const std::regex pattern(R"((\w+)\((\d+)\))");
-	std::smatch matches;
+	std::match_results<xr_string::const_iterator> matches;
 
 	if (!std::regex_search(link, matches, pattern))
 	{

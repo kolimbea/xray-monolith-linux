@@ -24,7 +24,7 @@ xr_string cp1251_to_utf8(LPCSTR src)
 	const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), -1, nullptr, 0, nullptr, nullptr);
 	if (n <= 0)
 		return xr_string();
-	xr_string out(n, '\0');
+	xr_string out; out.resize(n);
 	WideCharToMultiByte(CP_UTF8, 0, w.data(), -1, &out[0], n, nullptr, nullptr);
 	out.resize(n - 1);
 	return out;
@@ -40,7 +40,7 @@ xr_string utf8_to_cp1251(LPCSTR src)
 	const int n = WideCharToMultiByte(1251, 0, w.data(), -1, nullptr, 0, nullptr, nullptr);
 	if (n <= 0)
 		return xr_string();
-	xr_string out(n, '\0');
+	xr_string out; out.resize(n);
 	WideCharToMultiByte(1251, 0, w.data(), -1, &out[0], n, nullptr, nullptr);
 	out.resize(n - 1);
 	return out;

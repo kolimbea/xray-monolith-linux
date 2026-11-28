@@ -5,6 +5,20 @@
 #include "renderdoc_app.h"
 #include "IGame_Level.h"
 
+#ifdef __linux__
+// The in-engine RenderDoc hook loads renderdoc.dll through Win32 APIs. On Linux RenderDoc attaches to the
+// Vulkan renderer from outside (renderdoccmd capture ...), so these entry points do nothing.
+void renderdoc_initialize() {}
+bool renderdoc_api_live() { return false; }
+void renderdoc_poll_captures() {}
+void renderdoc_trigger_capture(u32) { Msg("! renderdoc_capture: not available on Linux (use renderdoccmd)"); }
+void renderdoc_open_replay_ui() {}
+void renderdoc_set_overlay(bool) {}
+bool renderdoc_overlay_enabled() { return false; }
+void renderdoc_set_active_window(void*, void*) {}
+void renderdoc_annotate_frame(const Fvector4*, u32) {}
+#else
+
 namespace
 {
 	const char* const rdc_capture_folder = "renderdoc\\captures\\";
@@ -335,3 +349,4 @@ void renderdoc_set_active_window(void* device, void* window)
 
 	s_rdc_api->SetActiveWindow(device, window);
 }
+#endif // __linux__

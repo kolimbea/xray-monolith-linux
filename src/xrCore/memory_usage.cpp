@@ -33,7 +33,7 @@ XRCORE_API void log_vminfo()
 	    w_committed / 1024);
 }
 
-size_t xrMemory::mem_usage()
+size_t xrMemory::mem_usage(bool)
 {
 	const struct mallinfo2 mi = mallinfo2(); // glibc: bytes in use by malloc, small + mmapped blocks
 	return mi.uordblks + mi.hblkhd;

@@ -7,6 +7,12 @@
 #include "profiler.h"
 #include "string_concatenations.h"
 
+#ifdef __linux__
+// No debugger output channel on Linux: the log file and stdout carry everything.
+static inline void OutputDebugStringA(const char*) {}
+static inline bool IsDebuggerPresent() { return false; }
+#endif
+
 static xrLogger* theLogger = nullptr;
 XRCORE_API xr_queue <xrLogger::LogRecord>* xrLogger::logData;
 
