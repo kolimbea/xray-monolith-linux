@@ -187,9 +187,13 @@ endif()
 # --- Stage 2: own Vulkan renderer (ADR 0001). Same R4 pipeline + shared layer sources, compiled with
 # USE_VK (and USE_DX11 for the R3/R4 pipeline logic). all of xrRenderDX10 is reused; the D3D11/DXGI
 # objects themselves are implemented by Layers/xrRenderVK (ADR 0001 refinement). Not linked against dxvk.
+# The upscaler backends are D3D11/D3D12-only (NGX D3D11, FidelityFX DX11, Streamline, the DX12
+# presentation bridge); Dlss/UpscalerBackendsVK.cpp takes their place.
 xr_module(xrRender_VK ${XR_SRC}/Layers/xrRenderPC_R4/xrRender_R4.vcxproj
     EXCLUDE ai_script_lua_debug.cpp ai_script_lua_extension.cpp
-    EXTRA ${XR_SRC}/Common/linux/d3dx9_linux.cpp ${XR_SRC}/Common/linux/d3dx11_tex_linux.cpp)
+        D3D12PresentBridge.cpp StreamlineIntegration.cpp FfxIntegration.cpp DlssD3D11.cpp Fsr3D3D11.cpp
+    EXTRA ${XR_SRC}/Common/linux/d3dx9_linux.cpp ${XR_SRC}/Common/linux/d3dx11_tex_linux.cpp
+        ${XR_SRC}/Layers/xrRenderPC_R4/Dlss/UpscalerBackendsVK.cpp)
 target_compile_definitions(xrRender_VK PRIVATE USE_DX11 USE_VK)
 find_package(Vulkan REQUIRED)
 # Shader toolchain of the Vulkan renderer (tools/fetch_deps.sh puts both into build/deps):

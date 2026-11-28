@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "FrameGeneration.h"
+#ifdef XR_DX12_BRIDGE
 #include "../../xrRenderDX10/D3D12PresentBridge.h"
 #include "../../../xrEngine/IGame_Persistent.h"
 #include "../../../xrEngine/IGame_Level.h"
@@ -299,3 +300,20 @@ float FrameLimitScale()
     return bridge && bridge->GenerationActive() ? float(bridge->GenerationMultiplier()) : 1.f;
 }
 }
+#else
+// Frame generation needs the DX12 presentation bridge (DLSS-G via Streamline, FSR FG via
+// FidelityFX DX12). Without it every frame is presented as rendered.
+namespace fg
+{
+void BeginSimulation() {}
+void EndSimulation() {}
+void BeginRender() {}
+void EndPresent() {}
+void CaptureScene() {}
+void CaptureHudless(ID3D11Texture2D*) {}
+const char* RuntimeVersions() { return "no DX12 presentation bridge"; }
+void Reset() {}
+bool ReflexLimitsFrames() { return false; }
+float FrameLimitScale() { return 1.f; }
+}
+#endif
