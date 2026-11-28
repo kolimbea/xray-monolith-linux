@@ -1,0 +1,6 @@
+# 0.731
+* Compatibility patch only, the 0.73 binaries stay the same
+* **Atmospherics RC8.2** option replaces RC8.1 (RC8 option kept)
+   * Same fixes as the 0.73 RC8.1 option: no grain on hands, weapons and foliage with DLSS/FSR, blood decal dither, RC8.2's grass, flat ground and Better Beef's bloom kept
+* Compatible with the new Glossy Puddles v2.7 (2.6 no longer supported, it fails to compile shaders with RC8.2)
+* Reinstall the compatibility patch with REPLACE and clear the shader cache

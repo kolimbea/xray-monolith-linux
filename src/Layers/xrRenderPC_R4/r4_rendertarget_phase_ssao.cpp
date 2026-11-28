@@ -24,7 +24,7 @@ void CRenderTarget::phase_ssao()
 	// low/hi RTs
 	if (!RImplementation.o.dx10_msaa)
 	{
-		u_setrt(rt_ssao_temp, 0, 0, 0/*HW.pBaseZB*/);
+		u_setrt(rt_ssao_temp, 0, 0, 0/*dlss::SceneDepth()*/);
 	}
 	else
 	{
@@ -49,11 +49,11 @@ void CRenderTarget::phase_ssao()
 	fSSAOKernelSize /= tan(deg2rad(Device.fFOV));
 
 	// Fill VB
-	float scale_X = float(Device.dwWidth) * 0.5f / float(TEX_jitter);
-	float scale_Y = float(Device.dwHeight) * 0.5f / float(TEX_jitter);
+	float scale_X = float(RenderScreenWidth()) * 0.5f / float(TEX_jitter);
+	float scale_Y = float(RenderScreenHeight()) * 0.5f / float(TEX_jitter);
 
-	float _w = float(Device.dwWidth) * 0.5f;
-	float _h = float(Device.dwHeight) * 0.5f;
+	float _w = float(RenderScreenWidth()) * 0.5f;
+	float _h = float(RenderScreenHeight()) * 0.5f;
 
 	set_viewport(HW.pContext, _w, _h);
 
@@ -106,7 +106,7 @@ void CRenderTarget::phase_ssao()
 		//RCache.set_Stencil( FALSE, D3DCMP_EQUAL, 0x01, 0xff, 0 );
 	}
 
-	set_viewport(HW.pContext, float(Device.dwWidth), float(Device.dwHeight));
+	set_viewport(HW.pContext, float(RenderScreenWidth()), float(RenderScreenHeight()));
 
 	RCache.set_Stencil(FALSE);
 }
@@ -123,15 +123,15 @@ void CRenderTarget::phase_downsamp()
 	//Fvector2	p0,p1;
 	u32 Offset = 0;
 
-	u_setrt(rt_half_depth, 0, 0, 0/*HW.pBaseZB*/);
+	u_setrt(rt_half_depth, 0, 0, 0/*dlss::SceneDepth()*/);
 	FLOAT ColorRGBA[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 	HW.pContext->ClearRenderTargetView(rt_half_depth->pRT, ColorRGBA);
-	u32 w = Device.dwWidth;
-	u32 h = Device.dwHeight;
+	u32 w = RenderScreenWidth();
+	u32 h = RenderScreenHeight();
 
 	if (RImplementation.o.ssao_half_data)
 	{
-		set_viewport(HW.pContext, float(Device.dwWidth) * 0.5f, float(Device.dwHeight) * 0.5f);
+		set_viewport(HW.pContext, float(RenderScreenWidth()) * 0.5f, float(RenderScreenHeight()) * 0.5f);
 		w /= 2;
 		h /= 2;
 	}
@@ -164,7 +164,7 @@ void CRenderTarget::phase_downsamp()
 	}
 
 	if (RImplementation.o.ssao_half_data)
-		set_viewport(HW.pContext, float(Device.dwWidth), float(Device.dwHeight));
+		set_viewport(HW.pContext, float(RenderScreenWidth()), float(RenderScreenHeight()));
 }
 
 void CRenderTarget::phase_ssfx_ao()
@@ -177,10 +177,14 @@ void CRenderTarget::phase_ssfx_ao()
 
 	float d_Z = EPS_S;
 	float d_W = 1.0f;
-	float w = float(Device.dwWidth);
-	float h = float(Device.dwHeight);
+	float w = float(RenderScreenWidth());
+	float h = float(RenderScreenHeight());
 
 	float ScaleFactor = std::min(std::max(ps_ssfx_ao.x, 1.0f), 8.0f);
+
+	// Shaders divide by .x, so they must see the same clamped factor the viewport uses
+	Fvector4 ao_setup = ps_ssfx_ao;
+	ao_setup.x = ScaleFactor;
 
 	Fvector2 p0, p1;
 	p0.set(0.0f, 0.0f);
@@ -207,7 +211,7 @@ void CRenderTarget::phase_ssfx_ao()
 
 	//Set pass
 	RCache.set_Element(s_ssfx_ao->E[0]);
-	RCache.set_c("ao_setup", ps_ssfx_ao);
+	RCache.set_c("ao_setup", ao_setup);
 
 	RCache.set_c("m_current", Matrix_current);
 	RCache.set_c("m_previous", Matrix_previous);
@@ -239,8 +243,8 @@ void CRenderTarget::phase_ssfx_ao()
 
 	// Draw COLOR
 	RCache.set_Element(s_ssfx_ao->E[1]);
-	RCache.set_c("blur_setup", ps_ssfx_ao.x, 0.25f, scale_X, scale_Y);
-	RCache.set_c("ao_setup", ps_ssfx_ao);
+	RCache.set_c("blur_setup", ScaleFactor, 0.25f, scale_X, scale_Y);
+	RCache.set_c("ao_setup", ao_setup);
 	RCache.set_Geometry(g_combine);
 	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 
@@ -261,7 +265,7 @@ void CRenderTarget::phase_ssfx_ao()
 	// Draw COLOR
 	RCache.set_Element(s_ssfx_ao->E[2]);
 	RCache.set_c("blur_setup", 1, 0.5f, scale_X, scale_Y);
-	RCache.set_c("ao_setup", ps_ssfx_ao);
+	RCache.set_c("ao_setup", ao_setup);
 	RCache.set_Geometry(g_combine);
 	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 
@@ -282,7 +286,7 @@ void CRenderTarget::phase_ssfx_ao()
 	// Draw COLOR
 	RCache.set_Element(s_ssfx_ao->E[1]);
 	RCache.set_c("blur_setup", 1, 0.75f, scale_X, scale_Y);
-	RCache.set_c("ao_setup", ps_ssfx_ao);
+	RCache.set_c("ao_setup", ao_setup);
 	RCache.set_Geometry(g_combine);
 	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 
@@ -302,7 +306,7 @@ void CRenderTarget::phase_ssfx_ao()
 	// Draw COLOR
 	RCache.set_Element(s_ssfx_ao->E[2]);
 	RCache.set_c("blur_setup", 1, 1.0f, scale_X, scale_Y);
-	RCache.set_c("ao_setup", ps_ssfx_ao);
+	RCache.set_c("ao_setup", ao_setup);
 	RCache.set_Geometry(g_combine);
 	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 
@@ -319,10 +323,14 @@ void CRenderTarget::phase_ssfx_il()
 
 	float d_Z = EPS_S;
 	float d_W = 1.0f;
-	float w = float(Device.dwWidth);
-	float h = float(Device.dwHeight);
+	float w = float(RenderScreenWidth());
+	float h = float(RenderScreenHeight());
 
 	float ScaleFactor = std::min(std::max(ps_ssfx_il.x, 1.0f), 8.0f);
+
+	// Shaders divide by .x, so they must see the same clamped factor the viewport uses
+	Fvector4 il_setup = ps_ssfx_il;
+	il_setup.x = ScaleFactor;
 
 	Fvector2 p0, p1;
 	p0.set(0.0f, 0.0f);
@@ -349,7 +357,7 @@ void CRenderTarget::phase_ssfx_il()
 
 	//Set pass
 	RCache.set_Element(s_ssfx_ao->E[3]);
-	RCache.set_c("ao_setup", ps_ssfx_il);
+	RCache.set_c("ao_setup", il_setup);
 	RCache.set_c("m_current", Matrix_current);
 	RCache.set_c("m_previous", Matrix_previous);
 	RCache.set_Geometry(g_combine);
@@ -381,7 +389,7 @@ void CRenderTarget::phase_ssfx_il()
 	// Draw COLOR
 	RCache.set_Element(s_ssfx_ao->E[4]);
 	RCache.set_c("blur_setup", 1, 0.25f, scale_X, scale_Y);
-	RCache.set_c("ao_setup", ps_ssfx_il);
+	RCache.set_c("ao_setup", il_setup);
 	RCache.set_Geometry(g_combine);
 	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 
@@ -402,7 +410,7 @@ void CRenderTarget::phase_ssfx_il()
 	// Draw COLOR
 	RCache.set_Element(s_ssfx_ao->E[5]);
 	RCache.set_c("blur_setup", 1, 0.5f, scale_X, scale_Y);
-	RCache.set_c("ao_setup", ps_ssfx_il);
+	RCache.set_c("ao_setup", il_setup);
 	RCache.set_Geometry(g_combine);
 	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 
@@ -423,7 +431,7 @@ void CRenderTarget::phase_ssfx_il()
 	// Draw COLOR
 	RCache.set_Element(s_ssfx_ao->E[4]);
 	RCache.set_c("blur_setup", 1, 0.75f, scale_X, scale_Y);
-	RCache.set_c("ao_setup", ps_ssfx_il);
+	RCache.set_c("ao_setup", il_setup);
 	RCache.set_Geometry(g_combine);
 	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 
@@ -443,7 +451,7 @@ void CRenderTarget::phase_ssfx_il()
 	// Draw COLOR
 	RCache.set_Element(s_ssfx_ao->E[5]);
 	RCache.set_c("blur_setup", 1, 1.0f, scale_X, scale_Y);
-	RCache.set_c("ao_setup", ps_ssfx_il);
+	RCache.set_c("ao_setup", il_setup);
 	RCache.set_Geometry(g_combine);
 	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 
