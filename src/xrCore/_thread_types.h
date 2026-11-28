@@ -34,7 +34,21 @@ using xr_atomic_s32 = std::atomic_int;
 using xr_atomic_bool = std::atomic_bool;
 
 // Tasks Redefinition
+#ifdef __linux__
+// oneTBB's ~task_group is noexcept(false) (PPL's is not), which makes every class holding one
+// potentially-throwing to destroy and breaks overrides of noexcept virtual destructors (DLL_Pure).
+// Waits for the tasks first, as PPL's destructor does.
+struct xr_task_group : concurrency::task_group
+{
+	~xr_task_group() noexcept
+	{
+		try { wait(); }
+		catch (...) {}
+	}
+};
+#else
 using xr_task_group = concurrency::task_group;
+#endif
 
 template <typename T, typename U>
 using xr_concurrent_unordered_map = concurrency::concurrent_unordered_map<T, U>;

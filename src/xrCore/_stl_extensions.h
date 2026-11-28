@@ -176,8 +176,13 @@ public:
 	typedef typename inherited::size_type size_type;
 	typedef typename inherited::reference reference;
 	typedef typename inherited::const_reference const_reference;
+	typedef typename inherited::iterator iterator;
+	typedef typename inherited::const_iterator const_iterator;
 	using inherited::begin;
 	using inherited::end;
+	using inherited::cbegin;
+	using inherited::back;
+	using inherited::pop_back;
 	using inherited::erase;
 	using inherited::capacity;
 	using inherited::reserve;

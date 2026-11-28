@@ -931,6 +931,10 @@ public:
     : BaseType(function_to_bind)  { }
   void operator = (const BaseType &x)  {
         *static_cast<BaseType*>(this) = x; }
+  // xray-linux-port: "delegate = 0" reached both the copy assignment and operator=(BaseType) through a
+  // user-defined conversion (ambiguous for clang, MSVC picks one); a direct overload takes it.
+  void operator = (RetType (*function_to_bind)( Args... args )) {
+        BaseType::bind(function_to_bind); }
 };
 
 #endif //FASTDELEGATE_ALLOW_FUNCTION_TYPE_SYNTAX
