@@ -42,6 +42,13 @@ void ID3D11DeviceChild::GetDevice(ID3D11Device **ppDevice)
     *ppDevice = xrvk_device;
 }
 
+// The engine only attaches debug names (WKPDID_D3DDebugObjectName, dx10DebugName.h) for graphics debuggers.
+// Nothing in the backend reads private data back, so it is accepted and dropped.
+HRESULT ID3D11DeviceChild::SetPrivateData(REFGUID, UINT, const void *)
+{
+    return S_OK;
+}
+
 void ID3D11Resource::GetType(D3D11_RESOURCE_DIMENSION *pResourceDimension)
 {
     *pResourceDimension = xrvk_dimension;
