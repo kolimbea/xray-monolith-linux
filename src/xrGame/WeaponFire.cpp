@@ -4,7 +4,6 @@
 
 #include "StdAfx.h"
 #include "Weapon.h"
-#include "ParticlesObject.h"
 #include "Entity.h"
 #include "Actor.h"
 

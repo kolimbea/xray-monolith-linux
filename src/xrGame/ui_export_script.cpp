@@ -14,6 +14,7 @@
 #include "ui/UIComboBox.h"
 #include "ui/UIOptionsManagerScript.h"
 #include "ui/UIMapInfo.h"
+#include "map_manager.h"
 #include "ScriptXMLInit.h"
 #include "ui/UIActorMenu.h"
 #include "ui/UIBinocularsVision.h"

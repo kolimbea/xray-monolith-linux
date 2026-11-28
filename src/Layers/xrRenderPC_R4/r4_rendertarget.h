@@ -157,7 +157,7 @@ public:
 	ref_rt rt_LUM_64; // 64bit, 64x64,	log-average in all components
 	ref_rt rt_LUM_8; // 64bit, 8x8,		log-average in all components
 
-	ref_rt rt_LUM_pool[CHWCaps::MAX_GPUS * 2]; // 1xfp32,1x1,		exp-result -> scaler
+	ref_rt rt_LUM_pool[2]; // 1xfp32,1x1,		exp-result -> scaler
 	ref_texture t_LUM_src; // source
 	ref_texture t_LUM_dest; // destination & usage for current frame
 
@@ -501,6 +501,7 @@ public:
 	void accum_reflected(light* L);
 	//	Igor: for volumetric lights
 	void accum_volumetric(light* L);
+	void accum_volumetric_lv(light* L);
 	void phase_bloom();
 	void phase_luminance();
 	void phase_combine();

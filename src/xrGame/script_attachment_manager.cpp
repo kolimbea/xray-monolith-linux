@@ -67,11 +67,12 @@ CCF_Attachment_Skeleton::CCF_Attachment_Skeleton(script_attachment* O) : CCF_Ske
 
 void CCF_Attachment_Skeleton::BuildState()
 {
-	dwFrame = Device.dwFrame;
 	IRenderVisual* pVisual = owner_attachment->Visual();
 	IKinematics* K = PKinematics(pVisual);
 	K->CalculateBones();
 	const Fmatrix& L2W = owner_attachment->XFORM();
+	xrSRWLockGuard guard(&build_lock, false);
+	dwFrame = Device.dwFrame;
 
 	if (vis_mask != K->LL_GetBonesVisible())
 	{
@@ -156,6 +157,7 @@ void CCF_Attachment_Skeleton::BuildState()
 
 void CCF_Attachment_Skeleton::BuildTopLevel()
 {
+	xrSRWLockGuard guard(&build_lock, false);
 	dwFrameTL = Device.dwFrame;
 	IRenderVisual* K = owner_attachment->Visual();
 	vis_data& vis = K->getVisData();
@@ -174,8 +176,11 @@ BOOL CCF_Attachment_Skeleton::_RayQuery(const collide::ray_defs& Q, collide::rq_
 	if (dwFrameTL != Device.dwFrame) BuildTopLevel();
 
 	Fsphere w_bv_sphere;
-	owner_attachment->XFORM().transform_tiny(w_bv_sphere.P, bv_sphere.P);
-	w_bv_sphere.R = bv_sphere.R;
+	{
+		xrSRWLockGuard guard(&build_lock, true);
+		owner_attachment->XFORM().transform_tiny(w_bv_sphere.P, bv_sphere.P);
+		w_bv_sphere.R = bv_sphere.R;
+	}
 
 	float tgt_dist = Q.range;
 	float aft[2];
@@ -196,6 +201,7 @@ BOOL CCF_Attachment_Skeleton::_RayQuery(const collide::ray_defs& Q, collide::rq_
 	}
 
 	BOOL bHIT = FALSE;
+	xrSRWLockGuard guard(&build_lock, true);
 	for (ElementVecIt I = elements.begin(); I != elements.end(); I++)
 	{
 		if (!I->valid())continue;
@@ -224,7 +230,7 @@ BOOL CCF_Attachment_Skeleton::_RayQuery(const collide::ray_defs& Q, collide::rq_
 	return bHIT;
 }
 
-script_attachment::script_attachment(LPCSTR name, LPCSTR model_name): ISpatial(g_SpatialSpace)
+script_attachment::script_attachment(LPCSTR name, LPCSTR model_name)
 {
 	m_name = name;
 	m_physics_shell = nullptr;
@@ -269,7 +275,7 @@ script_attachment::script_attachment(LPCSTR name, LPCSTR model_name): ISpatial(g
 	m_model_instance_owner_hud = nullptr;
     m_bCamCollision = true;
     m_bVisible = true;
-	spatial.type |= STYPE_RENDERABLE;
+	SpatialComponent->spatial.type |= STYPE_RENDERABLE;
 	LoadModel(model_name);
 	PlayMotion("idle", false);
 	collidable.model = xr_new<CCF_Attachment_Skeleton>(this);
@@ -292,27 +298,27 @@ void script_attachment::RemoveAttachment(script_attachment* child)
 
 void script_attachment::spatial_register()
 {
-	renderable.xform.transform_tiny(spatial.sphere.P, Visual()->getVisData().sphere.P);
-	spatial.sphere.R = Visual()->getVisData().sphere.R * GetScaleMax();
-	ISpatial::spatial_register();
+	renderable.xform.transform_tiny(SpatialComponent->spatial.sphere.P, Visual()->getVisData().sphere.P);
+	SpatialComponent->spatial.sphere.R = Visual()->getVisData().sphere.R * GetScaleMax();
+	ISpatialOwner::spatial_register();
 }
 
 void script_attachment::spatial_unregister()
 {
-	ISpatial::spatial_unregister();
+	ISpatialOwner::spatial_unregister();
 }
 
 void script_attachment::spatial_move()
 {
-	if (!spatial.node_ptr) return;
-	renderable.xform.transform_tiny(spatial.sphere.P, Visual()->getVisData().sphere.P);
-	spatial.sphere.R = Visual()->getVisData().sphere.R * GetScaleMax();
-	ISpatial::spatial_move();
+	if (!SpatialComponent->spatial.node_ptr) return;
+	renderable.xform.transform_tiny(SpatialComponent->spatial.sphere.P, Visual()->getVisData().sphere.P);
+	SpatialComponent->spatial.sphere.R = Visual()->getVisData().sphere.R * GetScaleMax();
+	ISpatialOwner::spatial_move();
 }
 
 void script_attachment::spatial_update(float eps_P, float eps_R)
 {
-	if (!spatial.node_ptr) return;
+	if (!SpatialComponent->spatial.node_ptr) return;
 
 	bool bUpdate = false;
 	if (PositionStack.empty())
@@ -344,7 +350,7 @@ void script_attachment::spatial_update(float eps_P, float eps_R)
 		}
 	}
 
-	if (bUpdate || !fsimilar(Radius(), spatial.sphere.R, eps_R) || !Center().similar(spatial.sphere.P, eps_P))
+	if (bUpdate || !fsimilar(Radius(), SpatialComponent->spatial.sphere.R, eps_R) || !Center().similar(SpatialComponent->spatial.sphere.P, eps_P))
 		spatial_move();
 }
 
@@ -353,83 +359,102 @@ void script_attachment::spatial_SetVisible(bool enable)
     if (enable)
     {
         m_bVisible = true;
-		spatial.type |= STYPE_RENDERABLE;
+		SpatialComponent->spatial.type |= STYPE_RENDERABLE;
     }
     else
     {
         m_bVisible = false;
-		spatial.type &= ~STYPE_RENDERABLE;
+		SpatialComponent->spatial.type &= ~STYPE_RENDERABLE;
     }
 }
 
 bool script_attachment::spatial_GetVisible()
 {
-	return spatial.type & STYPE_RENDERABLE;
+	return SpatialComponent->spatial.type & STYPE_RENDERABLE;
 }
 
 void script_attachment::spatial_SetCollidable(bool enable)
 {
 	if (enable)
-		spatial.type |= STYPE_COLLIDEABLE;
+		SpatialComponent->spatial.type |= STYPE_COLLIDEABLE;
 	else
-		spatial.type &= ~STYPE_COLLIDEABLE;
+		SpatialComponent->spatial.type &= ~STYPE_COLLIDEABLE;
 }
 
 bool script_attachment::spatial_GetCollidable()
 {
-	return spatial.type & STYPE_COLLIDEABLE;
+	return SpatialComponent->spatial.type & STYPE_COLLIDEABLE;
 }
 
 void script_attachment::spatial_SetObstacle(bool enable)
 {
 	if (enable)
 	{
-		spatial.type |= STYPE_OBSTACLE;
-		spatial.type |= STYPE_VISIBLEFORAI;
+		SpatialComponent->spatial.type |= STYPE_OBSTACLE;
+		SpatialComponent->spatial.type |= STYPE_VISIBLEFORAI;
 	}
 	else
 	{
-		spatial.type &= ~STYPE_OBSTACLE;
-		spatial.type &= ~STYPE_VISIBLEFORAI;
+		SpatialComponent->spatial.type &= ~STYPE_OBSTACLE;
+		SpatialComponent->spatial.type &= ~STYPE_VISIBLEFORAI;
 	}
 }
 
 bool script_attachment::spatial_GetObstacle()
 {
-	return spatial.type & STYPE_OBSTACLE;
+	return SpatialComponent->spatial.type & STYPE_OBSTACLE;
 }
 
-void script_attachment::renderable_Render()
+void script_attachment::renderable_Render(IDSGraphManager* DM)
+{
+	RenderAt(DM, XFORM());
+}
+
+void script_attachment::Render(IKinematics* model, const Fmatrix& parent_transform, IDSGraphManager* DM)
+{
+	Fmatrix transform = parent_transform;
+	auto callback = m_bone_callbacks.find(0);
+	if (model && (callback == m_bone_callbacks.end() || !callback->second || callback->second->m_bone_id == BI_NONE))
+		transform.mulB_43(BoneTransform(model));
+	transform.mulB_43(GetOffset());
+	RenderAt(DM, transform);
+}
+
+void script_attachment::RenderAt(IDSGraphManager* DM, const Fmatrix& transform)
 {
     if (!m_bVisible) return;
 	Visual()->getVisData().hom_frame = Device.dwFrame;
+	if (!DM->get_HUD() && !m_parent_attachment)
+		DM->add_RenderableUI(this);
 
-    ::Render->set_Object(this);
-	::Render->set_CustomFOV(m_custom_fov);
-	::Render->set_Transform(&renderable.xform);
-	::Render->add_Visual(Visual());
-	::Render->set_CustomFOV(0.f);
-    ::Render->set_Object(nullptr);
+	IRenderable* previous_object = DM->get_Object();
+	const float previous_fov = DM->get_CustomFOV();
+	DM->set_Object(this);
+	DM->set_CustomFOV(m_custom_fov);
+	Fmatrix submitted_transform = transform;
+	DM->add_Dynamic(Visual(), &submitted_transform);
+	DM->set_CustomFOV(previous_fov);
+	DM->set_Object(previous_object);
 
-	RenderInstanceAttachments();
+	RenderInstanceAttachments(DM, transform);
 
 	for (auto& pair : m_children)
-		pair.second->renderable_Render();
-	}
+		pair.second->Render(Kinematics(), transform, DM);
+}
 
-void script_attachment::RenderUI()
+void script_attachment::RenderUI(bool defer_r1)
 	{
-		for (auto& pair : m_children)
-		pair.second->RenderUI();
-
-	if (m_script_ui)
-		{
-		if (::Render->get_generation() == ::Render->GENERATION_R1)
+		if (defer_r1 && ::Render->get_generation() == ::Render->GENERATION_R1)
 		{
 			g_pGamePersistent->AttachmentUIsToRender.push_back(this);
 			return;
 		}
-			
+		for (auto& pair : m_children)
+			pair.second->RenderUI(false);
+
+	if (m_script_ui)
+		{
+
 		IUIRender::ePointType bk;
 
 		bk = UI().m_currentPointType;
@@ -453,7 +478,7 @@ void script_attachment::RenderUI()
 	}
 }
 
-void script_attachment::RenderInstanceAttachments()
+void script_attachment::RenderInstanceAttachments(IDSGraphManager* DM, const Fmatrix& transform)
 {
 	if (!m_model_instance_owner && !m_model_instance_owner_hud) return;
 
@@ -465,8 +490,7 @@ void script_attachment::RenderInstanceAttachments()
 		script_attachment* att = pair.second;
         if (att->GetType() == typ)
         {
-            att->UpdateXFORM(Kinematics(), &XFORM());
-            att->renderable_Render();
+			att->Render(Kinematics(), transform, DM);
 		}
 	}
 }
@@ -892,7 +916,7 @@ void script_attachment::SetParent(script_attachment* att)
 
 	spatial_unregister();
 	}
-	
+
 	m_parent_level = false;
 	m_parent_object = nullptr;
 	m_parent_attachment = att;
@@ -918,7 +942,7 @@ void script_attachment::SetParent(CGameObject* obj)
 
 		m_parent_object->remove_child(GetName());
 	}
-	
+
 	if (m_parent_level)
 	{
 		Level().remove_child(GetName());
@@ -1019,7 +1043,7 @@ void script_attachment::CreatePhysicsShell()
 			m_physics_shell->get_ElementByStoreOrder(i)->Fix();
 		}
 	}
-	
+
 	m_physics_shell->collide_class_bits().set(CPHCollideValidator::ETypeFlags::cbNCStatic, m_ph_frozen); //static collision
 
     for (auto& elem : m_physics_shell->Elements())
@@ -1231,7 +1255,7 @@ void script_attachment::RemoveChild(LPCSTR name, bool destroy)
 	auto pair = m_children.find(name);
 	if (pair == m_children.end())
 		return;
-	
+
 	script_attachment* attachment = pair->second;
 	const u16 attachment_type = attachment->GetType();
 
@@ -1252,6 +1276,8 @@ void script_attachment::SetType(u16 type)
 
 	const u16 old_type = m_type;
 	m_type = new_type;
+	if (Visual())
+		Visual()->MarkIgnoreOptimization(m_type == eSA_HUD || m_type == eSA_CamAttached);
 	RefreshVisBoxChain(old_type);
 	RefreshVisBoxChain(new_type);
 }
@@ -1444,7 +1470,7 @@ void script_attachment::AddToParentShell(CGameObject* obj)
             Fvector scaled_pos = geom->local_center();
             scaled_pos.mul(new_scale);
             scaled_pos.sub(center);
-            
+
             dGeomSetPosition(geom->geom(), scaled_pos.x, scaled_pos.y, scaled_pos.z);
 
             elem->remove_geom(geom);
@@ -1583,7 +1609,7 @@ extern BOOL print_bone_warnings;
 Fmatrix script_attachment::bone_transform(u16 bone_id, bool bPrev)
 {
 	if (bone_id == BI_NONE || bone_id >= Kinematics()->LL_BoneCount()) {
-		if (strstr(Core.Params, "-dbg") && print_bone_warnings) {
+		if (Core.isDebug() && print_bone_warnings) {
 			Msg("![bone_position] Incorrect bone_id provided for %s (%s), fallback to root bone", GetName(), GetModelScript());
 			ai().script_engine().print_stack();
 		}
@@ -1638,8 +1664,9 @@ void set_skip_marker(IRenderVisual* vis, bool skip)
 {
     R_ASSERT(vis);
     vis->getVisData().skip_marker = skip;
-    for (auto* child : *vis->get_children())
-        child->getVisData().skip_marker = skip;
+    if (auto* children = vis->get_children())
+        for (auto* child : *children)
+            child->getVisData().skip_marker = skip;
 }
 
 void script_attachment::LoadModel(LPCSTR model_name, bool keep_bc)
@@ -1661,6 +1688,7 @@ void script_attachment::LoadModel(LPCSTR model_name, bool keep_bc)
 	renderable.visual = ::Render->model_Create(*m_model_name);
 	R_ASSERT(renderable.visual);
 	R_ASSERT(renderable.visual->dcast_PKinematics());
+	renderable.visual->MarkIgnoreOptimization(m_type == eSA_HUD || m_type == eSA_CamAttached);
 
 	if (m_toplevel_parent) OnParentCreatePhysicsShell();
 	if (m_physics_shell) CreatePhysicsShell();
@@ -1707,7 +1735,7 @@ void script_attachment::ModelInstance(CScriptGameObject* obj, bool bHud)
 		ClearModelInstance();
 		return;
 	}
-	
+
 	CGameObject* go = &obj->object();
 	CHudItem* itm = go->cast_hud_item();
 
@@ -1741,7 +1769,7 @@ void script_attachment::ModelInstance(::luabind::object obj, bool bHud)
 		ClearModelInstance();
 		return;
 	}
-	
+
 	CScriptGameObject* _obj = ::luabind::object_cast<CScriptGameObject*>(obj);
 	if (!_obj)
 	{
@@ -2066,7 +2094,7 @@ IRenderVisual* script_attachment::Visual() const
 }
 
 IKinematics* script_attachment::Kinematics() const
-{ 
+{
 	return Visual()->dcast_PKinematics();
 }
 
@@ -2231,7 +2259,7 @@ bool script_attachment::has_shapes()
         table["type"] = "cylinder";
         table["xform"] = form;
         table["obj"] = cylinder;
-        
+
         break;
     }
     default: NODEFAULT;
@@ -2293,7 +2321,7 @@ float script_attachment::Radius() const
 		table[child->getID()] = subtable;
 	}
 	}
-	
+
 	if (children_invisible)
 	{
 	for (auto* child : *children_invisible)
@@ -2340,7 +2368,7 @@ float script_attachment::Radius() const
 		table[child->getID()] = subtable;
 	}
 	}
-	
+
 	if (children_invisible)
 	{
 	for (auto* child : *children_invisible)

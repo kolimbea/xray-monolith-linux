@@ -3,7 +3,6 @@
 #include "../xrPhysics/PhysicsShell.h"
 //.#include "WeaponHUD.h"
 #include "Entity.h"
-#include "ParticlesObject.h"
 #include "Actor.h"
 #include "Inventory.h"
 #include "Level.h"
@@ -297,6 +296,7 @@ void CGrenade::OnAnimationEnd(u32 state)
 
 void CGrenade::UpdateCL()
 {
+	PROF_EVENT();
 	inherited::UpdateCL();
 	CExplosive::UpdateCL();
 

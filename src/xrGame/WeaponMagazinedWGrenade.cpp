@@ -1,7 +1,6 @@
-#include "StdAfx.h"
+#include "stdafx.h"
 #include "WeaponMagazinedWGrenade.h"
 #include "Entity.h"
-#include "ParticlesObject.h"
 #include "GrenadeLauncher.h"
 #include "xrServer_Objects_ALife_Items.h"
 #include "ExplosiveRocket.h"

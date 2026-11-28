@@ -80,7 +80,7 @@ bool EFS_Utils::GetSaveName(LPCSTR, string_path&, LPCSTR, int) { return false; }
 #else
 void MakeFilter(string1024& dest, LPCSTR info, LPCSTR ext)
 {
-	std::string res;
+	xr_string res;
 
 	if (ext)
 	{

@@ -22,6 +22,8 @@
 
 #include "xrPhysics.h"
 
+#include "../xrCore/profiler.h"
+
 #include "../Include/xrAPI/xrAPI.h"
 #ifdef	DEBUG
 #include "d3d9types.h"

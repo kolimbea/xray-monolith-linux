@@ -32,6 +32,8 @@
 #include "../../xrEngine/Render.h"
 #include "../../xrEngine/_d3d_extensions.h"
 
+#include "../../xrCore/profiler.h"
+
 #ifndef _EDITOR
 #include "../../xrEngine/IGame_Level.h"
 
