@@ -4,6 +4,10 @@
 #include <d3d11_1.h>
 #include <wrl/client.h>
 
+#ifdef USE_VK
+#include "UpscalerBackendsVK.h"
+#else
+
 struct NVSDK_NGX_Parameter;
 struct NVSDK_NGX_Handle;
 
@@ -61,3 +65,4 @@ private:
     bool m_initialized = false, m_failed = false;
 };
 }
+#endif

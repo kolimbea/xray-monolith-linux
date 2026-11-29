@@ -22,3 +22,11 @@ Monolith corrections to the imported backend:
   state with RAII, and permit cleanup of partial backend creation.
 The wrapper also supplies the point/linear clamp samplers that the community
 backend leaves unimplemented, and isolates compute calls in a D3D11 context state.
+
+Linux port (Vulkan renderer, USE_VK), on top of the corrections above:
+- ffx_dx11.cpp: no ID3D11DeviceContext1 (the Direct3D 11.0 constant-buffer path), SPIR-V blobs are
+  used as given (no DXBC barrier patch), no debug names or system error messages, fixed SM 6.0
+  capabilities without 16-bit types, ASCII binding names without std::wstring_convert.
+- ffx_fsr3upscaler_callbacks_hlsl.h: the two images used with atomics carry an explicit r32ui format
+  under FFX_XRVK_SPIRV (SPIR-V image atomics need one; the other UAVs are compiled without a format).
+- The shader blobs and binding tables come from src/Layers/xrRenderPC_R4/Dlss/Fsr3ShadersVK.cpp.

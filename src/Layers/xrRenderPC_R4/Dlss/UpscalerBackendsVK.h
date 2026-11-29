@@ -1,8 +1,8 @@
 #pragma once
-// Vulkan renderer (USE_VK) stand-ins for the D3D11 upscaler backends (DlssD3D11.h, Fsr3D3D11.h).
-// The public interface is the one DlssIntegration.cpp drives, so the names stay those of the D3D11
-// classes. Neither backend exists for Vulkan yet: creation fails with a logged reason and
-// dlss::UpscalerSupported() reports both as unsupported, so the video menu does not offer them.
+// Vulkan renderer (USE_VK) stand-in for the NGX D3D11 DLSS backend, included by DlssD3D11.h. The
+// interface is the one DlssIntegration.cpp and Fsr3D3D11.h use, so the class keeps the D3D11 name.
+// NGX for Vulkan is not integrated yet: Initialize fails with a logged reason, so
+// dlss::UpscalerSupported() reports DLSS as unsupported and the video menu does not offer it.
 #include "DlssTemporal.h"
 
 struct ID3D11Device;
@@ -18,8 +18,8 @@ namespace dlss
         struct Frame
         {
             ID3D11Texture2D *color = nullptr;
-            ID3D11Texture2D *depth = nullptr;
-            ID3D11Texture2D *motion = nullptr;
+            ID3D11Texture2D *depth = nullptr;  // Normalized hardware depth, NOT view-space Z.
+            ID3D11Texture2D *motion = nullptr; // SSS 23 non-jittered UV displacement.
             Offset jitter;
             float deltaMilliseconds = 0;
             std::uint64_t frame = 0;
@@ -54,40 +54,6 @@ namespace dlss
             return false;
         }
         bool Initialized() const
-        {
-            return false;
-        }
-        ID3D11Texture2D *Output() const
-        {
-            return nullptr;
-        }
-    };
-}
-
-namespace fsr3
-{
-    class D3D11Backend
-    {
-    public:
-        using Log = dlss::D3D11Backend::Log;
-        struct Frame : dlss::D3D11Backend::Frame
-        {
-            float cameraNear = 0.1f, cameraFar = 1000.0f, verticalFov = 1.0f;
-        };
-
-        static bool OptimalSize(unsigned quality, dlss::Size display, dlss::Size &render);
-        bool Create(ID3D11Device *device, dlss::Size render, dlss::Size display, bool hdr, Log log);
-        void Destroy()
-        {
-        }
-        bool Evaluate(const Frame &)
-        {
-            return false;
-        }
-        void ResetHistory()
-        {
-        }
-        bool Ready() const
         {
             return false;
         }

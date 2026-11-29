@@ -20,6 +20,45 @@ static void LogEvaluationInputs(const D3D11Backend::Frame& frame, dlss::Size ren
             frame.verticalFov <= 0 || frame.verticalFov >= 3.141593f));
     log(message, result);
 }
+#ifdef USE_VK
+// The Vulkan renderer has no device context states. FSR3 only uses the compute stage, so keep the
+// engine's compute bindings (its state caches assume them) and put them back afterwards.
+class ContextScope
+{
+public:
+    ContextScope(ID3D11DeviceContext1* context, ID3DDeviceContextState*) : m_context(context)
+    {
+        m_context->CSGetShader(&m_shader, nullptr, nullptr);
+        m_context->CSGetShaderResources(0, SrvCount, m_srv);
+        m_context->CSGetUnorderedAccessViews(0, UavCount, m_uav);
+        m_context->CSGetConstantBuffers(0, CbCount, m_cb);
+        m_context->CSGetSamplers(0, SamplerCount, m_sampler);
+    }
+    ~ContextScope()
+    {
+        m_context->CSSetShader(m_shader, nullptr, 0);
+        m_context->CSSetShaderResources(0, SrvCount, m_srv);
+        m_context->CSSetUnorderedAccessViews(0, UavCount, m_uav, nullptr);
+        m_context->CSSetConstantBuffers(0, CbCount, m_cb);
+        m_context->CSSetSamplers(0, SamplerCount, m_sampler);
+        Release(m_shader);
+        for (auto* p : m_srv) Release(p);
+        for (auto* p : m_uav) Release(p);
+        for (auto* p : m_cb) Release(p);
+        for (auto* p : m_sampler) Release(p);
+    }
+private:
+    // FSR3's passes bind fewer resources than this (see the FSR3UPSCALER_BIND_* registers).
+    static constexpr UINT SrvCount = 32, UavCount = D3D11_PS_CS_UAV_REGISTER_COUNT, CbCount = 4, SamplerCount = 4;
+    template <class T> static void Release(T* p) { if (p) p->Release(); }
+    ID3D11DeviceContext1* m_context;
+    ID3D11ComputeShader* m_shader = nullptr;
+    ID3D11ShaderResourceView* m_srv[SrvCount] = {};
+    ID3D11UnorderedAccessView* m_uav[UavCount] = {};
+    ID3D11Buffer* m_cb[CbCount] = {};
+    ID3D11SamplerState* m_sampler[SamplerCount] = {};
+};
+#else
 class ContextScope
 {
 public:
@@ -34,6 +73,7 @@ private:
     ID3D11DeviceContext1* m_context;
     ComPtr<ID3DDeviceContextState> m_previous;
 };
+#endif
 static FfxResource Resource(ID3D11Texture2D* texture, const wchar_t* name, bool uav = false)
 {
     return ffxGetResourceDX11(texture, GetFfxResourceDescriptionDX11(texture), name,
@@ -69,6 +109,14 @@ try
         if (m_log) m_log("FSR3 creation requires a D3D11 device and valid render/display dimensions", unsigned(E_INVALIDARG));
         return false;
     }
+#ifdef USE_VK
+    // Typed UAV loads (the reason for 11.1) are storage-image reads in Vulkan, always available.
+    m_device = device;
+    ComPtr<ID3D11DeviceContext> immediate;
+    device->GetImmediateContext(&immediate);
+    // std::addressof: the ComPtr's own operator& would yield its raw pointer slot.
+    HRESULT hr = immediate.As(std::addressof(m_context));
+#else
     if (device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_1)
     {
         if (m_log) m_log("FSR3 requires D3D feature level 11.1; retaining native resolution", unsigned(DXGI_ERROR_UNSUPPORTED));
@@ -84,6 +132,7 @@ try
     D3D_FEATURE_LEVEL selected;
     if (SUCCEEDED(hr)) hr = device1->CreateDeviceContextState(0, &level, 1, D3D11_SDK_VERSION,
         __uuidof(ID3D11Device), &selected, &m_state);
+#endif
     if (FAILED(hr))
     {
         if (m_log) m_log("FSR3 private D3D11 context state", hr);
@@ -230,11 +279,23 @@ try
     dispatch.cameraFovAngleVertical = frame.verticalFov;
     dispatch.viewSpaceToMetersFactor = 1.0f;
     dispatch.reset = m_history.Begin(frame.frame, frame.cameraCut);
+#ifdef USE_VK
+    // Development aid of the Vulkan port: FSR 3's own view of its intermediate buffers.
+    static const bool debugView = getenv("XR_FSR3_DEBUG_VIEW") != nullptr;
+    if (debugView) dispatch.flags |= FFX_FSR3UPSCALER_DISPATCH_DRAW_DEBUG_VIEW;
+#endif
     // Same post-upscale CAS as DLSS; do not apply RCAS a second time.
     // Reactive/composition masks are optional, currently absent as in OGSR.
     ContextScope state(m_context.Get(), m_state.Get());
+#ifdef USE_VK
+    // The Vulkan build numbers samplers densely: the passes' only sampler, s_LinearClamp, is at s0
+    // (checked per permutation in Fsr3ShadersVK.cpp).
+    ID3D11SamplerState* samplers[] = {m_samplers[1].Get()};
+    m_context->CSSetSamplers(0, 1, samplers);
+#else
     ID3D11SamplerState* samplers[] = {m_samplers[0].Get(), m_samplers[1].Get()};
     m_context->CSSetSamplers(0, 2, samplers);
+#endif
     const auto result = ffxFsr3UpscalerContextDispatch(m_fsr.get(), &dispatch);
     if (result != FFX_OK)
     {

@@ -1,12 +1,7 @@
 #include "stdafx.h"
 #include "DlssIntegration.h"
-#ifdef USE_VK
-#include "UpscalerBackendsVK.h"
-#include <wrl/client.h>
-#else
 #include "DlssD3D11.h"
 #include "Fsr3D3D11.h"
-#endif
 #include "../../../xrEngine/IGame_Persistent.h"
 #include "../../../xrEngine/RendererError.h"
 #ifdef XR_DX12_BRIDGE
@@ -337,7 +332,7 @@ bool UpscalerSupported(unsigned id)
         return dlssSupport == 1;
     }
 #ifdef USE_VK
-    case 2: return false; // no FSR 3 backend for the Vulkan renderer yet (UpscalerBackendsVK.h)
+    case 2: return HW.pDevice != nullptr; // Fsr3D3D11.cpp: no feature-level requirement on Vulkan
 #else
     case 2: return HW.pDevice && HW.pDevice->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_1;
 #endif

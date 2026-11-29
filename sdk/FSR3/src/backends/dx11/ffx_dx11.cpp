@@ -199,16 +199,20 @@ FfxResource ffxGetResourceDX11(ID3D11Resource* dx11Resource,
 
 static void SetNameDX11(ID3D11DeviceChild* resource, wchar_t const* name)
 {
+#ifndef USE_VK // debug names only; the Vulkan renderer keeps none
     if (resource)
     {
         resource->SetPrivateData(WKPDID_D3DDebugObjectNameW, static_cast<UINT>(wcslen(name) * sizeof(wchar_t)), name);
     }
+#endif
 }
 
 static void TIF(HRESULT result)
 {
     if (FAILED(result)) {
-
+#ifdef USE_VK
+        throw result; // no system message table on Linux; the caller logs the HRESULT
+#else
         wchar_t errorMessage[256];
         memset(errorMessage, 0, 256);
         FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM, NULL, result, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT), errorMessage, 255, NULL);
@@ -219,6 +223,7 @@ static void TIF(HRESULT result)
         int32_t msgboxID = MessageBoxW(NULL, errorMessage, L"Error", MB_OK);
 #endif
         throw result;
+#endif
     }
 }
 
@@ -682,7 +687,9 @@ FfxErrorCode CreateBackendContextDX11(FfxInterface* backendInterface, FfxUInt32*
             backendContext->device = dx11Device;
 
             dx11Device->GetImmediateContext(&backendContext->deviceContext);
+#ifndef USE_VK
             backendContext->deviceContext->QueryInterface(IID_PPV_ARGS(&backendContext->deviceContext1));
+#endif // The Vulkan renderer has no constant-buffer offsets: use the Direct3D 11.0 path.
         }
 
         // Map all of our pointers
@@ -756,6 +763,14 @@ FfxErrorCode GetDeviceCapabilitiesDX11(FfxInterface* backendInterface, FfxDevice
     FFX_ASSERT(NULL != deviceCapabilities);
     ID3D11Device* dx11Device = reinterpret_cast<ID3D11Device*>(backendInterface->device);
 
+#ifdef USE_VK
+    // The Vulkan renderer compiles the SPIR-V permutations for SM 6.0 without 16-bit types
+    // (Fsr3ShadersVK.cpp); wave64 is never forced.
+    (void)dx11Device;
+    deviceCapabilities->minimumSupportedShaderModel = FFX_SHADER_MODEL_6_0;
+    deviceCapabilities->fp16Supported = false;
+#else
+
     // Check if we have shader model 6.6
     D3D_FEATURE_LEVEL shaderModel = dx11Device->GetFeatureLevel();
     switch (shaderModel) {
@@ -790,6 +805,7 @@ FfxErrorCode GetDeviceCapabilitiesDX11(FfxInterface* backendInterface, FfxDevice
 
         deviceCapabilities->fp16Supported = (d3d11Options.AllOtherShaderStagesMinPrecision != 0);
     }
+#endif
 
     return FFX_OK;
 }
@@ -1504,7 +1520,12 @@ FfxErrorCode CreatePipelineDX11(
         //outPipeline->rtAccelStructCount= shaderBlob.rtAccelStructCount;
 
         outPipeline->constCount = shaderBlob.cbvCount;
+#ifdef USE_VK
+        // std::wstring_convert is gone from libstdc++'s C++26 mode; the binding names are ASCII.
+        struct { std::wstring from_bytes(const char* s) const { return std::wstring(s, s + strlen(s)); } } converter;
+#else
         std::wstring_convert<std::codecvt_utf8_utf16<wchar_t>> converter;
+#endif
         for (uint32_t srvIndex = 0; srvIndex < outPipeline->srvTextureCount; ++srvIndex)
         {
             outPipeline->srvTextureBindings[srvIndex].slotIndex = shaderBlob.boundSRVTextures[srvIndex];
@@ -1536,6 +1557,12 @@ FfxErrorCode CreatePipelineDX11(
             wcscpy_s(outPipeline->constantBufferBindings[cbIndex].name, converter.from_bytes(shaderBlob.boundConstantBufferNames[cbIndex]).c_str());
         }
 
+#ifdef USE_VK
+        // SPIR-V from Fsr3ShadersVK.cpp, built with GroupMemoryBarrierWithGroupSync already.
+        const void* data = shaderBlob.data;
+        if (FAILED(dx11Device->CreateComputeShader(data, shaderBlob.size, nullptr, (ID3D11ComputeShader**)&outPipeline->pipeline)))
+            return FFX_ERROR_BACKEND_API_ERROR;
+#else
         // patch GroupMemoryBarrier to GroupMemoryBarrierWithGroupSync
         DWORD* data = new DWORD[shaderBlob.size / sizeof(DWORD)];
         if (data == nullptr)
@@ -1571,6 +1598,7 @@ FfxErrorCode CreatePipelineDX11(
             return FFX_ERROR_BACKEND_API_ERROR;
         }
         delete[] data;
+#endif
 
         // Set the pipeline name
         SetNameDX11(reinterpret_cast<ID3D11ComputeShader*>(outPipeline->pipeline), pipelineDescription->name);
@@ -1809,6 +1837,7 @@ static FfxErrorCode executeGpuJobCompute(BackendContext_DX11* backendContext, Ff
 
                 continue;
             }
+#ifndef USE_VK // Direct3D 11.1 constant-buffer offsets; the Vulkan build takes the 11.0 path above
 
             if (currentRootConstantIndex == 0) {
                 // All root constants for this dispatch share one renamed buffer.
@@ -1838,6 +1867,7 @@ static FfxErrorCode executeGpuJobCompute(BackendContext_DX11* backendContext, Ff
 
             // update the offset
             backendContext->constantBufferOffset[0] += size;
+#endif
         }
     }
 

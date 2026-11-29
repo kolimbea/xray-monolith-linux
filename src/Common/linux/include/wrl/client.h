@@ -1,6 +1,6 @@
 #pragma once
 // Microsoft::WRL::ComPtr for the Linux build: the subset the renderer uses (Get, Reset, Detach,
-// GetAddressOf, ReleaseAndGetAddressOf, operator& releasing first, as WRL's does). T is any type
+// GetAddressOf, ReleaseAndGetAddressOf, operator& releasing first as WRL's does, As via __uuidof). T is any type
 // with COM-style AddRef/Release, such as the D3D11 objects of Layers/xrRenderVK.
 #include <utility>
 
@@ -89,6 +89,13 @@ namespace Microsoft::WRL
         void Swap(ComPtr &other) noexcept
         {
             std::swap(m_ptr, other.m_ptr);
+        }
+        template <typename U>
+        long As(ComPtr<U> *other) const
+        {
+            if (!m_ptr)
+                return long(0x80004003L); // E_POINTER
+            return m_ptr->QueryInterface(__uuidof(U), reinterpret_cast<void **>(other->ReleaseAndGetAddressOf()));
         }
 
     private:

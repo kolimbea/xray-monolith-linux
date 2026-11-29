@@ -706,6 +706,9 @@ FfxFloat32 LoadReconstructedPrevDepth(FfxUInt32x2 iPxPos)
 #endif
 
 #if defined(FSR3UPSCALER_BIND_UAV_RECONSTRUCTED_PREV_NEAREST_DEPTH)
+#if defined(FFX_XRVK_SPIRV) // Linux port: SPIR-V image atomics need the format (R32_UINT, Fsr3D3D11.cpp)
+[[vk::image_format("r32ui")]]
+#endif
 RWTexture2D<FfxUInt32> rw_reconstructed_previous_nearest_depth : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_RECONSTRUCTED_PREV_NEAREST_DEPTH);
 
 void StoreReconstructedDepth(FfxUInt32x2 iPxSample, FfxFloat32 fDepth)
@@ -960,6 +963,9 @@ void StorePyramid(FFX_PARAMETER_IN FfxInt32x2 iPxPos, FFX_PARAMETER_IN FfxFloat3
 #endif
 
 #if defined FSR3UPSCALER_BIND_UAV_SPD_GLOBAL_ATOMIC
+#if defined(FFX_XRVK_SPIRV) // Linux port: SPIR-V image atomics need the format, the other UAVs are compiled without one
+[[vk::image_format("r32ui")]]
+#endif
 globallycoherent RWTexture2D<FfxUInt32>   rw_spd_global_atomic : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_SPD_GLOBAL_ATOMIC);
 
 void SPD_IncreaseAtomicCounter(inout FfxUInt32 spdCounter)
