@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<string_table>
+    <string id="ui_mm_header_multithreading"><text>Engine multithreading</text></string>
+    <string id="ui_mm_video_advanced_mt_scheduler"><text>Multithreaded object scheduler</text></string>
+    <string id="ui_mm_video_advanced_mt_scheduler_desc"><text>Runs object updates of the engine scheduler on worker threads.</text></string>
+    <string id="ui_mm_video_advanced_mt_scheduler_rt"><text>Multithreaded real-time scheduler (experimental)</text></string>
+    <string id="ui_mm_video_advanced_mt_scheduler_rt_desc"><text>Also moves the real-time scheduler to worker threads. Off by default: the engine authors warn that it can cause problems.</text></string>
+    <string id="ui_mm_video_advanced_mt_calc_bones"><text>Multithreaded bone calculation</text></string>
+    <string id="ui_mm_video_advanced_mt_calc_bones_desc"><text>Calculates skeleton bones of animated models on worker threads.</text></string>
+    <string id="ui_mm_video_advanced_mt_level_call"><text>Multithreaded level callbacks (experimental)</text></string>
+    <string id="ui_mm_video_advanced_mt_level_call_desc"><text>Runs the level's physics commander callbacks on a worker thread. Off by default.</text></string>
+    <string id="ui_mm_video_advanced_mt_task_manager"><text>Multithreaded task manager (experimental)</text></string>
+    <string id="ui_mm_video_advanced_mt_task_manager_desc"><text>Updates the PDA task manager on a worker thread. Off by default.</text></string>
+    <string id="ui_mm_video_advanced_mt_ui"><text>Multithreaded HUD update (experimental)</text></string>
+    <string id="ui_mm_video_advanced_mt_ui_desc"><text>Updates the in-game HUD windows on a worker thread. Off by default.</text></string>
+    <string id="ui_mm_video_advanced_mt_weapon_sounds"><text>Multithreaded weapon sounds</text></string>
+    <string id="ui_mm_video_advanced_mt_weapon_sounds_desc"><text>Updates weapon sound positions on a worker thread.</text></string>
+    <string id="ui_mm_video_advanced_mt_lua_gc"><text>Parallel Lua garbage collection</text></string>
+    <string id="ui_mm_video_advanced_mt_lua_gc_desc"><text>Runs Lua garbage collection steps in parallel with the frame.</text></string>
+    <string id="ui_mm_video_advanced_mt_render_calc"><text>Multithreaded render calculations</text></string>
+    <string id="ui_mm_video_advanced_mt_render_calc_desc"><text>Prepares render data (visibility, lights) on worker threads.</text></string>
+    <string id="ui_mm_video_advanced_mt_particles"><text>Multithreaded particles</text></string>
+    <string id="ui_mm_video_advanced_mt_particles_desc"><text>Updates particle systems on worker threads.</text></string>
+    <string id="ui_mm_video_advanced_mt_sound"><text>Multithreaded sound</text></string>
+    <string id="ui_mm_video_advanced_mt_sound_desc"><text>Updates the sound system on a worker thread. Takes effect after a game restart.</text></string>
+    <string id="ui_mm_video_advanced_mt_physics"><text>Multithreaded physics</text></string>
+    <string id="ui_mm_video_advanced_mt_physics_desc"><text>Steps the physics world on a worker thread. Takes effect on the next level load.</text></string>
+    <string id="ui_mm_video_advanced_mt_level_path"><text>Multithreaded global path finding</text></string>
+    <string id="ui_mm_video_advanced_mt_level_path_desc"><text>Searches level-graph paths on worker threads.</text></string>
+    <string id="ui_mm_video_advanced_mt_detail_path"><text>Multithreaded detail path finding</text></string>
+    <string id="ui_mm_video_advanced_mt_detail_path_desc"><text>Builds detailed movement paths on worker threads.</text></string>
+    <string id="ui_mm_video_advanced_mt_sound_player"><text>Multithreaded NPC sound player</text></string>
+    <string id="ui_mm_video_advanced_mt_sound_player_desc"><text>Updates NPC sound players on worker threads.</text></string>
+    <string id="ui_mm_video_advanced_mt_script_gc"><text>Multithreaded script garbage collection</text></string>
+    <string id="ui_mm_video_advanced_mt_script_gc_desc"><text>Runs the script garbage collector on a worker thread.</text></string>
+    <string id="ui_mm_video_advanced_mt_level_sounds"><text>Multithreaded level sounds</text></string>
+    <string id="ui_mm_video_advanced_mt_level_sounds_desc"><text>Updates static level sounds on a worker thread.</text></string>
+    <string id="ui_mm_video_advanced_mt_alife"><text>Multithreaded A-Life</text></string>
+    <string id="ui_mm_video_advanced_mt_alife_desc"><text>Updates the offline A-Life simulation on a worker thread.</text></string>
+    <string id="ui_mm_video_advanced_mt_map"><text>Multithreaded map</text></string>
+    <string id="ui_mm_video_advanced_mt_map_desc"><text>Updates PDA map spots on a worker thread.</text></string>
+    <string id="ui_mm_video_advanced_mt_bullets"><text>Multithreaded bullets</text></string>
+    <string id="ui_mm_video_advanced_mt_bullets_desc"><text>Traces bullets on worker threads.</text></string>
+</string_table>

@@ -17,6 +17,8 @@ Audited enabled loose-file providers in G.A.M.M.A. Co-op, 2026-10-07:
   Atmospherics 2.69 RC8.2:
     deffer_impl_flat.ps (RC8.2's own deffer_grass.vs is replaced by the SSS
     one above, which carries RC8.2's per-blade direction)
+    Linux port: GAMMA now takes deffer_impl_flat.ps from Project INVERNO 1.09.1.12;
+    its bump strength (0.6) and gloss (0.95) are kept, only the motion vectors are added.
   (Since 0.63 no ssfx_* shader is overridden; SSS / Atmospherics use their own.)
   189- Beef's NVG - theRealBeef:
     night_vision.h

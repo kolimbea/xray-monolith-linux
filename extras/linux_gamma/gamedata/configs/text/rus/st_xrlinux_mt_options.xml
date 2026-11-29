@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="windows-1251"?>
+<string_table>
+    <string id="ui_mm_header_multithreading"><text>Многопоточность движка</text></string>
+    <string id="ui_mm_video_advanced_mt_scheduler"><text>Многопоточный планировщик объектов</text></string>
+    <string id="ui_mm_video_advanced_mt_scheduler_desc"><text>Выполняет обновления объектов планировщика движка в рабочих потоках.</text></string>
+    <string id="ui_mm_video_advanced_mt_scheduler_rt"><text>Многопоточный планировщик реального времени (экспериментально)</text></string>
+    <string id="ui_mm_video_advanced_mt_scheduler_rt_desc"><text>Переносит в рабочие потоки и планировщик реального времени. По умолчанию выключено: авторы движка предупреждают, что это может вызывать проблемы.</text></string>
+    <string id="ui_mm_video_advanced_mt_calc_bones"><text>Многопоточный расчёт костей</text></string>
+    <string id="ui_mm_video_advanced_mt_calc_bones_desc"><text>Рассчитывает кости скелетов анимированных моделей в рабочих потоках.</text></string>
+    <string id="ui_mm_video_advanced_mt_level_call"><text>Многопоточные вызовы уровня (экспериментально)</text></string>
+    <string id="ui_mm_video_advanced_mt_level_call_desc"><text>Выполняет вызовы физического командира уровня в рабочем потоке. По умолчанию выключено.</text></string>
+    <string id="ui_mm_video_advanced_mt_task_manager"><text>Многопоточный менеджер заданий (экспериментально)</text></string>
+    <string id="ui_mm_video_advanced_mt_task_manager_desc"><text>Обновляет менеджер заданий КПК в рабочем потоке. По умолчанию выключено.</text></string>
+    <string id="ui_mm_video_advanced_mt_ui"><text>Многопоточное обновление HUD (экспериментально)</text></string>
+    <string id="ui_mm_video_advanced_mt_ui_desc"><text>Обновляет окна игрового HUD в рабочем потоке. По умолчанию выключено.</text></string>
+    <string id="ui_mm_video_advanced_mt_weapon_sounds"><text>Многопоточные звуки оружия</text></string>
+    <string id="ui_mm_video_advanced_mt_weapon_sounds_desc"><text>Обновляет позиции звуков оружия в рабочем потоке.</text></string>
+    <string id="ui_mm_video_advanced_mt_lua_gc"><text>Параллельная сборка мусора Lua</text></string>
+    <string id="ui_mm_video_advanced_mt_lua_gc_desc"><text>Выполняет шаги сборки мусора Lua параллельно с кадром.</text></string>
+    <string id="ui_mm_video_advanced_mt_render_calc"><text>Многопоточные расчёты рендера</text></string>
+    <string id="ui_mm_video_advanced_mt_render_calc_desc"><text>Готовит данные рендера (видимость, свет) в рабочих потоках.</text></string>
+    <string id="ui_mm_video_advanced_mt_particles"><text>Многопоточные частицы</text></string>
+    <string id="ui_mm_video_advanced_mt_particles_desc"><text>Обновляет системы частиц в рабочих потоках.</text></string>
+    <string id="ui_mm_video_advanced_mt_sound"><text>Многопоточный звук</text></string>
+    <string id="ui_mm_video_advanced_mt_sound_desc"><text>Обновляет звуковую систему в рабочем потоке. Применяется после перезапуска игры.</text></string>
+    <string id="ui_mm_video_advanced_mt_physics"><text>Многопоточная физика</text></string>
+    <string id="ui_mm_video_advanced_mt_physics_desc"><text>Считает физику в рабочем потоке. Применяется при следующей загрузке уровня.</text></string>
+    <string id="ui_mm_video_advanced_mt_level_path"><text>Многопоточный поиск глобальных путей</text></string>
+    <string id="ui_mm_video_advanced_mt_level_path_desc"><text>Поиск путей по графу уровня выполняется в рабочих потоках.</text></string>
+    <string id="ui_mm_video_advanced_mt_detail_path"><text>Многопоточный поиск детальных путей</text></string>
+    <string id="ui_mm_video_advanced_mt_detail_path_desc"><text>Детальные пути движения строятся в рабочих потоках.</text></string>
+    <string id="ui_mm_video_advanced_mt_sound_player"><text>Многопоточные звуки NPC</text></string>
+    <string id="ui_mm_video_advanced_mt_sound_player_desc"><text>Звуки NPC обновляются в рабочих потоках.</text></string>
+    <string id="ui_mm_video_advanced_mt_script_gc"><text>Многопоточная сборка мусора скриптов</text></string>
+    <string id="ui_mm_video_advanced_mt_script_gc_desc"><text>Сборщик мусора скриптов работает в рабочем потоке.</text></string>
+    <string id="ui_mm_video_advanced_mt_level_sounds"><text>Многопоточные звуки уровня</text></string>
+    <string id="ui_mm_video_advanced_mt_level_sounds_desc"><text>Статические звуки уровня обновляются в рабочем потоке.</text></string>
+    <string id="ui_mm_video_advanced_mt_alife"><text>Многопоточная A-Life</text></string>
+    <string id="ui_mm_video_advanced_mt_alife_desc"><text>Офлайн-симуляция A-Life обновляется в рабочем потоке.</text></string>
+    <string id="ui_mm_video_advanced_mt_map"><text>Многопоточная карта</text></string>
+    <string id="ui_mm_video_advanced_mt_map_desc"><text>Метки карты КПК обновляются в рабочем потоке.</text></string>
+    <string id="ui_mm_video_advanced_mt_bullets"><text>Многопоточные пули</text></string>
+    <string id="ui_mm_video_advanced_mt_bullets_desc"><text>Полёт пуль рассчитывается в рабочих потоках.</text></string>
+</string_table>

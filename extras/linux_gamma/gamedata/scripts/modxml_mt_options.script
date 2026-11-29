@@ -1,0 +1,77 @@
+-- Engine multithreading switches on Settings > Video > Advanced, for engines built from the
+-- multithreaded Monolith branch. Additive like modxml_dlss_options.script: ui_options.script is
+-- not replaced. A command the running engine does not have is not shown. mt_ai_vision and
+-- mt_object_handler are left out: nothing in the engine reads them.
+local installed = false
+
+-- {option id, console command, kind}: "int" commands take 0/1, "mask" commands take on/off.
+local switches = {
+    {"mt_scheduler", "mt_scheduler", "int"},
+    {"mt_scheduler_rt", "mt_schedulerRT", "int"},
+    {"mt_calc_bones", "mt_calc_bones", "int"},
+    {"mt_level_call", "mt_level_call", "int"},
+    {"mt_task_manager", "mt_task_manager", "int"},
+    {"mt_ui", "mt_ui", "int"},
+    {"mt_weapon_sounds", "mt_update_weapon_sounds", "int"},
+    {"mt_lua_gc", "lua_parallel_gc", "int"},
+    {"mt_render_calc", "r2_mt", "mask"},
+    {"mt_particles", "mt_particles", "mask"},
+    {"mt_sound", "mt_sound", "mask"},
+    {"mt_physics", "mt_physics", "mask"},
+    {"mt_level_path", "mt_level_path", "mask"},
+    {"mt_detail_path", "mt_detail_path", "mask"},
+    {"mt_sound_player", "mt_sound_player", "mask"},
+    {"mt_script_gc", "mt_script_gc", "mask"},
+    {"mt_level_sounds", "mt_level_sounds", "mask"},
+    {"mt_alife", "mt_alife", "mask"},
+    {"mt_map", "mt_map", "mask"},
+    {"mt_bullets", "mt_bullets", "mask"},
+}
+
+local function exists(command, kind)
+    local value = get_console_cmd(0, command)
+    if kind == "int" then return value == "0" or value == "1" end
+    return value == "on" or value == "off"
+end
+
+local function add_options()
+    for _, top in ipairs(ui_options.options) do
+        if top.id == "video" and top.gr then
+            for _, group in ipairs(top.gr) do
+                if group.id == "advanced" and group.gr then
+                    for _, row in ipairs(group.gr) do
+                        if row.id == "mt_scheduler" then return end
+                    end
+                    local rows = {}
+                    for _, s in ipairs(switches) do
+                        if exists(s[2], s[3]) then
+                            -- A checkbox writes on/off unless told otherwise; the 0/1 commands reject that.
+                            rows[#rows + 1] = {id = s[1], type = "check", val = 1, cmd = s[2], bool_to_num = s[3] == "int" or nil}
+                        end
+                    end
+                    if #rows == 0 then return end
+                    group.gr[#group.gr + 1] = {id = "line", type = "line"}
+                    group.gr[#group.gr + 1] = {
+                        id = "title", type = "title", text = "ui_mm_header_multithreading",
+                        align = "l", clr = {255, 200, 200, 200},
+                    }
+                    for _, row in ipairs(rows) do group.gr[#group.gr + 1] = row end
+                    return
+                end
+            end
+        end
+    end
+end
+
+function on_xml_read()
+    if installed then return end
+    installed = true
+    -- Insert before indexing, as modxml_dlss_options.script does: GAMMA's indexer appends more
+    -- controls, so the indexer is not invoked a second time.
+    local original = ui_options.init_opt_coder
+    ui_options.init_opt_coder = function(...)
+        add_options()
+        return original(...)
+    end
+    ui_options.init_opt_base()
+end

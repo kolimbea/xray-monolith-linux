@@ -57,7 +57,7 @@ f_deffer 	main	( p_flat I 		)
 	 float g_A=n_At.w*mask.a;
 
 	 float3	mix		= 	n_R+n_G+n_B+n_A;
-			mix	*=	float3(0.35f, 0.35f, 1.0); // Adjust bump strength
+			mix	*=	float3(0.6f, 0.6f, 1); // Adjust bump strength
 
 	 float3	N		= 	mul     	(float3x3(I.M1, I.M2, I.M3), mix.xyz);
 
@@ -185,7 +185,7 @@ f_deffer 	main	( p_flat I 		)
   float4     Ne = float4	(normalize(N), 									D.w			);
   O				= pack_gbuffer( 
 								Ne,	// hemi
-								float4 	(I.position.xyz + Ne.xyz*def_virtualh/2.h, 	1.333334f			),	//
+								float4 	(I.position.xyz + Ne.xyz*def_virtualh/2.h, 	0.95f			),	//
 								float4	(D.x,	D.y,	D.z,						G			) );	// OUT: rgb.gloss
 
   // Preserve Atmospherics material/puddle shading while supplying temporal motion.
