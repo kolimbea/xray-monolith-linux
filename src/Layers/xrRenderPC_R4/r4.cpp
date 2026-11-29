@@ -2023,6 +2023,12 @@ HRESULT CRender::shader_compile(
 	u32 source_crc = 0;
 	if (useGeneratedShaderCache)
 		source_crc = getShaderSourceCrc32(pSrcData, SrcDataLen, ::Render->getShaderPath());
+#ifdef USE_VK
+	// The cache holds SPIR-V: a change of the D3DCompile options (xrRenderVK/vkShader.cpp) must
+	// recompile it. Bump on every such change. 2: storage images without a format.
+	static constexpr u32 vk_compiler_revision = 2;
+	source_crc = crc32(&vk_compiler_revision, sizeof(vk_compiler_revision), source_crc);
+#endif
 
 	if (FS.exist(file_name))
 	{

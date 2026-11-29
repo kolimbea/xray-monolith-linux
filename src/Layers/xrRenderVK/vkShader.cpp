@@ -718,7 +718,10 @@ extern "C" HRESULT WINAPI D3DCompile(const void *data, SIZE_T data_size, const c
     std::string src = hlsl::rewrite_compat(pre);
 
     std::vector<std::string> args{"-spirv", "-fspv-target-env=vulkan1.3", "-HV", "2018", "-fvk-use-dx-layout",
-                                  "-fspv-reflect", "-fvk-use-dx-position-w", "-fvk-auto-shift-bindings", "-E", entrypoint,
+                                  "-fspv-reflect", "-fvk-use-dx-position-w", "-fvk-auto-shift-bindings",
+                                  // D3D11 UAVs take their format from the view, not from the HLSL element type
+                                  // (RWTexture2D<float2> over R16G16_FLOAT); needs the *WithoutFormat features
+                                  "-fspv-use-unknown-image-format", "-E", entrypoint,
                                   "-fspv-entrypoint-name=main", "-T", std::string(target, 2) + "_6_0"};
     static const char *const shift_option[4] = {"-fvk-b-shift", "-fvk-t-shift", "-fvk-s-shift", "-fvk-u-shift"};
     for (uint32_t c = 0; c < 4; ++c)

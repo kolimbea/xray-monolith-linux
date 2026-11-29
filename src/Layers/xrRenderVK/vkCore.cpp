@@ -288,6 +288,10 @@ namespace xrvk
         base.shaderImageGatherExtended = b.shaderImageGatherExtended;
         base.sampleRateShading = b.sampleRateShading;
         base.alphaToOne = b.alphaToOne;
+        // UAVs are declared without a format (vkShader.cpp D3DCompile); Vulkan 1.3 allows that per format
+        // (FORMAT_FEATURE_2_STORAGE_*_WITHOUT_FORMAT), the features cover the formats that do not say so
+        base.shaderStorageImageReadWithoutFormat = b.shaderStorageImageReadWithoutFormat;
+        base.shaderStorageImageWriteWithoutFormat = b.shaderStorageImageWriteWithoutFormat;
         need(base.textureCompressionBC, "textureCompressionBC");
         have.features = base;
 

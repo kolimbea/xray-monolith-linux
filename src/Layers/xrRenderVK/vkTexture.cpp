@@ -222,6 +222,15 @@ namespace xrvk
                 vkCmdCopyBufferToImage(cb, s.buffer, img.image, VK_IMAGE_LAYOUT_GENERAL, uint32_t(regions.size()), regions.data());
                 c.heap->release(s, c.recording_value());
             }
+            else if ((img.bind & (D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS)) && !is_depth(img.format))
+            {
+                // Windows hands out zeroed video memory, and code reads targets it has not written yet
+                // (FSR 3 history and luma textures, first frames of the engine's own); Vulkan memory is
+                // undefined and may hold NaN bit patterns that never leave a temporal history again.
+                const VkClearColorValue zero{};
+                const VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
+                vkCmdClearColorImage(cb, img.image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &all);
+            }
             return true;
         }
 

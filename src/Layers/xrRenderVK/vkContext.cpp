@@ -13,6 +13,7 @@
 #include <cstring>
 
 #include "vkFormat.h"
+#include "../../Common/linux/dds_codec.h"
 
 namespace xrvk
 {
@@ -1025,6 +1026,65 @@ void ID3D11DeviceContext::PSGetSamplers(UINT StartSlot, UINT NumSamplers, ID3D11
     }
 }
 
+void ID3D11DeviceContext::CSGetShader(ID3D11ComputeShader **pp, ID3D11ClassInstance **, UINT *n)
+{
+    get_shader(impl(this), Stage::Compute, pp);
+    if (n)
+        *n = 0;
+}
+
+void ID3D11DeviceContext::CSGetConstantBuffers(UINT StartSlot, UINT NumBuffers, ID3D11Buffer **pp)
+{
+    auto lk = static_cast<Context *>(this)->guard();
+    auto *c = impl(this);
+    for (UINT i = 0; i < NumBuffers; ++i)
+    {
+        const UINT s = StartSlot + i;
+        pp[i] = s < D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT ? c->stage[size_t(Stage::Compute)].cb[s] : nullptr;
+        if (pp[i])
+            pp[i]->AddRef();
+    }
+}
+
+void ID3D11DeviceContext::CSGetShaderResources(UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView **pp)
+{
+    auto lk = static_cast<Context *>(this)->guard();
+    auto *c = impl(this);
+    for (UINT i = 0; i < NumViews; ++i)
+    {
+        const UINT s = StartSlot + i;
+        pp[i] = s < D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT ? c->stage[size_t(Stage::Compute)].srv[s] : nullptr;
+        if (pp[i])
+            pp[i]->AddRef();
+    }
+}
+
+void ID3D11DeviceContext::CSGetSamplers(UINT StartSlot, UINT NumSamplers, ID3D11SamplerState **pp)
+{
+    auto lk = static_cast<Context *>(this)->guard();
+    auto *c = impl(this);
+    for (UINT i = 0; i < NumSamplers; ++i)
+    {
+        const UINT s = StartSlot + i;
+        pp[i] = s < D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT ? c->stage[size_t(Stage::Compute)].sampler[s] : nullptr;
+        if (pp[i])
+            pp[i]->AddRef();
+    }
+}
+
+void ID3D11DeviceContext::CSGetUnorderedAccessViews(UINT StartSlot, UINT NumUAVs, ID3D11UnorderedAccessView **pp)
+{
+    auto lk = static_cast<Context *>(this)->guard();
+    auto *c = impl(this);
+    for (UINT i = 0; i < NumUAVs; ++i)
+    {
+        const UINT s = StartSlot + i;
+        pp[i] = s < D3D11_1_UAV_SLOT_COUNT ? c->cs_uav[s] : nullptr;
+        if (pp[i])
+            pp[i]->AddRef();
+    }
+}
+
 void ID3D11DeviceContext::CSSetUnorderedAccessViews(UINT StartSlot, UINT NumUAVs, ID3D11UnorderedAccessView *const *pp, const UINT *pUAVInitialCounts)
 {
     auto lk = static_cast<Context *>(this)->guard();
@@ -1304,6 +1364,38 @@ void ID3D11DeviceContext::ClearRenderTargetView(ID3D11RenderTargetView *pRenderT
     transfer_barrier(cb, false);
 }
 
+void ID3D11DeviceContext::ClearUnorderedAccessViewUint(ID3D11UnorderedAccessView *pUnorderedAccessView, const UINT Values[4])
+{
+    auto lk = static_cast<Context *>(this)->guard();
+    auto *c = impl(this);
+    auto *v = impl_of<UnorderedAccessView>(pUnorderedAccessView);
+    if (!v)
+        return;
+    VkCommandBuffer cb = c->outside_rendering();
+    if (!v->v.img)
+    {
+        // D3D11 clears buffer UAVs element-wise; vkCmdFillBuffer repeats one 32-bit word, exact for
+        // the 32-bit single-channel and raw views the renderer creates.
+        if (!v->v.buffer)
+            return;
+        if (v->desc.Format != DXGI_FORMAT_UNKNOWN && v->desc.Format != DXGI_FORMAT_R32_UINT &&
+            v->desc.Format != DXGI_FORMAT_R32_SINT && v->desc.Format != DXGI_FORMAT_R32_FLOAT &&
+            v->desc.Format != DXGI_FORMAT_R32_TYPELESS)
+            log_once(c, "! vk: ClearUnorderedAccessViewUint on a multi-channel buffer view clears with the first value%s", "");
+        transfer_barrier(cb, true);
+        vkCmdFillBuffer(cb, v->v.buffer->vk(), v->v.buffer->base() + v->v.offset, v->v.size, Values[0]);
+        transfer_barrier(cb, false);
+        return;
+    }
+    // the bits go in unconverted, as in D3D11; float formats read them as float32
+    VkClearColorValue cv;
+    memcpy(cv.uint32, Values, sizeof(cv.uint32));
+    transition(cb, v->v.img, VK_IMAGE_LAYOUT_GENERAL);
+    transfer_barrier(cb, true);
+    vkCmdClearColorImage(cb, v->v.img->image, VK_IMAGE_LAYOUT_GENERAL, &cv, 1, &v->v.range);
+    transfer_barrier(cb, false);
+}
+
 void ID3D11DeviceContext::ClearDepthStencilView(ID3D11DepthStencilView *pDepthStencilView, UINT ClearFlags, FLOAT Depth, UINT8 Stencil)
 {
     auto lk = static_cast<Context *>(this)->guard();
@@ -1341,6 +1433,25 @@ void ID3D11DeviceContext::ClearDepthStencilView(ID3D11DepthStencilView *pDepthSt
 namespace
 {
     // copies whole subresources src_sub -> dst_sub (or a box of it) between two images / staging memory
+    // D3D11 copies only between formats of one size class (CopyResource/CopySubresourceRegion) and drops
+    // other copies (a debug-layer error); Vulkan's are undefined. Drop them too, and name the caller once.
+    bool copy_formats_compatible(const Image *dst, const Image *src, const void *caller)
+    {
+        auto size_of = [](DXGI_FORMAT f)
+        {
+            const auto df = xr_dds::Format(f);
+            return xr_dds::is_block_compressed(df) ? xr_dds::block_bytes(df) * 8 : xr_dds::bits_per_pixel(df);
+        };
+        // texel block sizes, as Vulkan's size-compatibility rule (BC1 and R32G32_UINT are both 64 bits)
+        const uint32_t ds = size_of(dst->dxgi), ss = size_of(src->dxgi);
+        if (!ds || !ss || ds == ss)
+            return true; // a format the table does not know is left to the copy as before
+        char text[160];
+        snprintf(text, sizeof(text), "DXGI format %u -> %u, called from %p", unsigned(src->dxgi), unsigned(dst->dxgi), caller);
+        log_once(caller, "! vk: dropped a copy between incompatible formats (%s)", text);
+        return false;
+    }
+
     void copy_image_region(VkCommandBuffer cb, Image *dst, UINT dst_sub, int32_t dx, int32_t dy, int32_t dz, Image *src, UINT src_sub,
                            const D3D11_BOX *box)
     {
@@ -1446,6 +1557,11 @@ void ID3D11DeviceContext::CopyResource(ID3D11Resource *pDstResource, ID3D11Resou
     else
     {
         Image *dst = image_of(pDstResource), *src = image_of(pSrcResource);
+        if (!copy_formats_compatible(dst, src, __builtin_return_address(0)))
+        {
+            transfer_barrier(cb, false);
+            return;
+        }
         transition(cb, dst, VK_IMAGE_LAYOUT_GENERAL);
         transition(cb, src, VK_IMAGE_LAYOUT_GENERAL);
         const uint32_t n = std::min(dst->subresources(), src->subresources());
@@ -1467,7 +1583,8 @@ void ID3D11DeviceContext::CopySubresourceRegion(ID3D11Resource *pDstResource, UI
     if (pDstResource->xrvk_dimension == D3D11_RESOURCE_DIMENSION_BUFFER && pSrcResource->xrvk_dimension == D3D11_RESOURCE_DIMENSION_BUFFER)
         copy_buffer_region(cb, static_cast<Buffer *>(pDstResource), DstX, static_cast<Buffer *>(pSrcResource), pSrcBox);
     else if (Image *dst = image_of(pDstResource), *src = image_of(pSrcResource); dst && src && DstSubresource < dst->subresources() &&
-                                                                                 SrcSubresource < src->subresources())
+                                                                                 SrcSubresource < src->subresources() &&
+                                                                                 copy_formats_compatible(dst, src, __builtin_return_address(0)))
     {
         transition(cb, dst, VK_IMAGE_LAYOUT_GENERAL);
         transition(cb, src, VK_IMAGE_LAYOUT_GENERAL);
