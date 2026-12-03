@@ -898,6 +898,14 @@ namespace
 	// Current refresh of the monitor holding the game window, the rate a windowed vsync paces to
 	float window_refresh(float fallback)
 	{
+#ifdef __linux__
+		// The Linux EnumDisplaySettings reports the display holding the game window (SDL)
+		DEVMODEA dm = {};
+		dm.dmSize = sizeof(dm);
+		if (EnumDisplaySettingsA(nullptr, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1)
+			return float(dm.dmDisplayFrequency);
+		return fallback;
+#else
 		MONITORINFOEXA mi = {};
 		mi.cbSize = sizeof(mi);
 		DEVMODEA dm = {};
@@ -906,6 +914,7 @@ namespace
 			EnumDisplaySettingsA(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1)
 			return float(dm.dmDisplayFrequency);
 		return fallback;
+#endif
 	}
 
 	// The pause and menu cap waits on the device refresh, a windowed vsync on the monitor's current one

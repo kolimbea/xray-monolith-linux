@@ -1313,6 +1313,18 @@ void ID3D11DeviceContext::DrawIndexed(UINT IndexCount, UINT StartIndexLocation, 
     vkCmdDrawIndexed(cb, IndexCount, 1, StartIndexLocation, BaseVertexLocation, 0);
 }
 
+// D3D11: send the commands recorded so far to the GPU without waiting (the GPU timeline submits its
+// post-Present timestamp this way). An open rendering scope ends first, as at the cut in begin_rendering.
+void ID3D11DeviceContext::Flush()
+{
+    auto lk = static_cast<Context *>(this)->guard();
+    Core *c = core();
+    if (!c || !c->recording)
+        return;
+    impl(this)->outside_rendering();
+    c->flush();
+}
+
 void ID3D11DeviceContext::Dispatch(UINT ThreadGroupCountX, UINT ThreadGroupCountY, UINT ThreadGroupCountZ)
 {
     auto lk = static_cast<Context *>(this)->guard();

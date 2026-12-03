@@ -478,6 +478,29 @@ HRESULT IDXGIAdapter1::GetDesc1(DXGI_ADAPTER_DESC1 *pDesc)
     return S_OK;
 }
 
+// The application's usage and the driver's budget of the device-local heaps (LOCAL) or the others
+// (NON_LOCAL), from VMA's heap budgets (VK_EXT_memory_budget when the driver has it).
+HRESULT IDXGIAdapter3::QueryVideoMemoryInfo(UINT, DXGI_MEMORY_SEGMENT_GROUP segment_group, DXGI_QUERY_VIDEO_MEMORY_INFO *memory_info)
+{
+    if (!memory_info)
+        return E_INVALIDARG;
+    *memory_info = {};
+    Core *c = core();
+    if (!c || !c->vma)
+        return DXGI_ERROR_INVALID_CALL;
+    VmaBudget budgets[VK_MAX_MEMORY_HEAPS] = {};
+    vmaGetHeapBudgets(c->vma, budgets);
+    const bool local = segment_group == DXGI_MEMORY_SEGMENT_GROUP_LOCAL;
+    for (uint32_t h = 0; h < c->mem_props.memoryHeapCount; ++h)
+        if (((c->mem_props.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0) == local)
+        {
+            memory_info->Budget += budgets[h].budget;
+            memory_info->CurrentUsage += budgets[h].usage;
+        }
+    memory_info->AvailableForReservation = memory_info->Budget / 2;
+    return S_OK;
+}
+
 HRESULT IDXGIAdapter::EnumOutputs(UINT output_idx, IDXGIOutput **output)
 {
     if (!output)
