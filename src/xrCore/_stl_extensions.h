@@ -35,7 +35,7 @@ using std::swap;
 #define xr_set std::set
 #define xr_multiset std::multiset
 #define xr_map std::map
-#define xr_hash_map std::hash_map
+#define xr_hash_map std::unordered_map
 #define xr_multimap std::multimap
 #define xr_string std::string
 
@@ -990,9 +990,8 @@ public:
 	u32 size() const { return (u32)std::unordered_map<K, V, _Hash, _Eq, allocator>::size(); }
 };
 #else
-template <typename K, class V, class _Traits = stdext::hash_compare<K, std::less<K>>, typename allocator = xalloc<std::
-	          pair<const K, V>>>
-class xr_hash_map : public stdext::hash_map<K, V, _Traits, allocator>
+template <typename K, class V, class Hasher = xr_hash<K>>
+class xr_hash_map : public xr_unordered_map<K, V, Hasher>
 {
 public:
 	u32 size() const { return (u32)__super::size(); }

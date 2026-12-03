@@ -138,6 +138,7 @@ void CStateBurerAttackGravi<Object>::ExecuteGraviFire()
 
 	this->object->StopGraviPrepare();
 	this->object->sound().play(CBurer::eMonsterSoundGraviAttack);
+	this->object->on_gravi_fired();
 
 	// Interactive Grass FX
 	extern Fvector4 ps_ssfx_grass_interactive;
