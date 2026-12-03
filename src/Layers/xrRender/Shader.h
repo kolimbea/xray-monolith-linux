@@ -146,6 +146,9 @@ public:
 		u32 isWater : 1;
 
 		u32 iScopeLense : 2; //  Redotix99: for 3D Shader Based Scopes 		
+		// SSS 24's afterupscaling(): drawn at display resolution after the temporal upscaler
+		// (lasers, reticles); see CDSGraphManager::r_dsgraph_extract_dlss_effects
+		u32 bAfterUpscaling : 1;
 	};
 
 public:

@@ -32,10 +32,11 @@ public:
 		return (RImplementation.o.dx10_msaa_alphatest == CRender::MSAA_ATEST_DX10_0_ATOC);
 	}
 
+	// SSS 24's ssfx_water.s asks for the level's flowmap; the render target creates that shader in the
+	// main menu too, before any level exists: no level, no name (the flowmap then is not found).
 	LPCSTR _get_level()
 	{
-		const shared_str level_name = g_pGameLevel->name();
-		return level_name.c_str();
+		return g_pGameLevel ? g_pGameLevel->name().c_str() : "";
 	}
 };
 
@@ -123,6 +124,12 @@ public:
 	adopt_compiler& _o_scopelense(u32 lenseType)
 	{
 		C->SH->flags.iScopeLense = lenseType;
+		return *this;
+	}
+
+	adopt_compiler& _o_after_upscaling(bool E)
+	{
+		C->SH->flags.bAfterUpscaling = E;
 		return *this;
 	}
 
@@ -400,6 +407,7 @@ void CResourceManager::LS_Load()
 		.def("sorting", &adopt_compiler::_options, return_reference_to<1>())
 		.def("emissive", &adopt_compiler::_o_emissive, return_reference_to<1>())
 		.def("distort", &adopt_compiler::_o_distort, return_reference_to<1>())
+		.def("afterupscaling", &adopt_compiler::_o_after_upscaling, return_reference_to<1>())
 		.def("wmark", &adopt_compiler::_o_wmark, return_reference_to<1>())
 		.def("fog", &adopt_compiler::_fog, return_reference_to<1>())
 		.def("zb", &adopt_compiler::_ZB, return_reference_to<1>())

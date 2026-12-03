@@ -488,9 +488,11 @@ void CDSGraphManager::r_dsgraph_extract_dlss_effects()
 	// Holo and red dot reticles on the weapon, too: reconstructed from fewer
 	// pixels they came out blurred. Reticles with the scope lens flag are in the
 	// scope lists instead and already drawn after the upscaler.
+	// SSS 24 marks its laser dot, reticle and PDA overlay shaders with afterupscaling().
+	const auto isMarked = [](const auto& item) { return item.pSE->flags.bAfterUpscaling != 0; };
 	const auto isEffect = [&](const auto& item)
 	{
-		if (isLaser(item)) return true;
+		if (isLaser(item) || isMarked(item)) return true;
 		for (const auto& pass : item.pSE->passes)
 		{
 			const char* name = pass->ps ? pass->ps->cName.c_str() : nullptr;
@@ -508,7 +510,7 @@ void CDSGraphManager::r_dsgraph_extract_dlss_effects()
 			return true;
 		}), list.end());
 	};
-	hold(RGraph.mapDynamicSorted.Sorted, isLaser);
+	hold(RGraph.mapDynamicSorted.Sorted, [&](const auto& item) { return isLaser(item) || isMarked(item); });
 	// Attachments with their own FOV draw like world geometry, with the FOV in the item.
 	hold(RGraph.mapCustomFOVSorted.Sorted, isEffect);
 }

@@ -1584,6 +1584,11 @@ CRenderTarget::CRenderTarget()
 
 	// PP
 	s_postprocess.create("postprocess");
+	// SSS 24's postprocess.s and distort.s read the finished scene under its own names; that is the
+	// upscaler's display-resolution scene when one runs (as this renderer's own dlss_postprocess
+	// reads), generic0 otherwise. The shaders find the textures by name, created here or by them.
+	t_scene_final.create("$user$scene_final");
+	t_scene_aa.create("$user$scene_aa");
 	if (dlss::Configured())
 	{
 		rt_dlss_post_source.create("$user$dlss_post_source", Device.dwWidth, Device.dwHeight, D3DFMT_A16B16G16R16F);
@@ -1592,6 +1597,8 @@ CRenderTarget::CRenderTarget()
 		t_dlss_output->surface_set(dlss::Output());
 		t_dlss_scene_depth.create("$user$dlss_scene_depth");
 		t_dlss_scene_depth->surface_set(dlss::SceneDepthTexture());
+		t_scene_final->surface_set(rt_dlss_post_source->pSurface);
+		t_scene_aa->surface_set(rt_dlss_post_source->pSurface);
 		CBlender_dlss_ui_depth uiDepth;
 		s_dlss_ui_depth.create(&uiDepth, "dlss_ui_depth");
 		CBlender_dlss_postprocess blender;
@@ -1675,6 +1682,11 @@ CRenderTarget::CRenderTarget()
 				dlss_hdr_twins.empty() ? "8-bit" : "floating-point");
 		}
 	}
+	else
+	{
+		t_scene_final->surface_set(rt_Generic_0->pSurface);
+		t_scene_aa->surface_set(rt_Generic_0->pSurface);
+	}
 	g_postprocess.create(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_SPECULAR | D3DFVF_TEX3, RCache.Vertex.Buffer(),
 	                     RCache.QuadIB);
 
@@ -1722,6 +1734,8 @@ CRenderTarget::~CRenderTarget()
 	dlss_post_restore();
 	dlss_hdr_restore();
 	if (t_dlss_output) t_dlss_output->surface_set(nullptr);
+	if (t_scene_final) t_scene_final->surface_set(nullptr);
+	if (t_scene_aa) t_scene_aa->surface_set(nullptr);
 	if (t_dlss_scene_depth) t_dlss_scene_depth->surface_set(nullptr);
 	dlss::ReleaseTargets();
 	_RELEASE(t_ss_async);
