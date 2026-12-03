@@ -157,6 +157,7 @@ target_compile_definitions(xrRender_R4 PRIVATE USE_DX11)
 # D3DX9/D3DX11 functions and the D3D shader compiler API (Windows-only libraries). The compiler is
 # built on vkd3d-shader's C API: vkd3d-utils uses ms_abi on x86-64 Linux, unlike dxvk-native.
 target_sources(xrRender_R4 PRIVATE ${XR_SRC}/Common/linux/d3dx9_linux.cpp ${XR_SRC}/Common/linux/d3dx11_tex_linux.cpp
+    ${XR_SRC}/Common/linux/image_decode.cpp
     ${XR_SRC}/Common/linux/dds_codec.cpp ${XR_SRC}/Common/linux/d3dcompiler_linux.cpp)
 pkg_check_modules(XR_VKD3D_SHADER REQUIRED IMPORTED_TARGET libvkd3d-shader)
 target_link_libraries(xrRender_R4 PUBLIC PkgConfig::XR_VKD3D_SHADER PkgConfig::XR_MEDIA)
@@ -199,7 +200,7 @@ endif()
 xr_module(xrRender_VK ${XR_SRC}/Layers/xrRenderPC_R4/xrRender_R4.vcxproj
     EXCLUDE ai_script_lua_debug.cpp ai_script_lua_extension.cpp
         D3D12PresentBridge.cpp StreamlineIntegration.cpp FfxIntegration.cpp DlssD3D11.cpp
-    EXTRA ${XR_SRC}/Common/linux/d3dx9_linux.cpp ${XR_SRC}/Common/linux/d3dx11_tex_linux.cpp
+    EXTRA ${XR_SRC}/Common/linux/d3dx9_linux.cpp ${XR_SRC}/Common/linux/d3dx11_tex_linux.cpp ${XR_SRC}/Common/linux/image_decode.cpp
         ${XR_SRC}/Layers/xrRenderPC_R4/Dlss/UpscalerBackendsVK.cpp ${XR_SRC}/Layers/xrRenderPC_R4/Dlss/Fsr3ShadersVK.cpp)
 target_compile_definitions(xrRender_VK PRIVATE USE_DX11 USE_VK)
 find_package(Vulkan REQUIRED)
@@ -284,6 +285,9 @@ target_include_directories(xrRender_VK BEFORE PRIVATE ${XR_SRC}/Layers/xrRenderV
 target_include_directories(xrRender_VK PRIVATE ${XR_SRC}/Layers/xrRender ${XR_SRC}/Layers/xrRenderDX10 ${XR_DXSDK_CI}
     "${XR_3RD}/imgui")
 target_link_libraries(xrRender_VK PUBLIC xrEngine Vulkan::Vulkan)
+# Common/linux/image_decode.cpp: JPEG and PNG textures (libjpeg from XR_MEDIA, zlib for PNG)
+find_package(ZLIB REQUIRED)
+target_link_libraries(xrRender_VK PRIVATE PkgConfig::XR_MEDIA ZLIB::ZLIB)
 
 # --- libraries the executable needs besides the engine modules ---
 xr_module(xrAPI ${XR_SRC}/Layers/xrAPI/xrAPI.vcxproj)

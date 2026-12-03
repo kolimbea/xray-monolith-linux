@@ -5,6 +5,7 @@
 // uncompressed RGBA8-class textures and into BC1 (save-game thumbnails), saving to DDS/BMP/PNG/JPG
 // and mip generation. Not covered, reported with E_NOTIMPL/E_FAIL and a log line: other source
 // image containers (the few PNGs renamed to .dds in mods), BC decoding, filters other than box.
+#include "image_decode.h"
 #include "../../xrCore/xrCore_platform.h" // Win32 base types and SAL macros, as everywhere in the engine
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -225,6 +226,58 @@ namespace
             return E_NOTIMPL;
         }
     }
+    // A texture file as D3DX11 reads it: DDS, or a JPEG/PNG/BMP whatever its name (WIC on Windows; mods ship
+    // e.g. a PNG named .dds). Decoded images become R8G8B8A8_UNORM with the full mip chain D3DX11 builds
+    // for them by default (the box filter of FilterTexture); `pixels` owns their levels.
+    struct LoadedImage
+    {
+        Image img;
+        std::vector<std::vector<uint8_t>> pixels;
+        D3DX11_IMAGE_FILE_FORMAT file_format = D3DX11_IFF_DDS;
+    };
+
+    bool load_image(const void *data, size_t size, LoadedImage &out, std::string &err)
+    {
+        const xr_image::FileKind kind = xr_image::detect(data, size);
+        if (kind == xr_image::FileKind::Unknown)
+            return parse(data, size, out.img, err);
+        uint32_t w, h;
+        std::vector<uint8_t> rgba;
+        if (!xr_image::decode_rgba8(data, size, w, h, rgba, err))
+            return false;
+        out.file_format = kind == xr_image::FileKind::Jpeg ? D3DX11_IFF_JPG : kind == xr_image::FileKind::Png ? D3DX11_IFF_PNG : D3DX11_IFF_BMP;
+        Image &img = out.img;
+        img.dim = Dim::Tex2D;
+        img.width = w;
+        img.height = h;
+        img.format = FMT_R8G8B8A8_UNORM;
+        out.pixels.push_back(std::move(rgba));
+        for (uint32_t lw = w, lh = h; lw > 1 || lh > 1;)
+        {
+            const uint32_t nw = std::max(1u, lw / 2), nh = std::max(1u, lh / 2);
+            std::vector<uint8_t> next(size_t(nw) * nh * 4);
+            resize_rgba8(out.pixels.back().data(), lw, lh, next.data(), nw, nh);
+            out.pixels.push_back(std::move(next));
+            lw = nw;
+            lh = nh;
+        }
+        img.mip_levels = uint32_t(out.pixels.size());
+        for (uint32_t m = 0; m < img.mip_levels; ++m)
+        {
+            const uint32_t mw = std::max(1u, w >> m), mh = std::max(1u, h >> m);
+            img.subresources.push_back({out.pixels[m].data(), out.pixels[m].size(), mw, mh, 1, mw * 4, mw * mh * 4});
+        }
+        return true;
+    }
+
+    // D3DX11 reports the file's own levels: one for JPEG/PNG/BMP.
+    void fill_file_info(const LoadedImage &li, D3DX11_IMAGE_INFO *info)
+    {
+        fill_info(li.img, info);
+        if (li.file_format != D3DX11_IFF_DDS)
+            info->MipLevels = 1;
+        info->ImageFileFormat = li.file_format;
+    }
 } // namespace
 
 extern "C"
@@ -233,15 +286,15 @@ extern "C"
     HRESULT WINAPI D3DX11GetImageInfoFromMemory(
         LPCVOID data, SIZE_T size, ID3DX11ThreadPump *, D3DX11_IMAGE_INFO *info, HRESULT *out_hr)
     {
-        Image img;
+        LoadedImage loaded;
         std::string err;
-        if (!info || !parse(data, size, img, err))
+        if (!info || !load_image(data, size, loaded, err))
         {
             if (info)
                 log_error("D3DX11GetImageInfoFromMemory", err.c_str());
             return set_hr(out_hr, E_FAIL);
         }
-        fill_info(img, info);
+        fill_file_info(loaded, info);
         return set_hr(out_hr, S_OK);
     }
 
@@ -251,20 +304,22 @@ extern "C"
         if (!dev || !out)
             return set_hr(out_hr, E_INVALIDARG);
         *out = nullptr;
-        Image img;
+        LoadedImage loaded;
         std::string err;
-        if (!parse(data, size, img, err))
+        if (!load_image(data, size, loaded, err))
         {
             log_error("D3DX11CreateTextureFromMemory", err.c_str());
             return set_hr(out_hr, E_FAIL);
         }
+        const Image &img = loaded.img;
         D3DX11_IMAGE_LOAD_INFO defaults;
         if (!li)
             li = &defaults;
         if (li->pSrcInfo)
-            fill_info(img, li->pSrcInfo);
+            fill_file_info(loaded, li->pSrcInfo);
 
-        // Mip range: skip FirstMipLevel, keep at most MipLevels (no mip generation: files carry theirs).
+        // Mip range: skip FirstMipLevel, keep at most MipLevels (DDS files carry their levels; decoded
+        // images have the full chain from load_image).
         const UINT first = std::min(or_default(li->FirstMipLevel, 0), img.mip_levels - 1);
         UINT mips = img.mip_levels - first;
         if (li->MipLevels != D3DX11_DEFAULT && li->MipLevels != D3DX11_FROM_FILE && li->MipLevels != 0)
@@ -413,7 +468,17 @@ extern "C"
         {
             std::vector<uint8_t> rgba;
             const uint32_t sw = std::max(1u, d.Width >> src_level), sh = std::max(1u, d.Height >> src_level);
-            if (!to_rgba8(Format(d.Format), levels[size_t(e) * d.MipLevels + src_level], sw, sh, rgba))
+            // R8G8B8A8_SNORM (the R4 jitter texture): v + 128 is v ^ 0x80 as a byte, and the box filter is
+            // linear, so the levels are filtered biased as unsigned bytes and unbiased again.
+            const bool snorm8 = d.Format == DXGI_FORMAT_R8G8B8A8_SNORM;
+            if (snorm8)
+            {
+                rgba = levels[size_t(e) * d.MipLevels + src_level];
+                rgba.resize(size_t(sw) * sh * 4);
+                for (uint8_t &b : rgba)
+                    b ^= 0x80;
+            }
+            else if (!to_rgba8(Format(d.Format), levels[size_t(e) * d.MipLevels + src_level], sw, sh, rgba))
             {
                 log_error("D3DX11FilterTexture", "format not supported");
                 return E_NOTIMPL;
@@ -424,7 +489,14 @@ extern "C"
                 std::vector<uint8_t> scaled(size_t(w) * h * 4), packed;
                 resize_rgba8(rgba.data(), sw, sh, scaled.data(), w, h);
                 uint32_t pitch;
-                if (!from_rgba8(Format(d.Format), scaled.data(), w, h, packed, pitch))
+                if (snorm8)
+                {
+                    for (uint8_t &b : scaled)
+                        b ^= 0x80;
+                    packed = std::move(scaled);
+                    pitch = w * 4;
+                }
+                else if (!from_rgba8(Format(d.Format), scaled.data(), w, h, packed, pitch))
                     return E_NOTIMPL;
                 ctx->UpdateSubresource(tex, D3D11CalcSubresource(m, e, d.MipLevels), nullptr, packed.data(), pitch, 0);
             }
