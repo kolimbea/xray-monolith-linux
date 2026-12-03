@@ -42,7 +42,11 @@ if(XR_THINLTO)
     # GNU ld with clang's LLVMgold plugin takes it as plugin options; lld as --thinlto-cache-dir.
     set(XR_THINLTO_CACHE "${CMAKE_BINARY_DIR}/thinlto-cache" CACHE PATH "ThinLTO cache directory (empty: none)")
     if(XR_THINLTO_CACHE)
-        add_link_options("LINKER:-plugin-opt=cache-dir=${XR_THINLTO_CACHE}")
+        if(CMAKE_EXE_LINKER_FLAGS MATCHES "-fuse-ld=lld")
+            add_link_options("LINKER:--thinlto-cache-dir=${XR_THINLTO_CACHE}")
+        else()
+            add_link_options("LINKER:-plugin-opt=cache-dir=${XR_THINLTO_CACHE}")
+        endif()
     endif()
 endif()
 
