@@ -1041,6 +1041,18 @@ static class ssfx_shadow_bias : public R_constant_setup
 	}
 }    ssfx_shadow_bias;
 
+// SSS 24's shadow.h reads the shadow map size here instead of the SMAP_size define, so that cascades can
+// have their own sizes (ssfx_cascades_resolution in its engine). Without per-cascade sizes every shadow
+// map of this renderer has the size the shaders are compiled for.
+static class ssfx_smap_res : public R_constant_setup
+{
+	virtual void setup(R_constant* C)
+	{
+		const float size = float(RImplementation.o.smapsize);
+		RCache.set_c(C, size, size, 1.f / size, 1.f / size);
+	}
+}    ssfx_smap_res;
+
 static class ssfx_terrain_offset : public R_constant_setup
 {
 	virtual void setup(R_constant * C)
@@ -1644,6 +1656,7 @@ void CBlender_Compile::SetMapping()
 	r_Constant("ssfx_ssr_2", &ssfx_ssr_2);
 	r_Constant("ssfx_terrain_offset", &ssfx_terrain_offset);
 	r_Constant("ssfx_shadow_bias", &ssfx_shadow_bias);
+	r_Constant("m_SMAP_res", &ssfx_smap_res);
 	r_Constant("ssfx_wind_anim", &ssfx_wind_anim);
 	r_Constant("ssfx_wind_anim_prev", &ssfx_wind_anim_prev);
 	r_Constant("sky_color", &binder_sky_color);
