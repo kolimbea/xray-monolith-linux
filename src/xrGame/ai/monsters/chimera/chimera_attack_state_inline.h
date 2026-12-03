@@ -62,7 +62,7 @@ void ChimeraAttackState<Object>::initialize()
 template <class Object>
 void ChimeraAttackState<Object>::finalize()
 {
-	object->m_attack_phase = 0;
+	this->object->m_attack_phase = 0;
 
 	if (m_state == state_rotate || m_state == state_prepare_jump)
 	{
