@@ -542,6 +542,12 @@ Fvector4 ps_ssfx_rain_3 = { 0.5f, 1.0f, 0.0f, 0.0f }; // Alpha, Refraction ( Spl
 Fvector4 ps_ssfx_rain_drops_setup = { 2500, 15, 0.0f, 0.0f };
 
 Fvector3 ps_ssfx_shadow_cascades = { 20, 40, 160 };
+// SSS 24 (ssfx_shadow_cascades.script) sets per-cascade shadow map sizes and update delays. Its own engine
+// (CnRJay) declares these commands without using them, and so does this one: the values are kept so the
+// script's console calls succeed, while every cascade uses the one shadow map (-smapNNNN launch option)
+// and is redrawn each frame.
+static Fvector4 ps_ssfx_cascades_resolution = { 1.0f, 1.0f, 1.0f, 0.0f };
+static Fvector4 ps_ssfx_cascades_delay = { 0.0f, 0.0f, 0.0f, 0.0f };
 Fvector4 ps_ssfx_grass_shadows = { .0f, .35f, 30.0f, .0f };
 
 Fvector4 ps_ssfx_grass_interactive = { .0f, .0f, 2000.0f, 1.0f };
@@ -2001,6 +2007,8 @@ void xrRender_initconsole()
 
 	CMD4(CCC_Vector4, "ssfx_grass_shadows", &ps_ssfx_grass_shadows, Fvector4().set(0, 0, 0, 0), Fvector4().set(3, 1, 100, 100));
 	CMD4(CCC_ssfx_cascades, "ssfx_shadow_cascades", &ps_ssfx_shadow_cascades, Fvector3().set(1.0f, 1.0f, 1.0f), Fvector3().set(300, 300, 300));
+	CMD4(CCC_Vector4, "ssfx_cascades_resolution", &ps_ssfx_cascades_resolution, Fvector4().set(0.0f, 0.0f, 0.0f, 0.0f), Fvector4().set(8192.0f, 8192.0f, 8192.0f, 8192.0f));
+	CMD4(CCC_Vector4, "ssfx_cascades_delay", &ps_ssfx_cascades_delay, Fvector4().set(0.0f, 0.0f, 0.0f, 0.0f), Fvector4().set(60.0f, 60.0f, 60.0f, 60.0f));
 
 	CMD4(CCC_Vector4, "ssfx_grass_interactive", &ps_ssfx_grass_interactive, Fvector4().set(0, 0, 0, 0), Fvector4().set(1, 15, 5000, 1));
 	CMD4(CCC_Vector4, "ssfx_int_grass_params_1", &ps_ssfx_int_grass_params_1, Fvector4().set(0, 0, 0, 0), Fvector4().set(5, 5, 5, 60));
