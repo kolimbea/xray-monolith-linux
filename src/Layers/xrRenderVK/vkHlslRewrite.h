@@ -22,6 +22,8 @@ namespace xrvk::hlsl
     // Rule 3 (DXC rejects an input semantic used twice; FXC lets both read the same register): given
     // DXC's diagnostics for preprocessed `text` (with `#line N "file"` markers), removes a function
     // parameter reported as "input semantic 'X' used more than once" if the function body never reads
-    // it. Returns true if the text changed (then compile again).
+    // it. If the body reads it and another parameter is a struct with a field of that semantic, the
+    // parameter becomes a local copy of the field (`{ float4 pos2d = I.hpos; ...`). Returns true if the
+    // text changed (then compile again).
     bool drop_unused_duplicate_input(std::string &text, const std::string &diagnostics);
 } // namespace xrvk::hlsl

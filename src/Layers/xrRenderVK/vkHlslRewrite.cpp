@@ -334,6 +334,102 @@ namespace xrvk::hlsl
                     return true;
             return false;
         }
+
+        bool same_semantic(const std::string &a, const std::string &b)
+        {
+            if (a.size() != b.size())
+                return false;
+            for (size_t i = 0; i < a.size(); ++i)
+                if (tolower((unsigned char)a[i]) != tolower((unsigned char)b[i]))
+                    return false;
+            return true;
+        }
+
+        // the field of `struct type { ... }` declared with `semantic`; empty if none
+        std::string struct_field_with(const std::string &text, const std::string &type, const std::string &semantic)
+        {
+            for (size_t i = text.find("struct"); i != std::string::npos; i = text.find("struct", i + 6))
+            {
+                if ((i > 0 && ident_char(text[i - 1])) || (i + 6 < text.size() && ident_char(text[i + 6])))
+                    continue;
+                size_t k = i + 6;
+                while (k < text.size() && space(text[k]))
+                    ++k;
+                if (text.compare(k, type.size(), type) != 0 || (k + type.size() < text.size() && ident_char(text[k + type.size()])))
+                    continue;
+                const size_t open = text.find('{', k + type.size());
+                if (open == std::string::npos || !trim(text.substr(k + type.size(), open - k - type.size())).empty())
+                    continue;
+                const size_t close = match(text, open);
+                if (close == std::string::npos)
+                    return {};
+                // `type name : SEMANTIC;` declarations
+                size_t d = open + 1;
+                while (d < close)
+                {
+                    size_t e = text.find(';', d);
+                    if (e == std::string::npos || e > close)
+                        e = close;
+                    const std::string decl = text.substr(d, e - d);
+                    const size_t colon = decl.find(':');
+                    if (colon != std::string::npos && same_semantic(trim(decl.substr(colon + 1)), semantic))
+                    {
+                        const std::string lhs = trim(decl.substr(0, colon));
+                        size_t nb = lhs.size();
+                        while (nb > 0 && ident_char(lhs[nb - 1]))
+                            --nb;
+                        return lhs.substr(nb);
+                    }
+                    d = e + 1;
+                }
+                return {};
+            }
+            return {};
+        }
+
+        // `I` of a parameter `p_screen I` in (open, close) whose struct has a field with `semantic`, and that
+        // field; false if none
+        bool struct_param_with(const std::string &text, size_t open, size_t close, const std::string &semantic,
+                               std::string &param, std::string &field)
+        {
+            size_t b = open + 1;
+            int depth = 0;
+            for (size_t i = open + 1; i <= close; ++i)
+            {
+                const char ch = text[i];
+                if (ch == '(' || ch == '[')
+                    ++depth;
+                else if ((ch == ')' || ch == ']') && depth > 0)
+                    --depth;
+                else if ((ch == ',' && depth == 0) || i == close)
+                {
+                    const std::string p = trim(text.substr(b, i - b));
+                    b = i + 1;
+                    if (p.find(':') != std::string::npos)
+                        continue;
+                    // [in] Type name
+                    size_t ne = p.size(), nb = ne;
+                    while (nb > 0 && ident_char(p[nb - 1]))
+                        --nb;
+                    size_t te = nb;
+                    while (te > 0 && space(p[te - 1]))
+                        --te;
+                    size_t tb = te;
+                    while (tb > 0 && ident_char(p[tb - 1]))
+                        --tb;
+                    if (nb == ne || tb == te)
+                        continue;
+                    const std::string f = struct_field_with(text, p.substr(tb, te - tb), semantic);
+                    if (!f.empty())
+                    {
+                        param = p.substr(nb, ne - nb);
+                        field = f;
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
     } // namespace
 
     bool drop_unused_duplicate_input(std::string &text, const std::string &diagnostics)
@@ -402,8 +498,22 @@ namespace xrvk::hlsl
             const size_t list_close = list_open == std::string::npos ? list_open : match(text, list_open);
             const size_t body_open = list_close == std::string::npos ? list_close : text.find('{', list_close);
             const size_t body_close = body_open == std::string::npos ? body_open : match(text, body_open);
-            if (body_close == std::string::npos || uses_word(text, body_open, body_close, name))
-                continue; // the body reads it: not a safe rewrite
+            if (body_close == std::string::npos)
+                continue;
+            if (uses_word(text, body_open, body_close, name))
+            {
+                // the body reads it: FXC gave it the register of the struct field with the same semantic
+                // (e.g. `main(p_screen I, float4 pos2d : SV_Position)`); read that field instead
+                std::string param, field;
+                const std::string semantic = trim(text.substr(colon + 1, pe - colon - 1));
+                if (!struct_param_with(text, list_open, list_close, semantic, param, field))
+                    continue;
+                std::string type = trim(text.substr(pb, nb - pb));
+                if (type.compare(0, 3, "in ") == 0)
+                    type = trim(type.substr(3));
+                // same line as '{': the #line numbering of the rest stays valid
+                text.insert(body_open + 1, " " + type + " " + name + " = " + param + "." + field + ";");
+            }
             // remove the parameter with one of its separating commas
             size_t cut_b = pb, cut_e = pe;
             if (text[pb - 1] == ',')
