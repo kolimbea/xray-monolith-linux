@@ -8,76 +8,77 @@
 
 namespace xrvk
 {
+    // bytes per texel (or per 4x4 block for BC formats, block_w = 4)
+    uint32_t block_size(VkFormat f, uint32_t &block_w)
+    {
+        block_w = 1;
+        switch (f)
+        {
+        case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
+        case VK_FORMAT_BC1_RGBA_SRGB_BLOCK:
+        case VK_FORMAT_BC4_UNORM_BLOCK:
+        case VK_FORMAT_BC4_SNORM_BLOCK:
+            block_w = 4;
+            return 8;
+        case VK_FORMAT_BC2_UNORM_BLOCK:
+        case VK_FORMAT_BC2_SRGB_BLOCK:
+        case VK_FORMAT_BC3_UNORM_BLOCK:
+        case VK_FORMAT_BC3_SRGB_BLOCK:
+        case VK_FORMAT_BC5_UNORM_BLOCK:
+        case VK_FORMAT_BC5_SNORM_BLOCK:
+        case VK_FORMAT_BC6H_UFLOAT_BLOCK:
+        case VK_FORMAT_BC6H_SFLOAT_BLOCK:
+        case VK_FORMAT_BC7_UNORM_BLOCK:
+        case VK_FORMAT_BC7_SRGB_BLOCK:
+            block_w = 4;
+            return 16;
+        case VK_FORMAT_R8_UNORM:
+        case VK_FORMAT_R8_SNORM:
+        case VK_FORMAT_R8_UINT:
+        case VK_FORMAT_R8_SINT:
+        case VK_FORMAT_S8_UINT:
+            return 1;
+        case VK_FORMAT_R8G8_UNORM:
+        case VK_FORMAT_R8G8_SNORM:
+        case VK_FORMAT_R8G8_UINT:
+        case VK_FORMAT_R8G8_SINT:
+        case VK_FORMAT_R16_SFLOAT:
+        case VK_FORMAT_R16_UNORM:
+        case VK_FORMAT_R16_SNORM:
+        case VK_FORMAT_R16_UINT:
+        case VK_FORMAT_R16_SINT:
+        case VK_FORMAT_D16_UNORM:
+        case VK_FORMAT_R5G6B5_UNORM_PACK16:
+        case VK_FORMAT_B5G6R5_UNORM_PACK16:
+        case VK_FORMAT_A1R5G5B5_UNORM_PACK16:
+        case VK_FORMAT_A4R4G4B4_UNORM_PACK16:
+        case VK_FORMAT_B4G4R4A4_UNORM_PACK16:
+            return 2;
+        case VK_FORMAT_R16G16B16A16_SFLOAT:
+        case VK_FORMAT_R16G16B16A16_UNORM:
+        case VK_FORMAT_R16G16B16A16_SNORM:
+        case VK_FORMAT_R16G16B16A16_UINT:
+        case VK_FORMAT_R16G16B16A16_SINT:
+        case VK_FORMAT_R32G32_SFLOAT:
+        case VK_FORMAT_R32G32_UINT:
+        case VK_FORMAT_R32G32_SINT:
+        case VK_FORMAT_D32_SFLOAT_S8_UINT:
+            return 8;
+        case VK_FORMAT_R32G32B32_SFLOAT:
+        case VK_FORMAT_R32G32B32_UINT:
+        case VK_FORMAT_R32G32B32_SINT:
+            return 12;
+        case VK_FORMAT_R32G32B32A32_SFLOAT:
+        case VK_FORMAT_R32G32B32A32_UINT:
+        case VK_FORMAT_R32G32B32A32_SINT:
+            return 16;
+        default:
+            return 4; // all remaining supported formats are 32-bit texels
+        }
+    }
+
     namespace
     {
-        // bytes per texel (or per 4x4 block for BC formats, block_w = 4)
-        uint32_t block_size(VkFormat f, uint32_t &block_w)
-        {
-            block_w = 1;
-            switch (f)
-            {
-            case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
-            case VK_FORMAT_BC1_RGBA_SRGB_BLOCK:
-            case VK_FORMAT_BC4_UNORM_BLOCK:
-            case VK_FORMAT_BC4_SNORM_BLOCK:
-                block_w = 4;
-                return 8;
-            case VK_FORMAT_BC2_UNORM_BLOCK:
-            case VK_FORMAT_BC2_SRGB_BLOCK:
-            case VK_FORMAT_BC3_UNORM_BLOCK:
-            case VK_FORMAT_BC3_SRGB_BLOCK:
-            case VK_FORMAT_BC5_UNORM_BLOCK:
-            case VK_FORMAT_BC5_SNORM_BLOCK:
-            case VK_FORMAT_BC6H_UFLOAT_BLOCK:
-            case VK_FORMAT_BC6H_SFLOAT_BLOCK:
-            case VK_FORMAT_BC7_UNORM_BLOCK:
-            case VK_FORMAT_BC7_SRGB_BLOCK:
-                block_w = 4;
-                return 16;
-            case VK_FORMAT_R8_UNORM:
-            case VK_FORMAT_R8_SNORM:
-            case VK_FORMAT_R8_UINT:
-            case VK_FORMAT_R8_SINT:
-            case VK_FORMAT_S8_UINT:
-                return 1;
-            case VK_FORMAT_R8G8_UNORM:
-            case VK_FORMAT_R8G8_SNORM:
-            case VK_FORMAT_R8G8_UINT:
-            case VK_FORMAT_R8G8_SINT:
-            case VK_FORMAT_R16_SFLOAT:
-            case VK_FORMAT_R16_UNORM:
-            case VK_FORMAT_R16_SNORM:
-            case VK_FORMAT_R16_UINT:
-            case VK_FORMAT_R16_SINT:
-            case VK_FORMAT_D16_UNORM:
-            case VK_FORMAT_R5G6B5_UNORM_PACK16:
-            case VK_FORMAT_B5G6R5_UNORM_PACK16:
-            case VK_FORMAT_A1R5G5B5_UNORM_PACK16:
-            case VK_FORMAT_A4R4G4B4_UNORM_PACK16:
-            case VK_FORMAT_B4G4R4A4_UNORM_PACK16:
-                return 2;
-            case VK_FORMAT_R16G16B16A16_SFLOAT:
-            case VK_FORMAT_R16G16B16A16_UNORM:
-            case VK_FORMAT_R16G16B16A16_SNORM:
-            case VK_FORMAT_R16G16B16A16_UINT:
-            case VK_FORMAT_R16G16B16A16_SINT:
-            case VK_FORMAT_R32G32_SFLOAT:
-            case VK_FORMAT_R32G32_UINT:
-            case VK_FORMAT_R32G32_SINT:
-            case VK_FORMAT_D32_SFLOAT_S8_UINT:
-                return 8;
-            case VK_FORMAT_R32G32B32_SFLOAT:
-            case VK_FORMAT_R32G32B32_UINT:
-            case VK_FORMAT_R32G32B32_SINT:
-                return 12;
-            case VK_FORMAT_R32G32B32A32_SFLOAT:
-            case VK_FORMAT_R32G32B32A32_UINT:
-            case VK_FORMAT_R32G32B32A32_SINT:
-                return 16;
-            default:
-                return 4; // all remaining supported formats are 32-bit texels
-            }
-        }
 
         VkImageUsageFlags usage_of(UINT bind)
         {

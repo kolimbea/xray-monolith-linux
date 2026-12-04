@@ -213,6 +213,15 @@ namespace xrvk
                              0, 0, 0};
         D3D11_SUBRESOURCE_DATA bz{zero_bytes.data(), 0, 0};
         null.buffer = create_buffer(dev, bd, &bz);
+        {
+            // unbound Buffer<T> / RWBuffer<T>: 4096 zero float4 elements
+            VkBufferViewCreateInfo ci{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};
+            ci.buffer = null.buffer->vk();
+            ci.format = VK_FORMAT_R32G32B32A32_SFLOAT;
+            ci.offset = null.buffer->base();
+            ci.range = 65536;
+            XRVK_CHECK(vkCreateBufferView(c->device, &ci, nullptr, &null.texel));
+        }
         VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
         si.magFilter = si.minFilter = VK_FILTER_LINEAR;
         si.maxLod = VK_LOD_CLAMP_NONE;
@@ -233,6 +242,8 @@ namespace xrvk
             vkDestroyImageView(c->device, null.ms_view, nullptr);
         if (null.sampler)
             vkDestroySampler(c->device, null.sampler, nullptr);
+        if (null.texel)
+            vkDestroyBufferView(c->device, null.texel, nullptr);
         for (ID3D11Resource *r : null.res)
             if (r)
                 r->Release();
@@ -436,6 +447,7 @@ namespace xrvk
             writes.resize(n);
             images.resize(n);
             buffers.resize(n);
+            texels.resize(n);
         }
         if (graphics)
         {
@@ -443,6 +455,7 @@ namespace xrvk
             {
                 pushed_images.resize(n);
                 pushed_buffers.resize(n);
+                pushed_texels.resize(n);
             }
             // a failed binding below leaves the record half-updated: nothing pushed is assumed then
             pushed_program = nullptr;
@@ -462,6 +475,7 @@ namespace xrvk
             }
             VkDescriptorImageInfo img{};
             VkDescriptorBufferInfo buf{};
+            VkBufferView texel = VK_NULL_HANDLE; // typed buffers
             bool is_image = false;
             switch (b.descriptorType)
             {
@@ -523,8 +537,18 @@ namespace xrvk
                     buf = {null.buffer->vk(), 0, VK_WHOLE_SIZE};
                 break;
             }
+            case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
+            case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER: {
+                const ViewData *v = nullptr;
+                if (sl.cls == RegClass::UAV)
+                    v = sl.stage == Stage::Compute && cs_uav[slot] ? &cs_uav[slot]->v : nullptr;
+                else if (st.srv[slot])
+                    v = &st.srv[slot]->v;
+                texel = v && v->texel ? v->texel : null.texel;
+                break;
+            }
             default:
-                log_once(p, "! vk: typed buffer views in shaders are not supported yet (%s)", r.name.c_str());
+                log_once(p, "! vk: a descriptor type in shaders is not supported (%s)", r.name.c_str());
                 return false;
             }
             if (graphics)
@@ -533,20 +557,27 @@ namespace xrvk
                 {
                     const VkDescriptorImageInfo &pi = pushed_images[i];
                     const VkDescriptorBufferInfo &pb = pushed_buffers[i];
-                    const bool same = is_image ? pi.sampler == img.sampler && pi.imageView == img.imageView && pi.imageLayout == img.imageLayout
-                                               : pb.buffer == buf.buffer && pb.offset == buf.offset && pb.range == buf.range;
+                    const bool same = texel        ? pushed_texels[i] == texel
+                                      : is_image ? pi.sampler == img.sampler && pi.imageView == img.imageView && pi.imageLayout == img.imageLayout
+                                                 : pb.buffer == buf.buffer && pb.offset == buf.offset && pb.range == buf.range;
                     if (same)
                         continue;
                 }
                 pushed_images[i] = img;
                 pushed_buffers[i] = buf;
+                pushed_texels[i] = texel;
             }
             VkWriteDescriptorSet &w = writes[count];
             w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             w.dstBinding = b.binding;
             w.descriptorCount = 1;
             w.descriptorType = b.descriptorType;
-            if (is_image)
+            if (texel)
+            {
+                texels[count] = texel;
+                w.pTexelBufferView = &texels[count];
+            }
+            else if (is_image)
             {
                 images[count] = img;
                 w.pImageInfo = &images[count];

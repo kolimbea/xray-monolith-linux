@@ -341,6 +341,54 @@ HRESULT ID3D11Device::CreateDepthStencilView(ID3D11Resource *pResource, const D3
     return hand_out<ID3D11DepthStencilView>(v, ppDepthStencilView);
 }
 
+namespace
+{
+    // Typed buffer views (Buffer<T> / RWBuffer<T>): a texel buffer view over elements of the view's format.
+    bool texel_view(xrvk::ViewData &v, xrvk::Buffer *b, DXGI_FORMAT dxgi, UINT first, UINT count, const char *what)
+    {
+        using namespace xrvk;
+        Core &c = *core();
+        const VkFormat f = resource_format(uint32_t(dxgi), false);
+        uint32_t bw = 1;
+        const uint32_t elem = block_size(f, bw);
+        if (f == VK_FORMAT_UNDEFINED || bw != 1)
+        {
+            log("! vk: %s: format %u cannot be a typed buffer view", what, unsigned(dxgi));
+            return false;
+        }
+        if (b->dynamic())
+        {
+            // a dynamic buffer moves to a new slice on every Map(DISCARD); a view would keep the old one
+            log("! vk: %s: typed views of dynamic buffers are not supported", what);
+            return false;
+        }
+        const VkDeviceSize offset = VkDeviceSize(first) * elem, range = VkDeviceSize(count) * elem;
+        if (offset % c.props.limits.minTexelBufferOffsetAlignment || VkDeviceSize(first + count) * elem > b->desc.ByteWidth ||
+            count > c.props.limits.maxTexelBufferElements)
+        {
+            log("! vk: %s: typed buffer view (format %u, elements %u..%u) is misaligned or out of range", what, unsigned(dxgi), first,
+                first + count);
+            return false;
+        }
+        VkBufferViewCreateInfo ci{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO};
+        ci.buffer = b->vk();
+        ci.format = f;
+        ci.offset = offset;
+        ci.range = range;
+        if (vkCreateBufferView(c.device, &ci, nullptr, &v.texel) != VK_SUCCESS)
+        {
+            v.texel = VK_NULL_HANDLE;
+            log("! vk: %s: vkCreateBufferView failed (format %u)", what, unsigned(dxgi));
+            return false;
+        }
+        v.buffer = b;
+        v.offset = VkDeviceSize(first) * elem;
+        v.size = range;
+        v.format = f;
+        return true;
+    }
+} // namespace
+
 HRESULT ID3D11Device::CreateShaderResourceView(ID3D11Resource *pResource, const D3D11_SHADER_RESOURCE_VIEW_DESC *pDesc, ID3D11ShaderResourceView **ppSRView)
 {
     if (ppSRView)
@@ -364,9 +412,8 @@ HRESULT ID3D11Device::CreateShaderResourceView(ID3D11Resource *pResource, const 
         v->v.buffer = b;
         v->v.offset = VkDeviceSize(first) * stride;
         v->v.size = VkDeviceSize(count) * stride;
-        if (pDesc->Format != DXGI_FORMAT_UNKNOWN) // typed buffer: a texel buffer view
+        if (pDesc->Format != DXGI_FORMAT_UNKNOWN && !texel_view(v->v, b, pDesc->Format, first, count, "CreateShaderResourceView"))
         {
-            log("! vk: CreateShaderResourceView: typed buffer views are not supported yet");
             delete v;
             return E_INVALIDARG;
         }
@@ -410,14 +457,19 @@ HRESULT ID3D11Device::CreateUnorderedAccessView(ID3D11Resource *pResource, const
         auto *b = static_cast<Buffer *>(pResource);
         if (pDesc->Format != DXGI_FORMAT_UNKNOWN)
         {
-            log("! vk: CreateUnorderedAccessView: typed buffer views are not supported yet");
-            delete v;
-            return E_INVALIDARG;
+            if (!texel_view(v->v, b, pDesc->Format, pDesc->Buffer.FirstElement, pDesc->Buffer.NumElements, "CreateUnorderedAccessView"))
+            {
+                delete v;
+                return E_INVALIDARG;
+            }
         }
-        const UINT stride = b->desc.StructureByteStride ? b->desc.StructureByteStride : 4;
-        v->v.buffer = b;
-        v->v.offset = VkDeviceSize(pDesc->Buffer.FirstElement) * stride;
-        v->v.size = VkDeviceSize(pDesc->Buffer.NumElements) * stride;
+        else
+        {
+            const UINT stride = b->desc.StructureByteStride ? b->desc.StructureByteStride : 4;
+            v->v.buffer = b;
+            v->v.offset = VkDeviceSize(pDesc->Buffer.FirstElement) * stride;
+            v->v.size = VkDeviceSize(pDesc->Buffer.NumElements) * stride;
+        }
     }
     else
     {

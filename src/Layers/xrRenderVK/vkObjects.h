@@ -329,6 +329,7 @@ namespace xrvk
         VkImageView views[7] = {};   // indexed by VkImageViewType
         VkImageView ms_view = VK_NULL_HANDLE;
         Buffer *buffer = nullptr; // 64 KB of zeros
+        VkBufferView texel = VK_NULL_HANDLE; // over buffer, as float4
         VkSampler sampler = VK_NULL_HANDLE;
     };
 
@@ -388,11 +389,13 @@ namespace xrvk
         std::vector<VkWriteDescriptorSet> writes; // push_descriptors scratch
         std::vector<VkDescriptorImageInfo> images;
         std::vector<VkDescriptorBufferInfo> buffers;
+        std::vector<VkBufferView> texels;
         // the graphics descriptors last pushed (in state_cb), per binding of pushed_program: only the
         // bindings that changed are pushed again (push descriptors can be updated incrementally)
         const Program *pushed_program = nullptr;
         std::vector<VkDescriptorImageInfo> pushed_images;
         std::vector<VkDescriptorBufferInfo> pushed_buffers;
+        std::vector<VkBufferView> pushed_texels;
         NullResources null;
         // programs by stage module ids, without the device cache's lock and shared_ptr copies
         struct ProgramKeyHash
