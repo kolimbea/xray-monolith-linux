@@ -89,8 +89,12 @@ namespace xrvk::dxc
 
         Instances &instances()
         {
-            thread_local Instances i;
-            return i;
+            // Never destroyed: a thread_local object would release the compiler from the TLS
+            // destructors at exit, when DXC's own state may already be gone (SIGSEGV in
+            // libdxcompiler on quit after shaders were compiled). The engine's worker threads live
+            // until the process ends, so this holds one compiler per compiling thread.
+            thread_local Instances *i = new Instances;
+            return *i;
         }
 
         // Lives on the stack for one Compile call; DXC only holds it during that call.
