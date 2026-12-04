@@ -50,6 +50,7 @@ void CRender::ScreenshotImpl(ScreenshotMode mode, LPCSTR name, CMemoryWriter* me
 {
 	// demonized: Disable screenshots if HDR is enabled
 	if (ps_r4_hdr10_on) {
+		Msg("! screenshot: not taken while r4_hdr10_on is set");
 		return;
 	}
 #ifdef USE_DX11
@@ -176,14 +177,25 @@ void CRender::ScreenshotImpl(ScreenshotMode mode, LPCSTR name, CMemoryWriter* me
 				(g_pGameLevel) ? g_pGameLevel->name().c_str() : "mainmenu", ps_r_screenshot_token == 0 ? "jpg" : (ps_r_screenshot_token == 1 ? "png" : "tga"));
 			ID3DBlob* saved = 0;
 #ifdef USE_DX11
-			CHK_DX(D3DX11SaveTextureToMemory(HW.pContext, pSrcTexture, ps_r_screenshot_token == 0 ? D3DX11_IFF_JPG : (ps_r_screenshot_token == 1 ? D3DX11_IFF_PNG : D3DX11_IFF_BMP), &saved, 0));
+			HRESULT hr = D3DX11SaveTextureToMemory(HW.pContext, pSrcTexture, ps_r_screenshot_token == 0 ? D3DX11_IFF_JPG : (ps_r_screenshot_token == 1 ? D3DX11_IFF_PNG : D3DX11_IFF_BMP), &saved, 0);
 #else
-			CHK_DX(D3DX10SaveTextureToMemory( pSrcTexture, ps_r_screenshot_token == 0 ? D3DX10_IFF_JPG : (ps_r_screenshot_token == 1 ? D3DX10_IFF_PNG : D3DX10_IFF_BMP), &saved, 0));
+			HRESULT hr = D3DX10SaveTextureToMemory( pSrcTexture, ps_r_screenshot_token == 0 ? D3DX10_IFF_JPG : (ps_r_screenshot_token == 1 ? D3DX10_IFF_PNG : D3DX10_IFF_BMP), &saved, 0);
 #endif
+			// CHK_DX is a no-op in release: a failed encode would leave `saved` null
+			if (FAILED(hr) || !saved)
+			{
+				Msg("! screenshot: encoding the back buffer failed (hr 0x%08x)", u32(hr));
+				break;
+			}
 			IWriter* fs = FS.w_open("$screenshots$", buf);
-			R_ASSERT(fs);
-			fs->w(saved->GetBufferPointer(), (u32)saved->GetBufferSize());
-			FS.w_close(fs);
+			if (fs)
+			{
+				fs->w(saved->GetBufferPointer(), (u32)saved->GetBufferSize());
+				FS.w_close(fs);
+				Msg("* screenshot: %s", buf);
+			}
+			else
+				Msg("! screenshot: cannot write %s", buf);
 			_RELEASE(saved);
 		}
 		break;
