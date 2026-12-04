@@ -335,6 +335,8 @@ void disable_os_funcs(lua_State* L)
 }
 
 #ifdef __linux__
+#include <dlfcn.h>
+
 // Mods extend package.path with Windows paths (".\\gamedata\\scripts\\?.lua") and then call require
 // ("illish.lib.util"). On Windows that opens gamedata\scripts\illish\lib\util.lua on disk relative to
 // the game root. On Linux '\\' is no directory separator and file names are case-sensitive, so Lua's
@@ -404,6 +406,48 @@ static void resolve_paths_of(lua_State* L, const char* lib, const char* fn)
 			lua_pop(L, 1);
 	}
 	lua_pop(L, 1);
+}
+
+// Mods call kernel32 / user32 through LuaJIT's FFI (ffi.load("kernel32") + Windows cdefs). Those DLL
+// names load libxr_winapi.so (Common/linux/winapi_ffi.cpp, installed next to libxrCore.so), which has
+// the same functions; every other name goes to the original ffi.load.
+static void redirect_windows_ffi_libs(lua_State* L)
+{
+	Dl_info info{};
+	if (!dladdr(reinterpret_cast<void*>(&xr_resolve_path), &info) || !info.dli_fname)
+	{
+		Msg("! Lua FFI: cannot locate libxrCore.so, Windows DLLs stay unavailable to scripts");
+		return;
+	}
+	std::string shim = info.dli_fname;
+	shim = shim.substr(0, shim.rfind('/') + 1) + "libxr_winapi.so";
+	static const char chunk[] = R"(
+local shim = ...
+-- the engine registers ffi in package.preload; require caches the one table every script gets
+local ffi = package.loaded.ffi or rawget(_G, "ffi") or (package.preload.ffi and require("ffi"))
+if type(ffi) ~= "table" or type(ffi.load) ~= "function" then return end
+local load = ffi.load
+local windows = { kernel32 = true, kernelbase = true, user32 = true }
+ffi.load = function(name, global)
+	if type(name) == "string" then
+		local base = name:lower():gsub("^.*[/\\]", ""):gsub("%.dll$", "")
+		if windows[base] then return load(shim) end
+	end
+	return load(name, global)
+end
+)";
+	if (luaL_loadbuffer(L, chunk, sizeof(chunk) - 1, "=windows_ffi") != 0)
+	{
+		Msg("! Lua FFI redirect: %s", lua_tostring(L, -1));
+		lua_pop(L, 1);
+		return;
+	}
+	lua_pushlstring(L, shim.c_str(), shim.size());
+	if (lua_pcall(L, 1, 0, 0) != 0)
+	{
+		Msg("! Lua FFI redirect: %s", lua_tostring(L, -1));
+		lua_pop(L, 1);
+	}
 }
 
 // Inserts script_fs_searcher right after the preload searcher (package.loaders[2]).
@@ -537,6 +581,7 @@ void CScriptStorage::reinit()
 #endif //!USE_LUAJIT_ONE
 #ifdef __linux__
 	add_script_fs_searcher(lua());
+	redirect_windows_ffi_libs(lua());
 #endif
 	bool isDebugEnabled = lua_debug;
 	luaopen_lua_extensions(lua(), isDebugEnabled);

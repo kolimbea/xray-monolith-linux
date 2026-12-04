@@ -341,6 +341,13 @@ target_link_libraries(xray_vk PRIVATE
     gif)
 target_link_options(xray_vk PRIVATE -rdynamic -Wl,-u,xrvk_engine_log_hook) # backend log -> engine log (vkBase.cpp)
 set_target_properties(xray_vk PROPERTIES BUILD_RPATH "$<TARGET_FILE_DIR:xrCore>")
+add_dependencies(xray_vk xr_winapi) # loaded at run time by Lua mods' ffi.load("kernel32")
+
+# kernel32 shim driven through LuaJIT FFI like mods do (tests/compat_winapi_ffi.cpp).
+add_executable(compat_winapi_ffi ${CMAKE_SOURCE_DIR}/../tests/compat_winapi_ffi.cpp ${XR_SRC}/Common/linux/path_resolve.cpp)
+target_link_libraries(compat_winapi_ffi PRIVATE luajit dl)
+target_link_options(compat_winapi_ffi PRIVATE -rdynamic) # the shim takes xr_resolve_path from the process
+add_dependencies(compat_winapi_ffi xr_winapi)
 
 # Milestone M2 test of the Vulkan device layer (tests/vk_smoke.cpp).
 add_executable(vk_smoke ${CMAKE_SOURCE_DIR}/../tests/vk_smoke.cpp)
