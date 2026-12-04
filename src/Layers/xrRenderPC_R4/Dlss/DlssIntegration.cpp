@@ -444,7 +444,8 @@ void BeginScene()
         lastDirection = Device.vCameraDirection;
         lastFov = Device.fFOV;
         haveCamera = true;
-        SSManager.SetMipLODBias(ps_r__tf_Mipbias + log2f(float(RenderWidth()) / Device.dwWidth));
+        // SSS 24 can turn the automatic bias off (ssfx_upscaler_automipmap 0)
+        SSManager.SetMipLODBias(ps_r__tf_Mipbias + (ps_r_upscaler_automipmap ? log2f(float(RenderWidth()) / Device.dwWidth) : 0.f));
     }
     rasterJitter = Active() ? Jitter(jitterIndex++, renderSize, {Device.dwWidth, Device.dwHeight}) : Offset{};
 }

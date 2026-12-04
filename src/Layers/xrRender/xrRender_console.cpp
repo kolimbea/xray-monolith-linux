@@ -20,6 +20,7 @@ xr_token fsr3_quality_token[] = {
 u32 ps_r_dlss_preset = 0;
 float ps_r_dlss_sharpness = 0.0f;
 int ps_r_upscaler_debug = 0;
+int ps_r_upscaler_automipmap = 1; // texture LOD bias by the render/output size ratio while upscaling
 int ps_r_upscaler_post_after = 0;
 int ps_r_upscaler_particles_after = 0;
 u32 ps_r_upscaler_sunshafts = UPSCALER_SUNSHAFTS_SMOOTHED;
@@ -549,6 +550,8 @@ Fvector4 ps_ssfx_int_grass_params_2 = { 1.0f, 5.0f, 1.0f, 1.0f };
 
 Fvector4 ps_ssfx_wpn_dof_1 = { .0f, .0f, .0f, .0f };
 float ps_ssfx_wpn_dof_2 = 1.0f;
+// SSS 24 water flow maps (CnRJay/xray-monolith-gc64 names, defaults and range)
+Fvector4 ps_ssfx_flowmap_setup = { 1.0f, 1.0f, 0.0f, 0.0f };
 
 //	x - min (0), y - focus (1.4), z - max (100)
 Fvector3 ps_r2_dof = { -1.25f, 0.f, 600.f };
@@ -1229,6 +1232,122 @@ static const struct
 	{"shader_param_8", &ps_dev_param_8}
 };
 
+#if defined(USE_DX11)
+// SSS 24's upscaler module drives demonized's SSS 24 executables with its own commands. Here each one
+// runs this engine's r_* commands, which check support, apply and save the values; the aliases keep
+// nothing themselves. The script sends all of them at every game start and option change, with
+// "off" by default: like CnRJay/xray-monolith-gc64, a value the script repeats changes nothing, and
+// its first "off" does not turn off an upscaler chosen in the video options.
+namespace
+{
+using SssTranslate = bool (*)(const char* args, xr_vector<xr_string>& out);
+
+bool sss_token(const char* args, const char* const (*table)[2], size_t n, const char* cmd, xr_vector<xr_string>& out)
+{
+	for (size_t i = 0; i < n; ++i)
+		if (!_stricmp(args, table[i][0]))
+		{
+			out.push_back(xr_string(cmd) + " " + table[i][1]);
+			return true;
+		}
+	return false;
+}
+
+bool sss_upscaler_cmd(const char* args, xr_vector<xr_string>& out)
+{
+	static const char* const t[][2] = {{"off", "off"}, {"dlss", "dlss"}, {"fsr", "fsr3"}};
+	return sss_token(args, t, std::size(t), "r_upscaler", out);
+}
+
+bool sss_upscaler_resolution_cmd(const char* args, xr_vector<xr_string>& out)
+{
+	static const char* const dlss[][2] = {{"dlaa/nativeaa", "dlaa"}, {"quality", "quality"}, {"balanced", "balanced"},
+		{"performance", "performance"}, {"ultra performance", "ultra_performance"}};
+	static const char* const fsr[][2] = {{"dlaa/nativeaa", "native_aa"}, {"quality", "quality"}, {"balanced", "balanced"},
+		{"performance", "performance"}, {"ultra performance", "ultra_performance"}};
+	return sss_token(args, dlss, std::size(dlss), "r_dlss_quality", out) && sss_token(args, fsr, std::size(fsr), "r_fsr3_quality", out);
+}
+
+bool sss_upscaler_sharp_cmd(const char* args, xr_vector<xr_string>& out)
+{
+	char* end = nullptr;
+	const float v = strtof(args, &end);
+	if (end == args)
+		return false;
+	string64 buf;
+	xr_sprintf(buf, "r_dlss_sharpness %.3f", clampr(v, 0.f, 1.f)); // SSS 24 offers 0..2; this engine's range is 0..1
+	out.push_back(buf);
+	return true;
+}
+
+bool sss_upscaler_automipmap_cmd(const char* args, xr_vector<xr_string>& out)
+{
+	char* end = nullptr;
+	const long v = strtol(args, &end, 10);
+	if (end == args)
+		return false;
+	out.push_back(v ? "r_upscaler_automipmap 1" : "r_upscaler_automipmap 0");
+	return true;
+}
+
+bool sss_dlss_preset_cmd(const char* args, xr_vector<xr_string>& out)
+{
+	static const char* const t[][2] = {{"default", "default"}, {"preset_j", "j"}, {"preset_k", "k"}, {"preset_l", "l"},
+		{"preset_m", "m"}, {"preset_f", "default"}}; // F is not offered by this engine's DLSS integration
+	return sss_token(args, t, std::size(t), "r_dlss_preset", out);
+}
+
+bool sss_upscaler_owned = false; // the SSS 24 options have chosen an upscaler (not "off")
+} // namespace
+
+class CCC_SssUpscalerAlias : public IConsole_Command
+{
+	SssTranslate translate;
+	bool master; // ssfx_upscaler: its value decides whether the other options apply
+	bool sent = false;
+	xr_string last; // the script's previous value
+
+public:
+	CCC_SssUpscalerAlias(LPCSTR N, SssTranslate T, bool M) : IConsole_Command(N), translate(T), master(M)
+	{
+		bEmptyArgsHandled = FALSE;
+	}
+	void Execute(LPCSTR args) override
+	{
+		xr_string value = args ? args : "";
+		while (!value.empty() && (value.back() == ' ' || value.back() == '\t'))
+			value.pop_back();
+		xr_vector<xr_string> cmds;
+		if (value.empty() || !translate(value.c_str(), cmds))
+		{
+			InvalidSyntax();
+			return;
+		}
+		const LPCSTR caller = Console ? Console->ScriptCaller() : nullptr;
+		if (caller && *caller)
+		{
+			const bool first = !sent;
+			if (!first && !_stricmp(value.c_str(), last.c_str()))
+				return; // re-sent unchanged by on_option_change
+			sent = true;
+			last = value;
+			if (master)
+			{
+				const bool off = !_stricmp(value.c_str(), "off");
+				sss_upscaler_owned = !off;
+				if (first && off)
+					return; // the script's default: keep the video options' choice
+			}
+			else if (first && !sss_upscaler_owned)
+				return;
+		}
+		for (const xr_string& c : cmds)
+			Console->Execute(c.c_str());
+	}
+	void Save(IWriter*) override {} // the r_* commands are saved
+};
+#endif
+
 class CCC_BusList : public IConsole_Command
 {
 public:
@@ -1726,6 +1845,13 @@ void xrRender_initconsole()
 	CMD4(CCC_SupportedToken, "r_upscaler", &ps_r_upscaler, upscaler_token, &dlss::UpscalerSupported);
 #endif
 	CMD1(CCC_UpscalerSupport, "r_upscaler_support");
+	CMD4(CCC_Integer, "r_upscaler_automipmap", &ps_r_upscaler_automipmap, 0, 1);
+	// SSS 24's upscaler options (ssfx_upscalers.script, written for demonized's SSS 24 executables)
+	CMD3(CCC_SssUpscalerAlias, "ssfx_upscaler", &sss_upscaler_cmd, true);
+	CMD3(CCC_SssUpscalerAlias, "ssfx_upscaler_resolution", &sss_upscaler_resolution_cmd, false);
+	CMD3(CCC_SssUpscalerAlias, "ssfx_upscaler_sharp", &sss_upscaler_sharp_cmd, false);
+	CMD3(CCC_SssUpscalerAlias, "ssfx_upscaler_automipmap", &sss_upscaler_automipmap_cmd, false);
+	CMD3(CCC_SssUpscalerAlias, "ssfx_dlss_preset", &sss_dlss_preset_cmd, false);
 #ifdef XR_DX12_BRIDGE
     CMD4(CCC_SupportedToken, "r_frame_generation", &ps_r_frame_generation, frame_generation_token, &dlss::FrameGenerationSupported);
     CMD4(CCC_Integer, "r_fg_diagnostics", &ps_r_fg_diagnostics, 0, 1);
@@ -1882,6 +2008,7 @@ void xrRender_initconsole()
 
 	CMD4(CCC_Vector4, "ssfx_wpn_dof_1", &ps_ssfx_wpn_dof_1, tw2_min, tw2_max);
 	CMD4(CCC_Float, "ssfx_wpn_dof_2", &ps_ssfx_wpn_dof_2, 0, 1);
+	CMD4(CCC_Vector4, "ssfx_flowmap_setup", &ps_ssfx_flowmap_setup, Fvector4().set(-100.0f, -100.0f, -100.0f, -100.0f), Fvector4().set(100.0f, 100.0f, 100.0f, 100.0f));
 
 	//--DSR-- SilencerOverheat_start
 	CMD4(CCC_Float, "sil_glow_max_temp", &sil_glow_max_temp, 0.f, 1.f);

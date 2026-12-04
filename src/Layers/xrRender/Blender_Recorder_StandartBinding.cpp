@@ -822,6 +822,7 @@ extern Fvector4 ps_ssfx_hud_drops_2;
 extern Fvector4 ps_ssfx_blood_decals;
 extern Fvector4 ps_ssfx_wpn_dof_1;
 extern float ps_ssfx_wpn_dof_2;
+extern Fvector4 ps_ssfx_flowmap_setup;
 
 //Sneaky debug stuff
 extern Fvector4 ps_dev_param_1;
@@ -912,6 +913,14 @@ static class ssfx_wpn_dof_2 : public R_constant_setup
 		RCache.set_c(C, ps_ssfx_wpn_dof_2, 0, 0, 0);
 	}
 }    ssfx_wpn_dof_2;
+
+static class ssfx_flowmap_setup : public R_constant_setup
+{
+	virtual void setup(R_constant* C)
+	{
+		RCache.set_c(C, ps_ssfx_flowmap_setup);
+	}
+}    ssfx_flowmap_setup;
 
 static class ssfx_blood_decals : public R_constant_setup
 {
@@ -1662,6 +1671,7 @@ void CBlender_Compile::SetMapping()
 	r_Constant("sky_color", &binder_sky_color);
 	r_Constant("ssfx_wpn_dof_1", &ssfx_wpn_dof_1);
 	r_Constant("ssfx_wpn_dof_2", &ssfx_wpn_dof_2);
+	r_Constant("ssfx_flowmap_setup", &ssfx_flowmap_setup);
 	r_Constant("ssfx_blood_decals", &ssfx_blood_decals);
 	r_Constant("ssfx_hud_drops_1", &ssfx_hud_drops_1);
 	r_Constant("ssfx_hud_drops_2", &ssfx_hud_drops_2);

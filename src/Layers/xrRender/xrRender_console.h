@@ -9,6 +9,7 @@ extern ECORE_API u32 ps_r_fsr3_quality;
 extern ECORE_API u32 ps_r_dlss_preset;
 extern ECORE_API float ps_r_dlss_sharpness;
 extern ECORE_API int ps_r_upscaler_debug;
+extern ECORE_API int ps_r_upscaler_automipmap;
 extern ECORE_API int ps_r_upscaler_post_after;
 extern ECORE_API int ps_r_upscaler_particles_after;
 enum
