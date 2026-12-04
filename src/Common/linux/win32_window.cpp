@@ -166,6 +166,9 @@ int SetWindowPos(void *hwnd, void *, int x, int y, int w, int h, unsigned flags)
         SDL_SetWindowSize(sw, w, h);
     if (flags & SWP_SHOWWINDOW)
         SDL_ShowWindow(sw);
+    // Windows applies SetWindowPos at once and the engine reads the client size right after it
+    // (CHW::selectResolution on the next Reset); SDL may apply it later, so wait for it.
+    SDL_SyncWindow(sw);
     return 1;
 }
 
