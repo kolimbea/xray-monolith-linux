@@ -137,7 +137,8 @@ xr_module(xrNetServer ${XR_SRC}/xrNetServer/xrNetServer.vcxproj)
 target_compile_definitions(xrNetServer PRIVATE XRNETSERVER_EXPORTS)
 
 xr_module(imgui "${XR_3RD}/imgui/imgui.vcxproj" EXCLUDE backends/)
-target_include_directories(imgui PUBLIC "${XR_3RD}/imgui")
+# ImPlot (3rd party/implot) is part of the imgui project file; its sources include "imgui.h" from there
+target_include_directories(imgui PUBLIC "${XR_3RD}/imgui" "${XR_3RD}/implot")
 
 set(LX ${XR_SRC}/Common/linux)
 # Windows-only parts and their Linux replacements:

@@ -1379,6 +1379,87 @@ void ID3D11DeviceContext::Dispatch(UINT ThreadGroupCountX, UINT ThreadGroupCount
     full_barrier(cb);
 }
 
+void ID3D11DeviceContext::DispatchIndirect(ID3D11Buffer *pBufferForArgs, UINT AlignedByteOffsetForArgs)
+{
+    auto lk = static_cast<Context *>(this)->guard();
+    auto *c = impl(this);
+    auto *args = impl_of<Buffer>(pBufferForArgs);
+    // D3D11 requires the argument buffer to be made with DRAWINDIRECT_ARGS (the Vulkan indirect usage)
+    if (!args || !(args->desc.MiscFlags & D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS) ||
+        AlignedByteOffsetForArgs % 4 || AlignedByteOffsetForArgs + 12 > args->desc.ByteWidth)
+    {
+        log_once(args, "! vk: DispatchIndirect with an unusable argument buffer%s", "");
+        return;
+    }
+    VkCommandBuffer cb = c->outside_rendering();
+    if (cb != c->state_cb)
+    {
+        c->state_cb = cb;
+        c->dirty = kAll;
+        c->bound_program = c->bound_compute = nullptr;
+        std::fill(std::begin(c->bound_vb), std::end(c->bound_vb), VK_NULL_HANDLE);
+        c->bound_ib = VK_NULL_HANDLE;
+    }
+    const Program *p = c->bind_program(cb, true);
+    if (!p)
+        return;
+    full_barrier(cb); // also makes compute writes of the arguments visible to the indirect read
+    if (!c->push_descriptors(cb, p, VK_PIPELINE_BIND_POINT_COMPUTE))
+        return;
+    vkCmdDispatchIndirect(cb, args->vk(), args->base() + AlignedByteOffsetForArgs);
+    full_barrier(cb);
+}
+
+// D3D11 fills the mips below the view's most detailed one from it, in every array slice of the view.
+// Here a chain of linear blits, each level from the one above (box filter for halving sizes, like D3D11).
+void ID3D11DeviceContext::GenerateMips(ID3D11ShaderResourceView *pShaderResourceView)
+{
+    auto lk = static_cast<Context *>(this)->guard();
+    auto *c = impl(this);
+    auto *srv = impl_of<ShaderResourceView>(pShaderResourceView);
+    Image *img = srv ? srv->v.img : nullptr;
+    if (!img || !img->image)
+        return;
+    const VkImageSubresourceRange &r = srv->v.range;
+    const uint32_t base = r.baseMipLevel;
+    const uint32_t levels = r.levelCount == VK_REMAINING_MIP_LEVELS ? img->mips - base : r.levelCount;
+    const uint32_t layers = r.layerCount == VK_REMAINING_ARRAY_LAYERS ? img->layers - r.baseArrayLayer : r.layerCount;
+    if (levels < 2 || base + levels > img->mips)
+        return;
+    VkFormatProperties fp{};
+    vkGetPhysicalDeviceFormatProperties(core()->phys, img->format, &fp);
+    const VkFormatFeatureFlags f = fp.optimalTilingFeatures;
+    if (!(f & VK_FORMAT_FEATURE_BLIT_SRC_BIT) || !(f & VK_FORMAT_FEATURE_BLIT_DST_BIT))
+    {
+        log_once(reinterpret_cast<const void *>(uintptr_t(img->format)),
+                 "! vk: GenerateMips: the format can't be blitted, mips left as they are%s", "");
+        return;
+    }
+    const VkFilter filter = (f & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    VkCommandBuffer cb = c->outside_rendering();
+    transition(cb, img, VK_IMAGE_LAYOUT_GENERAL);
+    transfer_barrier(cb, true);
+    for (uint32_t m = base + 1; m < base + levels; ++m)
+    {
+        VkImageBlit b{};
+        b.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m - 1, r.baseArrayLayer, layers};
+        b.srcOffsets[1] = {int32_t(img->mip_width(m - 1)), int32_t(img->mip_height(m - 1)), int32_t(img->mip_depth(m - 1))};
+        b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m, r.baseArrayLayer, layers};
+        b.dstOffsets[1] = {int32_t(img->mip_width(m)), int32_t(img->mip_height(m)), int32_t(img->mip_depth(m))};
+        vkCmdBlitImage(cb, img->image, VK_IMAGE_LAYOUT_GENERAL, img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &b, filter);
+        // the next level reads this one
+        VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+        mb.srcStageMask = mb.dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+        mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+        VkDependencyInfo d{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        d.memoryBarrierCount = 1;
+        d.pMemoryBarriers = &mb;
+        vkCmdPipelineBarrier2(cb, &d);
+    }
+    transfer_barrier(cb, false);
+}
+
 // ---- clears ---------------------------------------------------------------------------------------------
 
 void ID3D11DeviceContext::ClearRenderTargetView(ID3D11RenderTargetView *pRenderTargetView, const FLOAT ColorRGBA[4])

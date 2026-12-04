@@ -97,6 +97,35 @@ extern "C"
         return out;
     }
 
+    // exact: every half value is a float value
+    FLOAT *WINAPI D3DXFloat16To32Array(FLOAT *out, CONST D3DXFLOAT16 *in, UINT n)
+    {
+        for (UINT i = 0; i < n; ++i)
+        {
+            uint16_t h;
+            memcpy(&h, &in[i], 2);
+            const uint32_t sign = uint32_t(h & 0x8000) << 16;
+            const uint32_t exp = (h >> 10) & 0x1f, mant = h & 0x3ff;
+            uint32_t x;
+            if (exp == 0x1f) // Inf/NaN
+                x = sign | 0x7f800000 | (mant << 13);
+            else if (exp != 0)
+                x = sign | ((exp + 127 - 15) << 23) | (mant << 13);
+            else if (mant == 0)
+                x = sign; // signed zero
+            else
+            {
+                // denormal: normalise the mantissa
+                uint32_t e = 127 - 15 + 1, m = mant;
+                while (!(m & 0x400))
+                    m <<= 1, --e;
+                x = sign | (e << 23) | ((m & 0x3ff) << 13);
+            }
+            memcpy(&out[i], &x, 4);
+        }
+        return out;
+    }
+
     D3DXMATRIX *WINAPI D3DXMatrixMultiply(D3DXMATRIX *out, CONST D3DXMATRIX *m1, CONST D3DXMATRIX *m2)
     {
         mul(*out, *m1, *m2);
