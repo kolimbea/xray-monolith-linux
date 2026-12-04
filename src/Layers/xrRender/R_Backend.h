@@ -464,6 +464,8 @@ public:
 	ICF void Render(D3DPRIMITIVETYPE T, u32 startV, u32 PC);
 
 #ifdef USE_DX11
+	// Indexed draw of `instances` copies (SV_InstanceID 0..instances-1), PC primitives each.
+	ICF void Render_Instanced(D3DPRIMITIVETYPE T, u32 baseV, u32 countV, u32 startI, u32 PC, u32 instances);
 	ICF void Compute(UINT ThreadGroupCountX, UINT ThreadGroupCountY, UINT ThreadGroupCountZ);
 	ICF void ComputeIndirect(ID3D11Buffer* args, UINT offset);
 #endif

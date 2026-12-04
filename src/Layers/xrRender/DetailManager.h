@@ -235,6 +235,23 @@ public:
 	ref_constant hwc_s_consts;
 	ref_constant hwc_s_xform;
 	ref_constant hwc_s_array;
+#ifdef USE_DX11
+	// Instanced grass (detail shaders that read "StructuredBuffer<InstanceData> detail_buffer : register(t0)"
+	// instead of the "array" constants, e.g. SSS 24 "Grass Instancing"): one draw per detail type.
+	struct InstanceData // matches the shader's struct, 48 bytes
+	{
+		Fvector hpb;
+		float scale;
+		Fvector pos;
+		float hemi; // |hemi| = hemisphere light, sign = sun (> 0 lit)
+		Fvector4 exdata; // terrain normal, alpha
+	};
+	ID3DBuffer* hw_InstBuf = nullptr;
+	ID3DShaderResourceView* hw_InstSRV = nullptr;
+	u32 hw_InstCapacity = 0; // instances hw_InstBuf holds
+	xr_vector<InstanceData> hw_InstData;
+	bool hw_Instanced_Upload(); // hw_InstData -> hw_InstBuf (grown as needed), bound to vertex t0
+#endif
 	void hw_Load();
 	void hw_Load_Geom();
 	void hw_Load_Shaders();

@@ -1326,9 +1326,15 @@ void ID3D11DeviceContext::Draw(UINT VertexCount, UINT StartVertexLocation)
 
 void ID3D11DeviceContext::DrawIndexed(UINT IndexCount, UINT StartIndexLocation, INT BaseVertexLocation)
 {
+    DrawIndexedInstanced(IndexCount, 1, StartIndexLocation, BaseVertexLocation, 0);
+}
+
+void ID3D11DeviceContext::DrawIndexedInstanced(UINT IndexCountPerInstance, UINT InstanceCount, UINT StartIndexLocation,
+                                               INT BaseVertexLocation, UINT StartInstanceLocation)
+{
     auto lk = static_cast<Context *>(this)->guard();
     auto *c = impl(this);
-    if (!IndexCount || !c->ib || !c->prepare_draw())
+    if (!IndexCountPerInstance || !InstanceCount || !c->ib || !c->prepare_draw())
         return;
     VkCommandBuffer cb = core()->cmd();
     const VkIndexType type = c->ib_format == DXGI_FORMAT_R32_UINT ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16;
@@ -1341,7 +1347,7 @@ void ID3D11DeviceContext::DrawIndexed(UINT IndexCount, UINT StartIndexLocation, 
         c->bound_ib_offset = off;
         c->bound_ib_type = type;
     }
-    vkCmdDrawIndexed(cb, IndexCount, 1, StartIndexLocation, BaseVertexLocation, 0);
+    vkCmdDrawIndexed(cb, IndexCountPerInstance, InstanceCount, StartIndexLocation, BaseVertexLocation, StartInstanceLocation);
 }
 
 // D3D11: send the commands recorded so far to the GPU without waiting (the GPU timeline submits its
