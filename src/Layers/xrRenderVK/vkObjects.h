@@ -462,6 +462,9 @@ namespace xrvk
         void create_swapchain(uint32_t width, uint32_t height);
         void destroy_swapchain();
         void create_back_buffer();
+        // VK_ERROR_SURFACE_LOST_KHR (compositor restart, window system gone): a new surface for the same
+        // window and a swapchain on it. False while none can be made; Present then skips showing frames.
+        bool recreate_surface();
     };
 
     // Records a layout transition of the whole image (conservative ALL_COMMANDS barrier).

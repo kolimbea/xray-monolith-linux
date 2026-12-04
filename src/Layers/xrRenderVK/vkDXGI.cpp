@@ -92,8 +92,13 @@ namespace xrvk
     void SwapChain::create_swapchain(uint32_t width, uint32_t height)
     {
         Core &c = *core();
+        if (!surface)
+            return;
         VkSurfaceCapabilitiesKHR caps;
-        XRVK_CHECK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(c.phys, surface, &caps));
+        const VkResult cr = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(c.phys, surface, &caps);
+        if (cr == VK_ERROR_SURFACE_LOST_KHR)
+            return; // the next Present sees it too and recreates the surface
+        XRVK_CHECK(cr);
         if (caps.currentExtent.width != UINT32_MAX)
             extent = caps.currentExtent;
         else
@@ -178,6 +183,29 @@ namespace xrvk
             vkDestroySwapchainKHR(c.device, swapchain, nullptr);
         swapchain = VK_NULL_HANDLE;
         images.clear();
+    }
+
+    bool SwapChain::recreate_surface()
+    {
+        Core &c = *core();
+        destroy_swapchain();
+        if (surface)
+            SDL_Vulkan_DestroySurface(c.instance, surface, nullptr);
+        surface = VK_NULL_HANDLE;
+        static bool reported = false; // a dead window system fails every frame: say it once
+        if (!SDL_Vulkan_CreateSurface(window, c.instance, nullptr, &surface))
+        {
+            surface = VK_NULL_HANDLE;
+            if (!reported)
+                log("! vk: surface lost and not recreated (%s); frames are rendered but not shown", SDL_GetError());
+            reported = true;
+            return false;
+        }
+        reported = false;
+        log("* vk: surface lost, recreated");
+        mode = pick_mode(c.phys, surface, mode == VK_PRESENT_MODE_FIFO_KHR ? 1 : 0);
+        create_swapchain(desc.Width, desc.Height);
+        return swapchain != VK_NULL_HANDLE;
     }
 
     void SwapChain::create_back_buffer()
@@ -583,6 +611,14 @@ HRESULT IDXGISwapChain::Present(UINT sync_interval, UINT flags)
         return (SDL_GetWindowFlags(sc->window) & SDL_WINDOW_MINIMIZED) ? DXGI_STATUS_OCCLUDED : S_OK;
     Core &c = *core();
     auto lk = impl(static_cast<Device *>(sc->device)->immediate)->guard(); // the frame's commands are the context's
+    // minimised or no surface: still execute the frame's work
+    auto unshown = [&] {
+        c.submit();
+        c.next_frame();
+        return S_OK;
+    };
+    if (!sc->surface && !sc->recreate_surface())
+        return unshown();
     const VkPresentModeKHR want = pick_mode(c.phys, sc->surface, sync_interval);
     if (want != sc->mode || !sc->swapchain)
     {
@@ -590,20 +626,31 @@ HRESULT IDXGISwapChain::Present(UINT sync_interval, UINT flags)
         vkDeviceWaitIdle(c.device);
         sc->create_swapchain(sc->desc.Width, sc->desc.Height);
         if (!sc->swapchain)
-        {
-            c.submit(); // minimised: still execute the frame's work
-            c.next_frame();
-            return S_OK;
-        }
+            return unshown();
     }
     uint32_t idx = 0;
     VkSemaphore acquire = sc->acquired[c.frame];
     VkResult r = vkAcquireNextImageKHR(c.device, sc->swapchain, UINT64_MAX, acquire, VK_NULL_HANDLE, &idx);
-    if (r == VK_ERROR_OUT_OF_DATE_KHR)
+    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR)
     {
-        vkDeviceWaitIdle(c.device);
-        sc->create_swapchain(sc->desc.Width, sc->desc.Height);
+        if (r == VK_ERROR_SURFACE_LOST_KHR)
+        {
+            if (!sc->recreate_surface())
+                return unshown();
+        }
+        else
+        {
+            vkDeviceWaitIdle(c.device);
+            sc->create_swapchain(sc->desc.Width, sc->desc.Height);
+        }
+        if (!sc->swapchain)
+            return unshown();
         r = vkAcquireNextImageKHR(c.device, sc->swapchain, UINT64_MAX, acquire, VK_NULL_HANDLE, &idx);
+    }
+    if (r == VK_ERROR_SURFACE_LOST_KHR)
+    {
+        sc->recreate_surface(); // shown again from the next frame, if a surface could be made
+        return unshown();
     }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR)
         fail("vkAcquireNextImageKHR: %d", int(r));
@@ -659,6 +706,8 @@ HRESULT IDXGISwapChain::Present(UINT sync_interval, UINT flags)
         vkDeviceWaitIdle(c.device);
         sc->create_swapchain(sc->desc.Width, sc->desc.Height);
     }
+    else if (r == VK_ERROR_SURFACE_LOST_KHR)
+        sc->recreate_surface(); // this frame is not shown
     else if (r != VK_SUCCESS)
         fail("vkQueuePresentKHR: %d", int(r));
     shot.write(sc);
