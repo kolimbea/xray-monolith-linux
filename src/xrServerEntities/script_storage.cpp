@@ -820,6 +820,23 @@ bool CScriptStorage::parse_namespace(LPCSTR caNamespaceName, LPSTR b, u32 const 
 	return (true);
 }
 
+#ifdef __linux__
+#include <pthread.h>
+// bytes of stack left below this frame on the calling thread (0 if unknown)
+static size_t thread_stack_left()
+{
+	pthread_attr_t attr;
+	if (pthread_getattr_np(pthread_self(), &attr) != 0)
+		return 0;
+	void* base = nullptr;
+	size_t size = 0;
+	pthread_attr_getstack(&attr, &base, &size);
+	pthread_attr_destroy(&attr);
+	char here;
+	return &here > (char*)base ? size_t(&here - (char*)base) : 0;
+}
+#endif
+
 bool CScriptStorage::load_buffer(lua_State* L, LPCSTR caBuffer, size_t tSize, LPCSTR caScriptName,
                                  LPCSTR caNameSpaceName)
 {
@@ -839,11 +856,17 @@ bool CScriptStorage::load_buffer(lua_State* L, LPCSTR caBuffer, size_t tSize, LP
 		LPSTR script = 0;
 		bool dynamic_allocation = false;
 
-		#ifndef __linux__ // no SEH: on Linux a stack overflow ends in xrDebug's SIGSEGV handler
+		#ifndef __linux__
 __try
 #endif
 		{
+#ifdef __linux__
+			// No SEH to catch the overflow and fall back to the heap as Windows does: check the stack
+			// left on this thread first (script loads also run on worker threads with smaller stacks).
+			if (total_size < 768 * 1024 && thread_stack_left() > total_size + 128 * 1024)
+#else
 			if (total_size < 768 * 1024)
+#endif
 				script = (LPSTR)_alloca(total_size);
 			else
 			{
