@@ -8,7 +8,24 @@
 
 #include "pch_script.h"
 
-#ifdef DEBUG
+#if defined(DEBUG) || defined(XR_LUA_HELP)
+
+// stack checks exist only in luabind's debug build
+#ifndef LUABIND_CHECK_STACK
+#	define LUABIND_CHECK_STACK(L) ((void)0)
+#endif
+
+// luabind keeps signatures only without LUABIND_NO_ERROR_CHECKING (its debug build); otherwise names only
+template <class Rep, class String>
+static void signature_of(lua_State* L, const Rep& rep, String& out)
+{
+#ifndef LUABIND_NO_ERROR_CHECKING
+	rep.get_signature(L, out);
+#else
+	(void)L, (void)rep;
+	out = "(...)";
+#endif
+}
 
 #ifndef BOOST_NO_STRINGSTREAM
 //#	include <sstream>
@@ -25,8 +42,8 @@ xr_string to_string					(::luabind::object const& o)
 
 	if (o.type() == LUA_TNUMBER)
 	{
-		char buffer[_CVTBUFSIZE];
-		_gcvt_s( buffer, object_cast<float>(o), 16);
+		char buffer[64];
+		xr_sprintf(buffer, sizeof(buffer), "%.16g", object_cast<float>(o));
 		return buffer;
 	}
 
@@ -86,11 +103,11 @@ xr_string member_to_string			(::luabind::object const& e, LPCSTR function_signat
 			detail::stack_pop p2(L, 1);
 			detail::method_rep* m = static_cast<detail::method_rep*>(lua_touserdata(L, -1));
 
-			for (std::vector<detail::overload_rep>::const_iterator i = m->overloads().begin();
+			for (auto i = m->overloads().begin();
 				i != m->overloads().end(); ++i)
 			{
 				::luabind::internal_string str;
-				i->get_signature(L, str);
+				signature_of(L, *i, str);
 				if (i != m->overloads().begin())
 					s += "\n";
 
@@ -171,7 +188,7 @@ void print_class						(lua_State *L, ::luabind::detail::class_rep *crep)
 		Constructors::const_iterator	E = constructors.end();
 		for ( ; I != E; ++I) {
 			::luabind::internal_string luaS;
-			(*I).get_signature(L,luaS);
+			signature_of(L, *I, luaS);
 			xr_string S(luaS.c_str());
 			strreplaceall	(S,"custom [","");
 			strreplaceall	(S,"]","");
@@ -233,11 +250,11 @@ void print_free_functions				(lua_State *L, const ::luabind::object &object, LPC
 							Msg("\n%snamespace %s {",indent.c_str(),header);
 						++count;
 						rep = static_cast<::luabind::detail::free_functions::function_rep*>(lua_touserdata(L, -1));
-						std::vector<::luabind::detail::free_functions::overload_rep>::const_iterator	i = rep->overloads().begin();
-						std::vector<::luabind::detail::free_functions::overload_rep>::const_iterator	e = rep->overloads().end();
+						auto i = rep->overloads().begin();
+						auto e = rep->overloads().end();
 						for ( ; i != e; ++i) {
 							::luabind::internal_string luaS;
-							(*i).get_signature(L,luaS);
+							signature_of(L, *i, luaS);
 							xr_string	S(luaS.c_str());
 							Msg("    %sfunction %s%s;",indent.c_str(),rep->name(),process_signature(S).c_str());
 						}
@@ -255,25 +272,21 @@ void print_free_functions				(lua_State *L, const ::luabind::object &object, LPC
 		object.pushvalue();
 		lua_pushnil		(L);
 		while (lua_next(L, -2) != 0) {
-			if (lua_type(L, -1) == LUA_TTABLE) {
+			// engine namespaces are tables of _G with string names: no deeper walk (script tables can
+			// nest and refer to each other) and no lua_tostring on other keys (it would change the key
+			// lua_next continues from, the reason of the old "break on a number key" hack)
+			if (indent.empty() && lua_type(L, -1) == LUA_TTABLE && lua_type(L, -2) == LUA_TSTRING) {
 				LPCSTR			S = lua_tostring(L, -2);
 				if (xr_strcmp("_G",S) && xr_strcmp("package",S)) {
 					::luabind::object		object(L);
+					lua_pushvalue		(L, -1); // set() pops what it takes: keep key and value for lua_next
 					object.set			();
-					if (!xr_strcmp("security",S)) {
-						S = S;
-					}
 					print_free_functions(L,object,S,_indent);
 				}
 			}
-#pragma todo("Dima to Dima : Remove this hack if find out why")
-			if (lua_isnumber(L,-2)) {
-				lua_pop(L,1);
-				lua_pop(L,1);
-				break;
-			}
 			lua_pop	(L, 1);
 		}
+		lua_pop		(L, 1); // the table
 	}
 	if (count)
 		Msg("%s};",indent.c_str());
