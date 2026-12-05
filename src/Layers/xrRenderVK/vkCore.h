@@ -24,13 +24,17 @@ namespace xrvk
     void log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
     // Unrecoverable backend error (bad VkResult, missing hardware feature): logs and aborts.
     [[noreturn]] void fail(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+    // "VK_ERROR_DEVICE_LOST" and the like; for a failed call, what the player can do about it (or "")
+    const char *result_name(VkResult r);
+    const char *result_hint(VkResult r);
 
-#define XRVK_CHECK(expr)                                                                        \
-    do                                                                                          \
-    {                                                                                           \
-        const VkResult r_ = (expr);                                                             \
-        if (r_ != VK_SUCCESS)                                                                   \
-            ::xrvk::fail("%s failed: VkResult %d (%s:%d)", #expr, int(r_), __FILE__, __LINE__); \
+#define XRVK_CHECK(expr)                                                                                       \
+    do                                                                                                         \
+    {                                                                                                          \
+        const VkResult r_ = (expr);                                                                            \
+        if (r_ != VK_SUCCESS)                                                                                  \
+            ::xrvk::fail("%s failed: %s (%d) at %s:%d%s", #expr, ::xrvk::result_name(r_), int(r_), __FILE__, __LINE__, \
+                         ::xrvk::result_hint(r_));                                                             \
     } while (0)
 
     constexpr uint32_t kFramesInFlight = 3;

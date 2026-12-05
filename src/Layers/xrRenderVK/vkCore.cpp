@@ -85,6 +85,61 @@ namespace xrvk
         abort();
     }
 
+    const char *result_name(VkResult r)
+    {
+        switch (r)
+        {
+#define XRVK_NAME(x) \
+    case x:          \
+        return #x;
+            XRVK_NAME(VK_SUCCESS)
+            XRVK_NAME(VK_NOT_READY)
+            XRVK_NAME(VK_TIMEOUT)
+            XRVK_NAME(VK_INCOMPLETE)
+            XRVK_NAME(VK_SUBOPTIMAL_KHR)
+            XRVK_NAME(VK_ERROR_OUT_OF_HOST_MEMORY)
+            XRVK_NAME(VK_ERROR_OUT_OF_DEVICE_MEMORY)
+            XRVK_NAME(VK_ERROR_INITIALIZATION_FAILED)
+            XRVK_NAME(VK_ERROR_DEVICE_LOST)
+            XRVK_NAME(VK_ERROR_MEMORY_MAP_FAILED)
+            XRVK_NAME(VK_ERROR_LAYER_NOT_PRESENT)
+            XRVK_NAME(VK_ERROR_EXTENSION_NOT_PRESENT)
+            XRVK_NAME(VK_ERROR_FEATURE_NOT_PRESENT)
+            XRVK_NAME(VK_ERROR_INCOMPATIBLE_DRIVER)
+            XRVK_NAME(VK_ERROR_TOO_MANY_OBJECTS)
+            XRVK_NAME(VK_ERROR_FORMAT_NOT_SUPPORTED)
+            XRVK_NAME(VK_ERROR_FRAGMENTED_POOL)
+            XRVK_NAME(VK_ERROR_OUT_OF_POOL_MEMORY)
+            XRVK_NAME(VK_ERROR_SURFACE_LOST_KHR)
+            XRVK_NAME(VK_ERROR_NATIVE_WINDOW_IN_USE_KHR)
+            XRVK_NAME(VK_ERROR_OUT_OF_DATE_KHR)
+            XRVK_NAME(VK_ERROR_INCOMPATIBLE_SHADER_BINARY_EXT)
+#undef XRVK_NAME
+        default:
+            return "VkResult";
+        }
+    }
+
+    const char *result_hint(VkResult r)
+    {
+        switch (r)
+        {
+        case VK_ERROR_DEVICE_LOST:
+            return " -- the GPU driver reset the device (a GPU hang or timeout: an overclock, an unstable driver, "
+                   "or a shader the driver could not finish); the driver's messages are in `journalctl -k`";
+        case VK_ERROR_OUT_OF_DEVICE_MEMORY:
+            return " -- video memory is full: lower texture quality (texture_lod) or the resolution";
+        case VK_ERROR_OUT_OF_HOST_MEMORY:
+            return " -- system memory is full";
+        case VK_ERROR_INCOMPATIBLE_DRIVER:
+        case VK_ERROR_EXTENSION_NOT_PRESENT:
+        case VK_ERROR_FEATURE_NOT_PRESENT:
+            return " -- the GPU driver lacks what the renderer needs (Vulkan 1.3 with VK_EXT_shader_object): update it";
+        default:
+            return "";
+        }
+    }
+
     Core *core()
     {
         return g_core;

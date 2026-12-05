@@ -653,7 +653,7 @@ HRESULT IDXGISwapChain::Present(UINT sync_interval, UINT flags)
         return unshown();
     }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR)
-        fail("vkAcquireNextImageKHR: %d", int(r));
+        fail("vkAcquireNextImageKHR: %s (%d)%s", result_name(r), int(r), result_hint(r));
 
     // end the engine's last rendering scope; the back buffer stays in GENERAL like every engine image
     VkCommandBuffer cb = impl(static_cast<Device *>(sc->device)->immediate)->outside_rendering();
@@ -709,7 +709,7 @@ HRESULT IDXGISwapChain::Present(UINT sync_interval, UINT flags)
     else if (r == VK_ERROR_SURFACE_LOST_KHR)
         sc->recreate_surface(); // this frame is not shown
     else if (r != VK_SUCCESS)
-        fail("vkQueuePresentKHR: %d", int(r));
+        fail("vkQueuePresentKHR: %s (%d)%s", result_name(r), int(r), result_hint(r));
     shot.write(sc);
     frame_stats(sc, impl(static_cast<Device *>(sc->device)->immediate));
     ++sc->presents;
