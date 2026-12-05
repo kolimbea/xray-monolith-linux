@@ -62,6 +62,7 @@ namespace xrvk
         VkPhysicalDeviceMemoryProperties mem_props{};
         VkDevice device = VK_NULL_HANDLE;
         uint32_t queue_family = 0;
+        uint32_t timestamp_bits = 0; // valid bits of the queue's timestamps; 0: none (D3D11_QUERY_TIMESTAMP refused)
         VkQueue queue = VK_NULL_HANDLE;
         VmaAllocator vma = nullptr;
         bool validation = false;

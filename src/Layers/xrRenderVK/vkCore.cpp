@@ -281,6 +281,7 @@ namespace xrvk
             if ((qf[i].queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) == (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT))
             {
                 c.queue_family = i;
+                c.timestamp_bits = qf[i].timestampValidBits;
                 break;
             }
         if (c.queue_family == UINT32_MAX)
