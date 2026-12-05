@@ -9,6 +9,7 @@
 
 #ifdef __linux__
 #include <SDL3/SDL.h>
+#include "xray_icon.h"
 #else
 extern LRESULT CALLBACK WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
 #endif
@@ -57,9 +58,21 @@ PROTECT_API void CRenderDevice::Initialize()
 		setenv("DXVK_WSI_DRIVER", "SDL3", 0);
 		if (!SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_EVENTS))
 			FATAL(make_string("SDL video init failed: %s", SDL_GetError()).c_str());
+		// the launcher's app id, so the desktop shows its menu entry's icon (xray-native.desktop or the Flatpak's)
+		const char* flatpak = getenv("FLATPAK_ID");
+		SDL_SetHint(SDL_HINT_APP_ID, flatpak && *flatpak ? flatpak : "xray-native");
 		SDL_Window* w = SDL_CreateWindow("S.T.A.L.K.E.R.: Anomaly", 640, 480, SDL_WINDOW_VULKAN | SDL_WINDOW_HIDDEN);
 		if (!w)
 			FATAL(make_string("SDL_CreateWindow failed: %s", SDL_GetError()).c_str());
+		// and its own icon, for desktops without the menu entry
+		if (SDL_Surface* icon = SDL_LoadPNG_IO(SDL_IOFromConstMem(kIconPng, sizeof kIconPng), true))
+		{
+			if (!SDL_SetWindowIcon(w, icon))
+				Msg("! window icon: %s", SDL_GetError());
+			SDL_DestroySurface(icon);
+		}
+		else
+			Msg("! window icon: %s", SDL_GetError());
 		m_hWnd = w;
 		xr_linux_set_main_window(w);
 		// SDL text input (SDL_EVENT_TEXT_INPUT, WM_CHAR) is started only while imgui edits text (imgui_base.cpp)

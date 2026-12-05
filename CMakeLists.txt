@@ -150,6 +150,15 @@ xr_module(xrEngine ${XR_SRC}/xrEngine/xrEngine.vcxproj
     EXTRA ${LX}/MonitorList_linux.cpp ${LX}/dinput_sdl.cpp ${LX}/win32_window.cpp ${LX}/discord_stub.cpp)
 target_compile_definitions(xrEngine PRIVATE ENGINE_BUILD STATIC_RENDERER_R4 AL_LIBTYPE_STATIC)
 target_include_directories(xrEngine PRIVATE "${XR_3RD}/discord")
+# the window's icon (Device_Initialize.cpp), built in from the launcher's tools/packaging/xray-native-256.png
+set(XR_ICON_PNG ${XR_SRC}/Common/linux/xray-native-256.png)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${XR_ICON_PNG})
+file(READ ${XR_ICON_PNG} _icon_hex HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _icon_bytes "${_icon_hex}")
+file(WRITE ${CMAKE_BINARY_DIR}/gen/xray_icon.h.tmp
+    "#pragma once\n// generated from src/Common/linux/xray-native-256.png\ninline constexpr unsigned char kIconPng[] = {${_icon_bytes}};\n")
+file(COPY_FILE ${CMAKE_BINARY_DIR}/gen/xray_icon.h.tmp ${CMAKE_BINARY_DIR}/gen/xray_icon.h ONLY_IF_DIFFERENT)
+target_include_directories(xrEngine PRIVATE ${CMAKE_BINARY_DIR}/gen)
 target_link_libraries(xrEngine PUBLIC imgui luabind lua_extensions xrCDB xrSound xrParticles xrXMLParser)
 
 # --- Stage 1c: game ---
