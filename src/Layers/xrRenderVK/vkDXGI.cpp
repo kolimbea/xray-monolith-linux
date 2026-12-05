@@ -659,9 +659,11 @@ HRESULT IDXGISwapChain::Present(UINT sync_interval, UINT flags)
     VkCommandBuffer cb = impl(static_cast<Device *>(sc->device)->immediate)->outside_rendering();
     transition(cb, &sc->back_buffer->img, VK_IMAGE_LAYOUT_GENERAL);
     transfer_barrier(cb, true);
+    // the swapchain image is only touched by the blit: the submit waits for the acquire at the transfer
+    // stage (below), so the frame's other work, the present pass included, does not wait for the image
     VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-    b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-    b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    b.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+    b.dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
     b.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
     b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
@@ -688,12 +690,13 @@ HRESULT IDXGISwapChain::Present(UINT sync_interval, UINT flags)
     vkCmdBlitImage(cb, present_src, VK_IMAGE_LAYOUT_GENERAL, sc->images[idx],
                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, same ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
     b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT; // then the semaphore signal for the present
     b.dstAccessMask = 0;
     b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     b.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     vkCmdPipelineBarrier2(cb, &dep);
 
-    c.submit(acquire, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, sc->present_ready[idx]);
+    c.submit(acquire, VK_PIPELINE_STAGE_2_TRANSFER_BIT, sc->present_ready[idx]);
     VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     pi.waitSemaphoreCount = 1;
     pi.pWaitSemaphores = &sc->present_ready[idx];
