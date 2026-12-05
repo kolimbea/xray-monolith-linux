@@ -735,7 +735,12 @@ namespace xrvk
             vkCmdSetPrimitiveTopology(cb, vk_topology(topology));
             vkCmdSetPrimitiveRestartEnable(cb, is_strip(topology) ? VK_TRUE : VK_FALSE);
             if (c->features.tessellationShader)
+            {
                 c->ext.set_tess_domain_origin(cb, VK_TESSELLATION_DOMAIN_ORIGIN_UPPER_LEFT);
+                // shader objects take the patch size as dynamic state (D3D11 has it in the topology)
+                if (topology >= D3D11_PRIMITIVE_TOPOLOGY_1_CONTROL_POINT_PATCHLIST && topology <= D3D11_PRIMITIVE_TOPOLOGY_32_CONTROL_POINT_PATCHLIST)
+                    c->ext.set_patch_control_points(cb, uint32_t(topology - D3D11_PRIMITIVE_TOPOLOGY_1_CONTROL_POINT_PATCHLIST) + 1);
+            }
         }
     }
 

@@ -1,5 +1,8 @@
 #include "stdafx.h"
 #include "r4.h"
+#ifdef USE_VK
+#include "vkCore.h"
+#endif
 #include "../xrRender/FBasicVisual.h"
 #include "../../xrEngine/xr_object.h"
 #include "../../xrEngine/CustomHUD.h"
@@ -453,11 +456,11 @@ void CRender::create()
 	o.dx11_enable_tessellation = HW.FeatureLevel >= D3D_FEATURE_LEVEL_11_0 && ps_r2_ls_flags_ext.test(
 		R2FLAGEXT_ENABLE_TESSELLATION);
 #ifdef USE_VK
-	// The Vulkan backend has no hull/domain shader stages yet (patch constants); the D3D11 path would fail
-	// to create the tessellation shaders and stop the game.
-	if (o.dx11_enable_tessellation)
+	// D3D11 feature level 11 implies hull and domain shaders; a Vulkan device may lack them (some
+	// integrated and mobile GPUs, MoltenVK): the D3D11 path would fail to create the tessellation shaders.
+	if (o.dx11_enable_tessellation && !xrvk::core()->features.tessellationShader)
 	{
-		Msg("! r4_enable_tessellation is not supported by the Vulkan renderer yet; tessellation is off");
+		Msg("! r4_enable_tessellation: this GPU has no tessellation shaders in Vulkan; tessellation is off");
 		o.dx11_enable_tessellation = FALSE;
 	}
 #endif

@@ -285,7 +285,7 @@ HRESULT ID3D11ShaderReflection::GetOutputParameterDesc(UINT i, D3D11_SIGNATURE_P
 }
 HRESULT ID3D11ShaderReflection::GetPatchConstantParameterDesc(UINT, D3D11_SIGNATURE_PARAMETER_DESC *)
 {
-    return E_INVALIDARG; // patch constants are not reflected (no tessellation shaders in use)
+    return E_INVALIDARG; // patch constants are not reflected: the engine never asks (it reads cbuffers and bindings only)
 }
 ID3D11ShaderReflectionVariable *ID3D11ShaderReflection::GetVariableByName(const char *name)
 {

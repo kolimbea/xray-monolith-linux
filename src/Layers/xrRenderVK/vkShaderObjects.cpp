@@ -209,7 +209,10 @@ namespace xrvk
                 // the next stage of this program; a last pre-rasterization stage can be followed by a pixel shader
                 if (which[k] == size_t(Stage::Pixel) || which[k] == size_t(Stage::Compute))
                     continue;
-                infos[k].nextStage = k + 1 < infos.size() ? infos[k + 1].stage : VK_SHADER_STAGE_FRAGMENT_BIT;
+                // a hull shader is always followed by a domain shader, even in a program without one
+                infos[k].nextStage = which[k] == size_t(Stage::Hull) ? VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT
+                                     : k + 1 < infos.size()            ? infos[k + 1].stage
+                                                                       : VK_SHADER_STAGE_FRAGMENT_BIT;
                 if (infos.size() > 1)
                     infos[k].flags |= VK_SHADER_CREATE_LINK_STAGE_BIT_EXT;
             }

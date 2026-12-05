@@ -82,6 +82,7 @@ namespace xrvk
             PFN_vkCmdSetColorWriteMaskEXT set_color_write_mask = nullptr;
             PFN_vkCmdSetDepthClampEnableEXT set_depth_clamp = nullptr;
             PFN_vkCmdSetTessellationDomainOriginEXT set_tess_domain_origin = nullptr;
+            PFN_vkCmdSetPatchControlPointsEXT set_patch_control_points = nullptr;
         } ext;
         VkPhysicalDeviceFeatures features{}; // the base features enabled on the device
 

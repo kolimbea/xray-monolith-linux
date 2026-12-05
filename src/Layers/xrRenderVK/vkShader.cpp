@@ -439,6 +439,30 @@ namespace xrvk
             return false;
         }
 
+        // The per-patch outputs of a hull shader (its patch-constant function) and the domain shader's
+        // per-patch inputs: a table of their own after the per-vertex locations, as Vulkan puts patch and
+        // per-vertex variables of one interface in the same location space. The semantics are those of
+        // the R4 tessellation shaders (dx11/tess.h: PN-triangle control points). A program renumbers all
+        // of them densely when it links the stages (vkShaderObjects.cpp).
+        bool patch_location(const std::string &semantic, uint32_t index, uint32_t &location)
+        {
+            static const struct
+            {
+                const char *name;
+                uint32_t base, count;
+            } table[] = {{"POSITION", 30, 9}, {"CENTER", 39, 1}, {"NORMAL", 40, 6}, {"TEXCOORD", 46, 8}};
+            std::string up = semantic;
+            for (char &ch : up)
+                ch = char(toupper(static_cast<unsigned char>(ch)));
+            for (const auto &e : table)
+                if (up == e.name && index < e.count)
+                {
+                    location = e.base + index;
+                    return true;
+                }
+            return false;
+        }
+
         bool assign_interstage_locations(std::vector<uint32_t> &code, Stage stage, std::string &error)
         {
             Module mod(code.data(), code.size() * 4, SPV_REFLECT_MODULE_FLAG_NO_COPY);
@@ -456,18 +480,14 @@ namespace xrvk
                 {
                     if (v->built_in != -1)
                         continue;
-                    if (v->decoration_flags & SPV_REFLECT_DECORATION_PATCH)
-                    {
-                        error = "patch constants (tessellation) are not supported yet";
-                        return false;
-                    }
+                    const bool patch = (v->decoration_flags & SPV_REFLECT_DECORATION_PATCH) != 0;
                     std::string name;
                     uint32_t index = 0, location = 0;
                     split_semantic(v->semantic ? v->semantic : "", name, index);
-                    if (!interstage_location(name, index, location))
+                    if (patch ? !patch_location(name, index, location) : !interstage_location(name, index, location))
                     {
                         error = std::string("inter-stage semantic without a Vulkan location: ") + (v->semantic ? v->semantic : "(none)") +
-                                " (add it to interstage_location in vkShader.cpp)";
+                                (patch ? " (add it to patch_location in vkShader.cpp)" : " (add it to interstage_location in vkShader.cpp)");
                         return false;
                     }
                     code[v->word_offset.location] = location;

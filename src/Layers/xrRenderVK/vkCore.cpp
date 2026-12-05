@@ -328,6 +328,7 @@ namespace xrvk
         load(c.ext.set_color_write_mask, "vkCmdSetColorWriteMaskEXT");
         load(c.ext.set_depth_clamp, "vkCmdSetDepthClampEnableEXT");
         load(c.ext.set_tess_domain_origin, "vkCmdSetTessellationDomainOriginEXT");
+        load(c.ext.set_patch_control_points, "vkCmdSetPatchControlPointsEXT");
         c.features = have.features;
         VkPhysicalDevicePushDescriptorPropertiesKHR pdp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR};
         VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &pdp};
