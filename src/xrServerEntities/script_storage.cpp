@@ -870,13 +870,20 @@ bool CScriptStorage::parse_namespace(LPCSTR caNamespaceName, LPSTR b, u32 const 
 // bytes of stack left below this frame on the calling thread (0 if unknown)
 static size_t thread_stack_left()
 {
-	pthread_attr_t attr;
-	if (pthread_getattr_np(pthread_self(), &attr) != 0)
+	// the stack's base, once per thread: for the main thread pthread_getattr_np parses /proc/self/maps
+	// (~3 % of the GAMMA startup when it ran for every script file)
+	thread_local char* base = []() -> char* {
+		pthread_attr_t attr;
+		if (pthread_getattr_np(pthread_self(), &attr) != 0)
+			return nullptr;
+		void* b = nullptr;
+		size_t size = 0;
+		pthread_attr_getstack(&attr, &b, &size);
+		pthread_attr_destroy(&attr);
+		return (char*)b;
+	}();
+	if (!base)
 		return 0;
-	void* base = nullptr;
-	size_t size = 0;
-	pthread_attr_getstack(&attr, &base, &size);
-	pthread_attr_destroy(&attr);
 	char here;
 	return &here > (char*)base ? size_t(&here - (char*)base) : 0;
 }
@@ -1106,11 +1113,14 @@ bool CScriptStorage::do_file(LPCSTR caScriptName, LPCSTR caNameSpaceName)
 				continue;
 			}
 
-			std::regex pattern;
+			// compiled once: building a std::regex per line was ~4 % of the GAMMA startup
+			static const std::regex local_function(R"((^local)([\t ]+)(function)([\t ]+)([_a-zA-Z].*)([\t ]*)(\(.*$))");
+			static const std::regex local_variable(R"((^local)([\t ]+)(.*))");
+			static const std::regex comment_tail(R"((.*)--.*)");
+			static const std::regex comment_split(R"((.*)(--.*))");
 
 			//local function x(a,b,c)
-			pattern = std::regex(R"((^local)([\t ]+)(function)([\t ]+)([_a-zA-Z].*)([\t ]*)(\(.*$))");
-			if (unlocalRegex(unlocals, s, pattern, 5, "$3$4$5$6$7")) {
+			if (unlocalRegex(unlocals, s, local_function, 5, "$3$4$5$6$7")) {
 				unlocalPerformed = true;
 				continue;
 			}
@@ -1119,14 +1129,14 @@ bool CScriptStorage::do_file(LPCSTR caScriptName, LPCSTR caNameSpaceName)
 			//local a
 			//local a,b,c = ... (if one of a,b,c is in unlocalizers list - all of them will be unlocalized)
 			//local x; local y; - unsupported yet
-			pattern = std::regex(R"((^local)([\t ]+)(.*))");
+			const std::regex& pattern = local_variable;
 			if (std::regex_match(s, pattern)) {
 				std::match_results<xr_string::const_iterator> match;
 				std::regex_search(s, match, pattern);
 				xr_string m = std::string(match[3]).c_str();
 
 				// strip comments
-				std::regex r = std::regex(R"((.*)--.*)");
+				const std::regex& r = comment_tail;
 				if (std::regex_match(m, r)) {
 					//Msg("found comments\n");
 					std::match_results<xr_string::const_iterator> noncomments;
@@ -1147,7 +1157,7 @@ bool CScriptStorage::do_file(LPCSTR caScriptName, LPCSTR caNameSpaceName)
 						if (!hasValue) {
 
 							// strip comments
-							std::regex r = std::regex(R"((.*)(--.*))");
+							const std::regex& r = comment_split;
 							if (std::regex_match(s, r)) {
 								//Msg("found comments\n");
 								std::match_results<xr_string::const_iterator> noncomments;

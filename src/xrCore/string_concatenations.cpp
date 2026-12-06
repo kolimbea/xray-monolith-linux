@@ -78,13 +78,20 @@ namespace xray
 			// loudly here keeps the error at its cause.
 			void check_stack_overflow(u32 stack_increment)
 			{
-				pthread_attr_t attr;
-				void* base = nullptr;
-				size_t size = 0;
-				if (pthread_getattr_np(pthread_self(), &attr) != 0)
+				// the stack's base, once per thread: for the main thread pthread_getattr_np parses
+				// /proc/self/maps, and STRCONCAT runs this on every use
+				thread_local char* base = []() -> char* {
+					pthread_attr_t attr;
+					if (pthread_getattr_np(pthread_self(), &attr) != 0)
+						return nullptr;
+					void* b = nullptr;
+					size_t size = 0;
+					pthread_attr_getstack(&attr, &b, &size);
+					pthread_attr_destroy(&attr);
+					return (char*)b;
+				}();
+				if (!base)
 					return;
-				pthread_attr_getstack(&attr, &base, &size);
-				pthread_attr_destroy(&attr);
 				char here;
 				const size_t left = (size_t)(&here - (char*)base);
 				const size_t guard = 64 * 1024;
