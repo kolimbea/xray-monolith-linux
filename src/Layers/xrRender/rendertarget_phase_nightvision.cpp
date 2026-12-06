@@ -236,6 +236,11 @@ void CRenderTarget::phase_3DSSReticle()
 	RCache.set_Stencil(FALSE);
 	RCache.set_ColorWriteEnable();
 
+	// The lenses draw into generic0, so they read the frame from its copy: SSS 24's lens shader
+	// configs name the frame $user$scene_final, which is generic0 itself outside this pass
+	ScopeInputs inputs;
+	scope_inputs_begin(inputs, rt_Generic_temp->pSurface, rt_Generic_2->pSurface, rt_Heat->pSurface);
 	RImplementation.render_Reticle();
+	scope_inputs_end(inputs);
 };
 #endif

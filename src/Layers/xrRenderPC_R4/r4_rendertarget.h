@@ -403,6 +403,9 @@ public:
 	ref_texture t_dlss_output;
 	// SSS 24's names of the finished scene: $user$scene_final (postprocess.s), $user$scene_aa (distort.s)
 	ref_texture t_scene_final, t_scene_aa;
+	// SSS 24's upscaler module replaces 3DSS's lens shader configs: they read the frame as
+	// $user$scene_final and positions and heat as these two instead of 3DSS's own names
+	ref_texture t_upscaled_pos, t_upscaled_heat;
 	// Post chain after reconstruction: each scene target the chain uses has a
 	// display-size twin. Their storage is swapped for the chain, so the phases
 	// and shaders stay unchanged. Empty without the display copy shader, with MSAA or
@@ -520,6 +523,14 @@ public:
 	bool ScopeAfterUpscale() const;
 	void phase_dlss_native_depth(float jitterX, float jitterY, bool lens = false);
 	void phase_dlss_scope(float jitterX, float jitterY);
+	// The 3D scope lenses' inputs (frame, positions, heat) under both 3DSS's and SSS 24's names,
+	// pointed at the given sources while the lenses draw, then restored
+	struct ScopeInputs
+	{
+		ID3DBaseTexture* saved[6];
+	};
+	void scope_inputs_begin(ScopeInputs& s, ID3DBaseTexture* color, ID3DBaseTexture* position, ID3DBaseTexture* heat);
+	void scope_inputs_end(ScopeInputs& s);
 	void dlss_display_position(float jitterX, float jitterY);
 	void phase_lut();
 	void phase_smaa();

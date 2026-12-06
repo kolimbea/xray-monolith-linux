@@ -1589,6 +1589,10 @@ CRenderTarget::CRenderTarget()
 	// reads), generic0 otherwise. The shaders find the textures by name, created here or by them.
 	t_scene_final.create("$user$scene_final");
 	t_scene_aa.create("$user$scene_aa");
+	t_upscaled_pos.create("$user$upscaled_pos");
+	t_upscaled_pos->surface_set(rt_Generic_2->pSurface);
+	t_upscaled_heat.create("$user$upscaled_heat");
+	t_upscaled_heat->surface_set(rt_Heat->pSurface);
 	if (dlss::Configured())
 	{
 		rt_dlss_post_source.create("$user$dlss_post_source", Device.dwWidth, Device.dwHeight, D3DFMT_A16B16G16R16F);
@@ -1736,6 +1740,8 @@ CRenderTarget::~CRenderTarget()
 	if (t_dlss_output) t_dlss_output->surface_set(nullptr);
 	if (t_scene_final) t_scene_final->surface_set(nullptr);
 	if (t_scene_aa) t_scene_aa->surface_set(nullptr);
+	if (t_upscaled_pos) t_upscaled_pos->surface_set(nullptr);
+	if (t_upscaled_heat) t_upscaled_heat->surface_set(nullptr);
 	if (t_dlss_scene_depth) t_dlss_scene_depth->surface_set(nullptr);
 	dlss::ReleaseTargets();
 	_RELEASE(t_ss_async);

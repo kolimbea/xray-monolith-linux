@@ -200,16 +200,9 @@ void CRenderTarget::phase_dlss_scope(float jitterX, float jitterY)
 	// Reticles mark stencil 254 and cutouts test it.
 	HW.pContext->ClearDepthStencilView(HW.pBaseZB, D3D_CLEAR_STENCIL, 1.f, 0);
 
-	CTexture* inputs[] = {&*rt_Generic_temp->pTexture, &*rt_Generic_2->pTexture, &*rt_Heat->pTexture};
-	ID3DBaseTexture* sources[] = {rt_dlss_scope_color->pSurface, rt_dlss_display_position->pSurface,
-		rt_dlss_scope_heat->pSurface};
-	ID3DBaseTexture* saved[3];
-	for (u32 i = 0; i < 3; ++i)
-	{
-		saved[i] = inputs[i]->surface_get();
-		inputs[i]->surface_set(sources[i]);
-	}
-	RCache.InvalidateTextures();
+	ScopeInputs inputs;
+	scope_inputs_begin(inputs, rt_dlss_scope_color->pSurface, rt_dlss_display_position->pSurface,
+		rt_dlss_scope_heat->pSurface);
 
 #ifdef XR_DX12_BRIDGE
 	// Reflex sight reticles over black, for frame generation's HUD-less image.
@@ -223,10 +216,31 @@ void CRenderTarget::phase_dlss_scope(float jitterX, float jitterY)
 	RCache.set_ColorWriteEnable();
 	RImplementation.render_Reticle();
 
-	for (u32 i = 0; i < 3; ++i)
+	scope_inputs_end(inputs);
+}
+
+void CRenderTarget::scope_inputs_begin(ScopeInputs& s, ID3DBaseTexture* color, ID3DBaseTexture* position,
+	ID3DBaseTexture* heat)
+{
+	CTexture* inputs[] = {&*rt_Generic_temp->pTexture, &*rt_Generic_2->pTexture, &*rt_Heat->pTexture,
+		&*t_scene_final, &*t_upscaled_pos, &*t_upscaled_heat};
+	ID3DBaseTexture* sources[] = {color, position, heat, color, position, heat};
+	for (u32 i = 0; i < 6; ++i)
 	{
-		inputs[i]->surface_set(saved[i]);
-		_RELEASE(saved[i]);
+		s.saved[i] = inputs[i]->surface_get();
+		inputs[i]->surface_set(sources[i]);
+	}
+	RCache.InvalidateTextures();
+}
+
+void CRenderTarget::scope_inputs_end(ScopeInputs& s)
+{
+	CTexture* inputs[] = {&*rt_Generic_temp->pTexture, &*rt_Generic_2->pTexture, &*rt_Heat->pTexture,
+		&*t_scene_final, &*t_upscaled_pos, &*t_upscaled_heat};
+	for (u32 i = 0; i < 6; ++i)
+	{
+		inputs[i]->surface_set(s.saved[i]);
+		_RELEASE(s.saved[i]);
 	}
 	RCache.InvalidateTextures();
 }
