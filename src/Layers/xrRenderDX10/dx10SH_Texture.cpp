@@ -1,4 +1,6 @@
 #include "stdafx.h"
+#include <atomic>
+#include <chrono>
 #pragma hdrstop
 
 #include "../xrRender/ResourceManager.h"
@@ -326,6 +328,30 @@ void CTexture::ProcessStaging()
 	_RELEASE(pTargetSurface);
 }
 
+// First use of a texture copies it from process memory to the GPU (~0.3-1 ms for a large one, memory bandwidth
+// bound). Turning the camera or sprinting into a new area showed dozens at once: 15-18 ms frames. In play the
+// uploads of one frame stop at a budget and the rest go in the next frames; while the level loads (precache
+// frames) everything goes at once.
+static constexpr std::chrono::microseconds kStagingUploadBudget{3000};
+static std::atomic<u32> s_staging_frame{0};
+static std::atomic<s64> s_staging_spent_us{0};
+
+static bool StagingUploadAllowed()
+{
+	if (RDEVICE.dwPrecacheFrame)
+		return true;
+	const u32 frame = RDEVICE.dwFrame;
+	u32 seen = s_staging_frame.load(std::memory_order_relaxed);
+	if (seen != frame && s_staging_frame.compare_exchange_strong(seen, frame, std::memory_order_relaxed))
+		s_staging_spent_us.store(0, std::memory_order_relaxed);
+	return s_staging_spent_us.load(std::memory_order_relaxed) < kStagingUploadBudget.count();
+}
+
+static void StagingUploadSpent(std::chrono::steady_clock::duration d)
+{
+	s_staging_spent_us.fetch_add(std::chrono::duration_cast<std::chrono::microseconds>(d).count(), std::memory_order_relaxed);
+}
+
 void CTexture::Apply(u32 dwStage)
 {
 	PROF_WAIT_LOADING()
@@ -335,8 +361,13 @@ void CTexture::Apply(u32 dwStage)
 	}
 	dwLastUsedFrame = RDEVICE.dwFrame;
 
-	if (flags.bLoadedAsStaging)
+	if (flags.bLoadedAsStaging && StagingUploadAllowed())
+	{
+		const auto start = std::chrono::steady_clock::now();
 		ProcessStaging();
+		StagingUploadSpent(std::chrono::steady_clock::now() - start);
+	}
+	// else: bound without a view (samples as zero) for the frames until the budget lets it through
 
 	//if( !RImplementation.o.dx10_msaa )
 	//   VERIFY( !((!pSurface)^(!m_pSRView)) );	//	Both present or both missing
