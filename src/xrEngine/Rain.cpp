@@ -332,6 +332,10 @@ void CEffect_Rain::UpdateItems()
 		//.		float dt		= Device.fTimeDelta;//xdt<Device.fTimeDelta?xdt:Device.fTimeDelta;
 		float dt = Device.fTimeDelta;
 		one.P.mad(one.D, one.fSpeed * dt);
+		// A long frame would carry the drop through the roof it hits and show it below the roof for a frame:
+		// it stops at the hit point and is born again on the next frame.
+		if (one.dwTime_Hit == one.dwTime_Life && Fvector().sub(one.P, one.Phit).dotproduct(one.D) > 0.f)
+			one.P.set(one.Phit);
 
 		Fvector wdir;
 		wdir.set(one.P.x - vEye.x, 0, one.P.z - vEye.z);
