@@ -66,10 +66,9 @@ namespace
             return fmt && fmt->kind == kind_ ? DI_OK : DIERR_INVALIDPARAM;
         }
 
-        long SetCooperativeLevel(void *window, uint32_t flags) override
+        long SetCooperativeLevel(void *window, uint32_t) override
         {
-            window_ = (SDL_Window *)window;
-            exclusive_ = (flags & DISCL_EXCLUSIVE) != 0;
+            window_ = (SDL_Window *)window; // the level does not matter: see Acquire
             return DI_OK;
         }
 
@@ -105,9 +104,13 @@ namespace
                 std::lock_guard<std::mutex> g(g_lock);
                 g_queues[kind_].acquired = true;
             }
-            // Exclusive mouse on Windows hides the cursor and delivers raw relative motion.
+            // DirectInput reports raw motion in either cooperative level, also with the cursor pinned at a screen
+            // edge. The engine runs non-exclusive and recentres the cursor with SetCursorPos after each move; the
+            // warp does not always take (Wayland refuses it; seen on X11 too), and the view then stops turning at the edge.
+            // Relative mode delivers raw motion regardless, and SDL still tracks a clamped position that the warp
+            // sets, so the UI cursor (GetCursorPos) keeps working.
             if (kind_ == kMouse && window_)
-                SDL_SetWindowRelativeMouseMode(window_, exclusive_);
+                SDL_SetWindowRelativeMouseMode(window_, true);
             return DI_OK;
         }
 
@@ -161,7 +164,6 @@ namespace
     private:
         int kind_;
         SDL_Window *window_ = nullptr;
-        bool exclusive_ = false;
     };
 
     class DirectInput final : public IDirectInput8
