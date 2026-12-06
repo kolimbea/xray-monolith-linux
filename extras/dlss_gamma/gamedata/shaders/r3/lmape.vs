@@ -1,7 +1,7 @@
 //	TODO: DX10: Check r2 path. If we always get hemi here
 #define	USE_LM_HEMI
 #include "common.h"
-#include "screenspace_mvectors.h"
+#include "dlss_jitter.h"
 
 struct 	v_lmap
 {
