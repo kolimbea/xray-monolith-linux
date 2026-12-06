@@ -676,7 +676,9 @@ void CInventory::Activate(u16 slot, bool bForce)
 
 PIItem CInventory::ItemFromSlot(u16 slot) const
 {
-	if (slot == NO_ACTIVE_SLOT)
+	// Scripts pass any number (a workshop mod asked for a slot past the last one): outside the slot
+	// list there is no item, not memory past its end.
+	if (slot == NO_ACTIVE_SLOT || slot >= m_slots.size())
 		return nullptr;
 
 	return m_slots[slot].m_pIItem;
