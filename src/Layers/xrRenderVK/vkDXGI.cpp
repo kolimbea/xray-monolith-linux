@@ -748,9 +748,22 @@ HRESULT IDXGISwapChain::ResizeTarget(const DXGI_MODE_DESC *target_mode_desc)
     return S_OK;
 }
 
-HRESULT IDXGISwapChain::SetFullscreenState(WINBOOL fullscreen, IDXGIOutput *)
+HRESULT IDXGISwapChain::SetFullscreenState(WINBOOL fullscreen, IDXGIOutput *output)
 {
     auto *sc = static_cast<SwapChain *>(static_cast<IDXGISwapChain4 *>(this));
+    // DXGI goes full screen on `output` (the engine passes the vid_monitor choice); SDL on the display the
+    // window is on, so move the window there first
+    const SDL_DisplayID target = (fullscreen && output) ? static_cast<Output *>(static_cast<IDXGIOutput6 *>(output))->display : 0;
+    if (target && SDL_GetDisplayForWindow(sc->window) != target)
+    {
+        if (SDL_GetWindowFlags(sc->window) & SDL_WINDOW_FULLSCREEN)
+            SDL_SetWindowFullscreen(sc->window, false);
+        SDL_SetWindowPosition(sc->window, SDL_WINDOWPOS_CENTERED_DISPLAY(target), SDL_WINDOWPOS_CENTERED_DISPLAY(target));
+        SDL_SyncWindow(sc->window);
+        if (SDL_GetDisplayForWindow(sc->window) != target)
+            log("! vk: could not move the window to display %u for full screen (%s); it stays on display %u",
+                unsigned(target), SDL_GetError(), unsigned(SDL_GetDisplayForWindow(sc->window)));
+    }
     return SDL_SetWindowFullscreen(sc->window, fullscreen != FALSE) ? S_OK : DXGI_ERROR_UNSUPPORTED;
 }
 

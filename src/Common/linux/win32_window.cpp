@@ -123,8 +123,18 @@ int ScreenToClient(void *hwnd, POINT *p)
 
 int GetCursorPos(POINT *p)
 {
-    // Window-relative position plus window origin: global coordinates are unavailable on Wayland.
+    // Window-relative position plus window origin: global coordinates are unavailable on Wayland, and in
+    // relative mode (dinput_sdl.cpp) only the window state follows the engine's cursor warps. Without the
+    // mouse over the window (startup: vid_monitor Auto picks the monitor under the cursor) the desktop
+    // position is all there is; X11 reports it.
     float x = 0.f, y = 0.f;
+    if (!g_main || SDL_GetMouseFocus() != g_main)
+    {
+        SDL_GetGlobalMouseState(&x, &y);
+        p->x = (int32_t)x;
+        p->y = (int32_t)y;
+        return 1;
+    }
     SDL_GetMouseState(&x, &y);
     int ox, oy;
     window_origin(g_main, ox, oy);
