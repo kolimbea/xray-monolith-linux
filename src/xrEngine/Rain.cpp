@@ -140,7 +140,11 @@ void CEffect_Rain::Born(Item& dest, float radius, float speed)
 
 	// Born
 	float height = max_distance;
-	RenewItem(dest, height, RayPick(dest.P, dest.D, height, collide::rqtBoth));
+	// Two statements: RayPick shortens height, and the order of evaluation of the arguments is unspecified
+	// (MSVC happened to run RayPick first; clang copies height first, and every drop flew its full range
+	// through roofs and floors).
+	const BOOL hit = RayPick(dest.P, dest.D, height, collide::rqtBoth);
+	RenewItem(dest, height, hit);
 }
 
 BOOL CEffect_Rain::RayPick(const Fvector& s, const Fvector& d, float& range, collide::rq_target tgt)
