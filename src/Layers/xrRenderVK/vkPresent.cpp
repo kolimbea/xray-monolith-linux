@@ -22,10 +22,12 @@ namespace xrvk
         constexpr uint32_t kPushSize = 64;
 
         // The engine's curve (CGammaControl::GenLUT) sampled at kGammaPoints, linearly interpolated.
+        // A storage buffer, not a cbuffer: every pixel indexes the curve by its own value, and NVIDIA serializes
+        // cbuffer reads whose index differs across a warp (1.11 ms -> 0.64 ms at 1920x1080 on a GTX 1650 Ti).
         const char *const kGammaHlsl = R"hlsl(
 [[vk::binding(0)]] Texture2D<float4> src;
 [[vk::binding(2)]] [[vk::image_format("rgba8")]] RWTexture2D<float4> dst;
-[[vk::binding(3)]] cbuffer Lut { float4 lut[256]; };
+[[vk::binding(3)]] StructuredBuffer<float4> lut;
 
 float curve(float x, uint channel)
 {
@@ -187,7 +189,7 @@ void main(uint3 LocalThreadId : SV_GroupThreadID, uint3 WorkGroupId : SV_GroupID
             {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
             {1, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
             {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-            {3, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
+            {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
         VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         dl.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
         dl.bindingCount = 4;
@@ -298,7 +300,7 @@ void main(uint3 LocalThreadId : SV_GroupThreadID, uint3 WorkGroupId : SV_GroupID
         ib.image = out.image;
         ib.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         const VkMemoryBarrier2 mb = memory_barrier(VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                                                   VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_UNIFORM_READ_BIT);
+                                                   VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
         VkDependencyInfo d{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
         d.memoryBarrierCount = 1;
         d.pMemoryBarriers = &mb;
@@ -322,7 +324,7 @@ void main(uint3 LocalThreadId : SV_GroupThreadID, uint3 WorkGroupId : SV_GroupID
         w[1].pImageInfo = &sampler;
         w[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
         w[2].pImageInfo = &output;
-        w[3].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        w[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         w[3].pBufferInfo = lut;
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
         c.ext.push_descriptor_set(cb, VK_PIPELINE_BIND_POINT_COMPUTE, m_layout, 0, lut ? 4 : 3, w);
