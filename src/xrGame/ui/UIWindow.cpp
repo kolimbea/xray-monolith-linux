@@ -301,7 +301,39 @@ void CUIWindow::CollectGarbage()
     for (CUIWindow* pChild : temp)
     {
         if (pChild)
-            xr_delete(pChild);
+            DeleteOrRetire(pChild);
+    }
+}
+
+void CUIWindow::DeleteOrRetire(CUIWindow* wnd)
+{
+    if (!wnd->m_bScriptWindow)
+    {
+        xr_delete(wnd);
+        return;
+    }
+    // Retired windows (a few KB each, with their children) are kept up to a cap; past it the oldest are
+    // freed, so a script that keeps making and dropping windows does not grow memory without bound.
+    static xr_deque<CUIWindow*> retired;
+    constexpr size_t kMaxRetired = 20000;
+    struct Retire
+    {
+        static void subtree(CUIWindow* w)
+        {
+            w->m_bRetired = true;
+            w->m_bCursorOverWindow = false;
+            for (CUIWindow* c : w->m_ChildWndList)
+                subtree(c);
+        }
+    };
+    Retire::subtree(wnd);
+    retired.push_back(wnd);
+    while (retired.size() > kMaxRetired)
+    {
+        CUIWindow* oldest = retired.front();
+        retired.pop_front();
+        oldest->m_bScriptWindow = false;
+        xr_delete(oldest);
     }
 }
 

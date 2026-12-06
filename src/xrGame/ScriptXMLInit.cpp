@@ -27,6 +27,15 @@
 
 using namespace luabind;
 
+// windows handed to scripts: retired instead of freed when auto-deleted (CUIWindow::DeleteOrRetire)
+template <typename T>
+static T* script_window(T* wnd)
+{
+	if (wnd)
+		wnd->MarkScriptWindow();
+	return wnd;
+}
+
 void _attach_child(CUIWindow* _child, CUIWindow* _parent)
 {
 	if (!_parent) return;
@@ -79,7 +88,7 @@ CUI3dStatic* CScriptXmlInit::Init3dStatic(LPCSTR path, CUIWindow* parent)
 	CUI3dStatic* pWnd = xr_new<CUI3dStatic>();
 	CUIXmlInit::Init3dStatic(m_xml, path, 0, pWnd);
 	_attach_child(pWnd, parent);
-	return pWnd;
+	return script_window(pWnd);
 }
 
 //------------------------------------------------------------
@@ -162,7 +171,7 @@ void CScriptXmlInit::InitWindow(LPCSTR path, int index, CUIWindow* pWnd)
 UIHint* CScriptXmlInit::InitHint(LPCSTR path, CUIWindow* parent)
 {
 	UIHint* pWnd = UIHelper::CreateHint(m_xml, path);
-	return pWnd;
+	return script_window(pWnd);
 }
 
 CUIFrameWindow* CScriptXmlInit::InitFrame(LPCSTR path, CUIWindow* parent)
@@ -170,7 +179,7 @@ CUIFrameWindow* CScriptXmlInit::InitFrame(LPCSTR path, CUIWindow* parent)
 	CUIFrameWindow* pWnd = xr_new<CUIFrameWindow>();
 	CUIXmlInit::InitFrameWindow(m_xml, path, 0, pWnd);
 	_attach_child(pWnd, parent);
-	return pWnd;
+	return script_window(pWnd);
 }
 
 CUIFrameLineWnd* CScriptXmlInit::InitFrameLine(LPCSTR path, CUIWindow* parent)
@@ -178,7 +187,7 @@ CUIFrameLineWnd* CScriptXmlInit::InitFrameLine(LPCSTR path, CUIWindow* parent)
 	CUIFrameLineWnd* pWnd = xr_new<CUIFrameLineWnd>();
 	CUIXmlInit::InitFrameLine(m_xml, path, 0, pWnd);
 	_attach_child(pWnd, parent);
-	return pWnd;
+	return script_window(pWnd);
 }
 
 CUIEditBox* CScriptXmlInit::InitEditBox(LPCSTR path, CUIWindow* parent)
@@ -186,7 +195,7 @@ CUIEditBox* CScriptXmlInit::InitEditBox(LPCSTR path, CUIWindow* parent)
 	CUIEditBox* pWnd = xr_new<CUIEditBox>();
 	CUIXmlInit::InitEditBox(m_xml, path, 0, pWnd);
 	_attach_child(pWnd, parent);
-	return pWnd;
+	return script_window(pWnd);
 }
 
 CUIStatic* CScriptXmlInit::InitStatic(LPCSTR path, CUIWindow* parent)
@@ -194,7 +203,7 @@ CUIStatic* CScriptXmlInit::InitStatic(LPCSTR path, CUIWindow* parent)
 	CUIStatic* pWnd = xr_new<CUIStatic>();
 	CUIXmlInit::InitStatic(m_xml, path, 0, pWnd);
 	_attach_child(pWnd, parent);
-	return pWnd;
+	return script_window(pWnd);
 }
 
 CUITextWnd* CScriptXmlInit::InitTextWnd(LPCSTR path, CUIWindow* parent)
@@ -202,7 +211,7 @@ CUITextWnd* CScriptXmlInit::InitTextWnd(LPCSTR path, CUIWindow* parent)
 	CUITextWnd* pWnd = xr_new<CUITextWnd>();
 	CUIXmlInit::InitTextWnd(m_xml, path, 0, pWnd);
 	_attach_child(pWnd, parent);
-	return pWnd;
+	return script_window(pWnd);
 }
 
 CUIStatic* CScriptXmlInit::InitAnimStatic(LPCSTR path, CUIWindow* parent)
@@ -210,7 +219,7 @@ CUIStatic* CScriptXmlInit::InitAnimStatic(LPCSTR path, CUIWindow* parent)
 	CUIAnimatedStatic* pWnd = xr_new<CUIAnimatedStatic>();
 	CUIXmlInit::InitAnimatedStatic(m_xml, path, 0, pWnd);
 	_attach_child(pWnd, parent);
-	return pWnd;
+	return script_window(pWnd);
 }
 
 CUIStatic* CScriptXmlInit::InitSleepStatic(LPCSTR path, CUIWindow* parent)
@@ -218,7 +227,7 @@ CUIStatic* CScriptXmlInit::InitSleepStatic(LPCSTR path, CUIWindow* parent)
 	CUISleepStatic* pWnd = xr_new<CUISleepStatic>();
 	CUIXmlInit::InitSleepStatic(m_xml, path, 0, pWnd);
 	_attach_child(pWnd, parent);
-	return pWnd;
+	return script_window(pWnd);
 }
 
 CUIScrollView* CScriptXmlInit::InitScrollView(LPCSTR path, CUIWindow* parent)
@@ -226,7 +235,7 @@ CUIScrollView* CScriptXmlInit::InitScrollView(LPCSTR path, CUIWindow* parent)
 	CUIScrollView* pWnd = xr_new<CUIScrollView>();
 	CUIXmlInit::InitScrollView(m_xml, path, 0, pWnd);
 	_attach_child(pWnd, parent);
-	return pWnd;
+	return script_window(pWnd);
 }
 
 CUIListBox* CScriptXmlInit::InitListBox(LPCSTR path, CUIWindow* parent)
@@ -234,7 +243,7 @@ CUIListBox* CScriptXmlInit::InitListBox(LPCSTR path, CUIWindow* parent)
 	CUIListBox* pWnd = xr_new<CUIListBox>();
 	CUIXmlInit::InitListBox(m_xml, path, 0, pWnd);
 	_attach_child(pWnd, parent);
-	return pWnd;
+	return script_window(pWnd);
 }
 
 CUICheckButton* CScriptXmlInit::InitCheck(LPCSTR path, CUIWindow* parent)
@@ -242,7 +251,7 @@ CUICheckButton* CScriptXmlInit::InitCheck(LPCSTR path, CUIWindow* parent)
 	CUICheckButton* pWnd = xr_new<CUICheckButton>();
 	CUIXmlInit::InitCheck(m_xml, path, 0, pWnd);
 	_attach_child(pWnd, parent);
-	return pWnd;
+	return script_window(pWnd);
 }
 
 CUISpinNum* CScriptXmlInit::InitSpinNum(LPCSTR path, CUIWindow* parent)
@@ -250,7 +259,7 @@ CUISpinNum* CScriptXmlInit::InitSpinNum(LPCSTR path, CUIWindow* parent)
 	CUISpinNum* pWnd = xr_new<CUISpinNum>();
 	CUIXmlInit::InitSpin(m_xml, path, 0, pWnd);
 	_attach_child(pWnd, parent);
-	return pWnd;
+	return script_window(pWnd);
 }
 
 CUISpinFlt* CScriptXmlInit::InitSpinFlt(LPCSTR path, CUIWindow* parent)
@@ -258,7 +267,7 @@ CUISpinFlt* CScriptXmlInit::InitSpinFlt(LPCSTR path, CUIWindow* parent)
 	CUISpinFlt* pWnd = xr_new<CUISpinFlt>();
 	CUIXmlInit::InitSpin(m_xml, path, 0, pWnd);
 	_attach_child(pWnd, parent);
-	return pWnd;
+	return script_window(pWnd);
 }
 
 CUISpinText* CScriptXmlInit::InitSpinText(LPCSTR path, CUIWindow* parent)
@@ -266,7 +275,7 @@ CUISpinText* CScriptXmlInit::InitSpinText(LPCSTR path, CUIWindow* parent)
 	CUISpinText* pWnd = xr_new<CUISpinText>();
 	CUIXmlInit::InitSpin(m_xml, path, 0, pWnd);
 	_attach_child(pWnd, parent);
-	return pWnd;
+	return script_window(pWnd);
 }
 
 CUIComboBox* CScriptXmlInit::InitComboBox(LPCSTR path, CUIWindow* parent)
@@ -274,7 +283,7 @@ CUIComboBox* CScriptXmlInit::InitComboBox(LPCSTR path, CUIWindow* parent)
 	CUIComboBox* pWnd = xr_new<CUIComboBox>();
 	CUIXmlInit::InitComboBox(m_xml, path, 0, pWnd);
 	_attach_child(pWnd, parent);
-	return pWnd;
+	return script_window(pWnd);
 }
 
 CUI3tButton* CScriptXmlInit::Init3tButton(LPCSTR path, CUIWindow* parent)
@@ -282,7 +291,7 @@ CUI3tButton* CScriptXmlInit::Init3tButton(LPCSTR path, CUIWindow* parent)
 	CUI3tButton* pWnd = xr_new<CUI3tButton>();
 	CUIXmlInit::Init3tButton(m_xml, path, 0, pWnd);
 	_attach_child(pWnd, parent);
-	return pWnd;
+	return script_window(pWnd);
 }
 
 CUITabControl* CScriptXmlInit::InitTab(LPCSTR path, CUIWindow* parent)
@@ -290,7 +299,7 @@ CUITabControl* CScriptXmlInit::InitTab(LPCSTR path, CUIWindow* parent)
 	CUITabControl* pWnd = xr_new<CUITabControl>();
 	CUIXmlInit::InitTabControl(m_xml, path, 0, pWnd);
 	_attach_child(pWnd, parent);
-	return pWnd;
+	return script_window(pWnd);
 }
 
 
@@ -299,7 +308,7 @@ CServerList* CScriptXmlInit::InitServerList(LPCSTR path, CUIWindow* parent)
 	CServerList* pWnd = xr_new<CServerList>();
 	pWnd->InitFromXml(m_xml, path);
 	_attach_child(pWnd, parent);
-	return pWnd;
+	return script_window(pWnd);
 }
 
 CUIMapList* CScriptXmlInit::InitMapList(LPCSTR path, CUIWindow* parent)
@@ -307,7 +316,7 @@ CUIMapList* CScriptXmlInit::InitMapList(LPCSTR path, CUIWindow* parent)
 	CUIMapList* pWnd = xr_new<CUIMapList>();
 	pWnd->InitFromXml(m_xml, path);
 	_attach_child(pWnd, parent);
-	return pWnd;
+	return script_window(pWnd);
 }
 
 CUIMMShniaga* CScriptXmlInit::InitMMShniaga(LPCSTR path, CUIWindow* parent)
@@ -315,7 +324,7 @@ CUIMMShniaga* CScriptXmlInit::InitMMShniaga(LPCSTR path, CUIWindow* parent)
 	CUIMMShniaga* pWnd = xr_new<CUIMMShniaga>();
 	pWnd->InitShniaga(m_xml, path);
 	_attach_child(pWnd, parent);
-	return pWnd;
+	return script_window(pWnd);
 }
 
 CUIMapInfo* CScriptXmlInit::InitMapInfo(LPCSTR path, CUIWindow* parent)
@@ -324,7 +333,7 @@ CUIMapInfo* CScriptXmlInit::InitMapInfo(LPCSTR path, CUIWindow* parent)
 	CUIXmlInit::InitWindow(m_xml, path, 0, pWnd);
 	pWnd->InitMapInfo(pWnd->GetWndPos(), pWnd->GetWndSize());
 	_attach_child(pWnd, parent);
-	return pWnd;
+	return script_window(pWnd);
 }
 
 CUIWindow* CScriptXmlInit::InitKeyBinding(LPCSTR path, CUIWindow* parent)
@@ -332,7 +341,7 @@ CUIWindow* CScriptXmlInit::InitKeyBinding(LPCSTR path, CUIWindow* parent)
 	CUIKeyBinding* pWnd = xr_new<CUIKeyBinding>();
 	pWnd->InitFromXml(m_xml, path);
 	_attach_child(pWnd, parent);
-	return pWnd;
+	return script_window(pWnd);
 }
 
 CUITrackBar* CScriptXmlInit::InitTrackBar(LPCSTR path, CUIWindow* parent)
@@ -340,7 +349,7 @@ CUITrackBar* CScriptXmlInit::InitTrackBar(LPCSTR path, CUIWindow* parent)
 	CUITrackBar* pWnd = xr_new<CUITrackBar>();
 	CUIXmlInit::InitTrackBar(m_xml, path, 0, pWnd);
 	_attach_child(pWnd, parent);
-	return pWnd;
+	return script_window(pWnd);
 }
 
 CUIProgressBar* CScriptXmlInit::InitProgressBar(LPCSTR path, CUIWindow* parent)
@@ -348,7 +357,7 @@ CUIProgressBar* CScriptXmlInit::InitProgressBar(LPCSTR path, CUIWindow* parent)
 	CUIProgressBar* pWnd = xr_new<CUIProgressBar>();
 	CUIXmlInit::InitProgressBar(m_xml, path, 0, pWnd);
 	_attach_child(pWnd, parent);
-	return pWnd;
+	return script_window(pWnd);
 }
 
 CUIBinocularsVision* CScriptXmlInit::InitBinocularsVision(LPCSTR path, CUIWindow* parent)
@@ -375,7 +384,7 @@ CUIBinocularsVision* CScriptXmlInit::InitBinocularsVision(LPCSTR path, CUIWindow
 	CUIBinocularsVision* pWnd = xr_new<CUIBinocularsVision>(textures[0], textures[1], textures[2], textures[3], corner_size);
 	CUIXmlInit::InitWindow(m_xml, path, 0, pWnd);
 	_attach_child(pWnd, parent);
-	return pWnd;
+	return script_window(pWnd);
 }
 
 CUIEditBox* CScriptXmlInit::InitCDkey(LPCSTR path, CUIWindow* parent)
@@ -385,7 +394,7 @@ CUIEditBox* CScriptXmlInit::InitCDkey(LPCSTR path, CUIWindow* parent)
 	pWnd->assign_callbacks();
 	_attach_child(pWnd, parent);
 	pWnd->SetCurrentOptValue();
-	return pWnd;
+	return script_window(pWnd);
 }
 
 CUIEditBox* CScriptXmlInit::InitMPPlayerName(LPCSTR path, CUIWindow* parent)
@@ -393,7 +402,7 @@ CUIEditBox* CScriptXmlInit::InitMPPlayerName(LPCSTR path, CUIWindow* parent)
 	CUIMPPlayerName* pWnd = xr_new<CUIMPPlayerName>();
 	CUIXmlInit::InitEditBox(m_xml, path, 0, pWnd);
 	_attach_child(pWnd, parent);
-	return pWnd;
+	return script_window(pWnd);
 }
 
 #pragma optimize("s",on)

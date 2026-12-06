@@ -296,7 +296,8 @@ public:
 	LPCSTR WindowName_script() { return m_windowName.c_str(); }
 	CUIWindow* FindChild(const LPCSTR name);
 
-	IC bool CursorOverWindow() const { return m_bCursorOverWindow; }
+	IC bool CursorOverWindow() const { return m_bCursorOverWindow && !m_bRetired; }
+	IC void MarkScriptWindow() { m_bScriptWindow = true; }
 	IC u32 FocusReceiveTime() const { return m_dwFocusReceiveTime; }
 
 	// Optional convex hit polygon (absolute coords, any vertex count): the cursor must also be inside
@@ -388,6 +389,15 @@ protected:
 
     WINDOW_LIST m_ChildWndToDelete;
     void CollectGarbage();
+    // Frees an auto-deleted child, or retires it if a script got it (see MarkScriptWindow).
+    static void DeleteOrRetire(CUIWindow* wnd);
+
+	// Made through CScriptXmlInit: scripts keep such windows in their own tables and often use them after
+	// the parent freed them (MCM's track bars after a page change). Windows (MSVC heap) survives that by
+	// luck; here the memory is reused at once and the game crashes. Such windows are retired instead of
+	// freed: kept alive but out of the tree, never "under the cursor".
+	bool m_bScriptWindow = false;
+	bool m_bRetired = false;
 
 	//указатель на родительское окно
 	CUIWindow* m_pParentWnd;
