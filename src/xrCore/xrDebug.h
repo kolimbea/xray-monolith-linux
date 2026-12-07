@@ -5,6 +5,11 @@
 typedef void crashhandler(void);
 typedef void on_dialog(bool before);
 
+// Set by the game once its script engine exists: logs the Lua call stack of the script that is running.
+// A crash report (fatal error or signal on the main thread) calls it, so a crash inside an engine function
+// called from a mod's script names that script and line. Linux crash handler only.
+extern XRCORE_API void (*g_crash_script_stack)();
+
 class XRCORE_API xrDebug
 {
 private:

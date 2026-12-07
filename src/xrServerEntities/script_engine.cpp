@@ -135,8 +135,32 @@ void CScriptEngine::disconnect_from_debugger	()
 }
 #endif //-(USE_DEBUGGER) && defined(USE_LUA_STUDIO)
 
+#ifdef __linux__
+static CScriptEngine* s_crash_engine = nullptr;
+// print_stack() logs only with -dbg in a release build: this writes the frames straight to the log
+static void crash_script_stack()
+{
+	lua_State* L = s_crash_engine ? s_crash_engine->lua() : nullptr;
+	if (!L)
+		return;
+	lua_Debug ar;
+	int i = 0;
+	for (; lua_getstack(L, i, &ar); ++i)
+	{
+		lua_getinfo(L, "nSl", &ar);
+		Msg("  %2d: %s:%d %s", i, ar.short_src, ar.currentline, ar.name ? ar.name : "?");
+	}
+	if (!i)
+		Msg("  (no script is running)");
+}
+#endif
+
 CScriptEngine::CScriptEngine()
 {
+#ifdef __linux__
+	s_crash_engine = this;
+	g_crash_script_stack = &crash_script_stack;
+#endif
 	m_stack_level = 0;
 	m_reload_modules = false;
 	m_last_no_file_length = 0;
@@ -158,6 +182,13 @@ CScriptEngine::CScriptEngine()
 
 CScriptEngine::~CScriptEngine()
 {
+#ifdef __linux__
+	if (s_crash_engine == this)
+	{
+		g_crash_script_stack = nullptr;
+		s_crash_engine = nullptr;
+	}
+#endif
 
 #ifdef USE_LUA_FUNCTOR_CACHE
 	m_cache_valid = false;

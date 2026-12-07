@@ -199,6 +199,21 @@ void xrDebug::do_exit(const std::string& message)
 	_exit(1);
 }
 
+XRCORE_API void (*g_crash_script_stack)() = nullptr;
+static pthread_t g_main_thread;
+
+// Scripts run on the main thread; another thread's crash has no script of its own, and walking the Lua state
+// while the main thread uses it could fault again. The flag stops a fault inside the walk from repeating it.
+static void log_script_stack()
+{
+	static volatile sig_atomic_t busy = 0;
+	if (!g_crash_script_stack || busy || !pthread_equal(pthread_self(), g_main_thread))
+		return;
+	busy = 1;
+	Msg("script stack (most recent call first):");
+	g_crash_script_stack();
+}
+
 // Same flow as the NO_BUG_TRAP backend on Windows: crash-save, report, show the message, terminate.
 void xrDebug::backend(const char* expression, const char* description, const char* argument0, const char* argument1,
                       const char* file, int line, const char* function, bool& ignore_always)
@@ -217,6 +232,7 @@ void xrDebug::backend(const char* expression, const char* description, const cha
 	buffer += xr_sprintf(buffer, sizeof(assertion_info) - u32(buffer - &assertion_info[0]),
 	                     "%sPress OK to abort execution%s", endline, endline);
 
+	log_script_stack();
 	if (handler)
 		handler();
 
@@ -475,6 +491,7 @@ void fatal_signal(int sig, siginfo_t* info, void*)
 	{
 		Msg("! FATAL: signal %d (%s), address %p", sig, strsignal(sig), info ? info->si_addr : nullptr);
 		LogStackTrace("stack trace:", true);
+		log_script_stack();
 		xrLogger::FlushLog();
 		save_crash_log();
 	}
@@ -494,6 +511,7 @@ void xrDebug::_initialize(const bool& dedicated)
 {
 	(void)dedicated;
 	*g_bug_report_file = 0;
+	g_main_thread = pthread_self();
 	std::set_new_handler(&out_of_memory_new_handler);
 
 	struct sigaction sa = {};
