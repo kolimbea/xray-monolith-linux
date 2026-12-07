@@ -3048,7 +3048,9 @@ u32 player_hud::script_anim_play(u8 hand, LPCSTR section, LPCSTR anm_name, bool 
 		if (!M2.valid())
 			M2 = script_anim_item_model->ID_Cycle_Safe("idle");
 
-		R_ASSERT3(M2.valid(), "model %s has no motion [idle] ", pSettings->r_string(m_sect_name, "item_visual"));
+		// the message names the item model of the animation's own section: m_sect_name is the hands' section, which has
+		// no item_visual, so reading it there turned this check into a "can't find variable" crash that hid the cause
+		R_ASSERT4(M2.valid(), "item model has neither the animation nor [idle]", pSettings->r_string(section, "item_visual"), item_anm_name.c_str());
 
 		u16 root_id = script_anim_item_model->dcast_PKinematics()->LL_GetBoneRoot();
 		CBoneInstance& root_binst = script_anim_item_model->dcast_PKinematics()->LL_GetBoneInstance(root_id);
