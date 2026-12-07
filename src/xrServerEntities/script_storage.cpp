@@ -305,10 +305,14 @@ CScriptStorage::CScriptStorage()
 #endif //-USE_LUA_STUDIO
 }
 
+// Script wrappers of destroyed game objects (script_game_object_use.cpp) live until no Lua state can reach them.
+extern void script_game_objects_free_detached();
+
 CScriptStorage::~CScriptStorage()
 {
 	if (m_virtual_machine)
 		lua_close(m_virtual_machine);
+	script_game_objects_free_detached();
 }
 
 extern int luaopen_lua_extensions(lua_State* L, bool IsDebug = false);
@@ -526,6 +530,7 @@ void CScriptStorage::reinit()
 {
 	if (m_virtual_machine)
 		lua_close(m_virtual_machine);
+	script_game_objects_free_detached();
 	
 #ifdef USE_GSC_MEM_ALLOC
     m_virtual_machine = lua_newstate(lua_alloc, NULL);

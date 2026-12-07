@@ -185,6 +185,9 @@ public:
 
 	CScriptGameObject(CGameObject* tpGameObject);
 	virtual ~CScriptGameObject();
+	// Called when the game object goes away while scripts may still hold this wrapper: afterwards
+	// object() and is_valid() see a destroyed object instead of reading freed memory.
+	void detach_from_game_object();
 	operator CObject*();
 
     IC bool is_valid() const

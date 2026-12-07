@@ -212,6 +212,8 @@ void CGameObject::reload(LPCSTR section)
 	m_script_clsid = object_factory().script_clsid(CLS_ID);
 }
 
+extern void script_game_object_detach(CScriptGameObject*& object);
+
 void CGameObject::net_Destroy()
 {
 #ifdef DEBUG
@@ -269,7 +271,7 @@ void CGameObject::net_Destroy()
 
 	CScriptBinder::net_Destroy();
 
-	xr_delete(m_lua_game_object);
+	script_game_object_detach(m_lua_game_object);
 	m_spawned = false;
 }
 

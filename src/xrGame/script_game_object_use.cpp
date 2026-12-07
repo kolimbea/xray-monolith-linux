@@ -1,4 +1,5 @@
 #include "pch_script.h"
+#include <mutex>
 #include "script_game_object.h"
 #include "script_game_object_impl.h"
 #include "UsableScriptObject.h"
@@ -73,6 +74,38 @@ CScriptGameObject::~CScriptGameObject()
 		return;
 
 	unregister_door();
+}
+
+void CScriptGameObject::detach_from_game_object()
+{
+	unregister_door();
+	m_game_object = nullptr;
+}
+
+// Lua userdata keep raw pointers to these wrappers, so a wrapper freed with its game object left mods
+// calling methods on freed memory. On Windows the freed block usually kept its old contents and the
+// is_valid() check caught it; glibc writes its tcache key over m_game_object and the call crashed.
+// Detached wrappers are freed only when the Lua state that could reference them is closed.
+static xr_vector<CScriptGameObject*> g_detached_script_game_objects;
+// objects can be destroyed off the main thread in MT builds
+static std::mutex g_detached_script_game_objects_lock;
+
+void script_game_object_detach(CScriptGameObject*& object)
+{
+	if (!object)
+		return;
+	object->detach_from_game_object();
+	std::lock_guard<std::mutex> guard(g_detached_script_game_objects_lock);
+	g_detached_script_game_objects.push_back(object);
+	object = nullptr;
+}
+
+void script_game_objects_free_detached()
+{
+	std::lock_guard<std::mutex> guard(g_detached_script_game_objects_lock);
+	for (CScriptGameObject*& object : g_detached_script_game_objects)
+		xr_delete(object);
+	g_detached_script_game_objects.clear();
 }
 
 CScriptGameObject* CScriptGameObject::Parent() const
