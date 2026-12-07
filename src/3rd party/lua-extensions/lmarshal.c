@@ -310,36 +310,53 @@ static int mar_encode_table(lua_State *L, mar_Buffer *buf, size_t *idx)
     if (((*p)-buf)+sizeof(T) > len) luaL_error(L, "bad code"); \
     l = *(T*)*p; (*p) += sizeof(T);
 
+/* A nested block (table, userdata, function) must lie inside the buffer of its parent: it is decoded
+** before the parent's mar_incr_ptr, so an oversized length from a corrupt or foreign save would
+** otherwise read past the end of the data. */
+#define mar_check_block(l) \
+    if ((l) > len - (size_t)((*p)-buf)) luaL_error(L, "bad code: block length past the end of the data");
+
 static void mar_decode_value
     (lua_State *L, const char *buf, size_t len, const char **p, size_t *idx)
 {
     size_t l;
-    char val_type = **p;
+    char val_type;
+    /* deeply nested data would otherwise run past the Lua stack */
+    luaL_checkstack(L, 8, "marshal: data nested too deeply");
+    if ((size_t)((*p)-buf) >= len) luaL_error(L, "bad code");
+    val_type = **p;
     mar_incr_ptr(MAR_CHR);
     switch (val_type) {
     case LUA_TBOOLEAN:
+        mar_check_block(MAR_CHR);
         lua_pushboolean(L, *(char*)*p);
         mar_incr_ptr(MAR_CHR);
         break;
     case LUA_TNUMBER:
+        mar_check_block(MAR_I64);
         lua_pushnumber(L, *(lua_Number*)*p);
         mar_incr_ptr(MAR_I64);
         break;
     case LUA_TSTRING:
         mar_next_len(l, uint32_t);
+        mar_check_block(l);
         lua_pushlstring(L, *p, l);
         mar_incr_ptr(l);
         break;
     case LUA_TTABLE: {
-        char tag = *(char*)*p;
+        char tag;
+        mar_check_block(MAR_CHR);
+        tag = *(char*)*p;
         mar_incr_ptr(MAR_CHR);
         if (tag == MAR_TREF) {
             int ref;
             mar_next_len(ref, int);
             lua_rawgeti(L, SEEN_IDX, ref);
+            if (lua_isnil(L, -1)) luaL_error(L, "bad code: reference to an unknown value");
         }
         else if (tag == MAR_TVAL) {
             mar_next_len(l, uint32_t);
+            mar_check_block(l);
             lua_newtable(L);
             lua_pushvalue(L, -1);
             lua_rawseti(L, SEEN_IDX, (*idx)++);
@@ -348,6 +365,7 @@ static void mar_decode_value
         }
         else if (tag == MAR_TUSR) {
             mar_next_len(l, uint32_t);
+            mar_check_block(l);
             lua_newtable(L);
             mar_decode_table(L, *p, l, idx);
             lua_rawgeti(L, -1, 1);
@@ -366,26 +384,35 @@ static void mar_decode_value
         size_t nups;
         int i;
         mar_Buffer dec_buf;
-        char tag = *(char*)*p;
+        char tag;
+        mar_check_block(MAR_CHR);
+        tag = *(char*)*p;
         mar_incr_ptr(1);
         if (tag == MAR_TREF) {
             int ref;
             mar_next_len(ref, int);
             lua_rawgeti(L, SEEN_IDX, ref);
+            if (lua_isnil(L, -1)) luaL_error(L, "bad code: reference to an unknown value");
         }
         else {
             mar_next_len(l, uint32_t);
+            mar_check_block(l);
             dec_buf.data = (char*)*p;
             dec_buf.size = l;
             dec_buf.head = l;
             dec_buf.seek = 0;
-            lua_load(L, (lua_Reader)buf_read, &dec_buf, "=marshal");
+            /* bytecode of another LuaJIT build (e.g. a GC64 engine's save) does not load: fail with the
+            ** reason instead of decoding on with the error message where the function should be */
+            if (lua_load(L, (lua_Reader)buf_read, &dec_buf, "=marshal") != 0)
+                luaL_error(L, "marshal: cannot load a saved function (save from another engine?): %s",
+                           lua_tostring(L, -1));
             mar_incr_ptr(l);
 
             lua_pushvalue(L, -1);
             lua_rawseti(L, SEEN_IDX, (*idx)++);
 
             mar_next_len(l, uint32_t);
+            mar_check_block(l);
             lua_newtable(L);
             mar_decode_table(L, *p, l, idx);
             nups = lua_objlen(L, -1);
@@ -399,15 +426,19 @@ static void mar_decode_value
         break;
     }
     case LUA_TUSERDATA: {
-        char tag = *(char*)*p;
+        char tag;
+        mar_check_block(MAR_CHR);
+        tag = *(char*)*p;
         mar_incr_ptr(MAR_CHR);
         if (tag == MAR_TREF) {
             int ref;
             mar_next_len(ref, int);
             lua_rawgeti(L, SEEN_IDX, ref);
+            if (lua_isnil(L, -1)) luaL_error(L, "bad code: reference to an unknown value");
         }
         else if (tag == MAR_TUSR) {
             mar_next_len(l, uint32_t);
+            mar_check_block(l);
             lua_newtable(L);
             mar_decode_table(L, *p, l, idx);
             lua_rawgeti(L, -1, 1);
