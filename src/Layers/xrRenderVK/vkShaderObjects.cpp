@@ -96,6 +96,38 @@ namespace xrvk
             return true;
         }
 
+        // D3D11 links stages by signature register, which FXC assigns in declaration order, not by semantic
+        // name. A mod pair that renames semantics between stages still works on Windows: Parallax Reflex
+        // Sights' models_reflex_reticle.vs writes T/B/N to TEXCOORD2-4, the pixel shader reads them as
+        // TEXCOORD3-5, and the red dot was sampled off its texture here. When the consumer reads a location
+        // the producer never writes and both sides declare the same number of variables of the same sizes,
+        // the inputs are matched to the outputs in order, as the registers would be.
+        void link_by_register_order(const std::vector<IoVar> &outs, std::vector<IoVar> &ins)
+        {
+            if (outs.empty() || outs.size() != ins.size())
+                return;
+            auto by_location = [](const IoVar &x, const IoVar &y) { return x.location < y.location; };
+            std::vector<IoVar> o = outs;
+            std::sort(o.begin(), o.end(), by_location);
+            bool unmatched = false;
+            for (const IoVar &in : ins)
+                unmatched |= std::find_if(o.begin(), o.end(), [&](const IoVar &x) { return x.location == in.location; }) == o.end();
+            if (!unmatched)
+                return;
+            std::vector<size_t> order(ins.size());
+            for (size_t i = 0; i < order.size(); ++i)
+                order[i] = i;
+            std::sort(order.begin(), order.end(), [&](size_t x, size_t y) { return ins[x].location < ins[y].location; });
+            for (size_t i = 0; i < order.size(); ++i)
+                if (ins[order[i]].slots != o[i].slots)
+                    return;
+            for (size_t i = 0; i < order.size(); ++i)
+                ins[order[i]].location = o[i].location;
+            static std::atomic<int> logged{0};
+            if (logged++ < 8)
+                log("* vk: stage interface semantics differ; linked %zu variables by declaration order as D3D11 does", ins.size());
+        }
+
         // D3DCompile gives each semantic a fixed canonical location (vkShader.cpp), up to 29, which is more
         // than the 16 locations Vulkan guarantees per interface (RADV: maxGeometryInputComponents = 64).
         // A program knows both sides of each interface, so it renumbers the locations densely there, keeping
@@ -120,6 +152,7 @@ namespace xrvk
                     return false;
                 if (cons != SIZE_MAX && !io_vars(code[cons], true, per_vertex_in(cons), ins))
                     return false;
+                link_by_register_order(outs, ins);
                 std::vector<uint32_t> used;
                 for (const auto *list : {&outs, &ins})
                     for (const IoVar &v : *list)
