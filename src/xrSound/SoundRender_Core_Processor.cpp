@@ -298,7 +298,8 @@ float CSoundRender_Core::get_occlusion(Fvector& P, float R, Fvector* occ)
 				// cache polygon
 				const CDB::RESULT*	R = ETOOLS::r_begin			();
 #else
-			geom_DB.ray_options(CDB::OPT_ONLYNEAREST);
+			// Any hit occludes: the first one found is enough, the nearest is not needed.
+			geom_DB.ray_options(CDB::OPT_ONLYFIRST);
 			geom_DB.ray_query(geom_MODEL, base, dir, range);
 			if (0 != geom_DB.r_count())
 			{

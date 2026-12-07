@@ -61,7 +61,8 @@ void CSoundRender_Emitter::update(float dt)
 	if (need_preplay_update && m_current_state < stPlaying && starting_delay == 0.f)
 	{
 		PROF_EVENT("Sound: distance delay", PROF_CAT(Audio));
-		if (_valid(p_source.position) && !p_source.position.similar(Fvector().set(0.f, 0.f, 0.f)) && owner_data && source() && source()->channels_num() == 1)
+		// A 2D sound plays at the listener: its position is an offset from the head, not a world point.
+		if (!b2D && _valid(p_source.position) && !p_source.position.similar(Fvector().set(0.f, 0.f, 0.f)) && owner_data && source() && source()->channels_num() == 1)
 		{
 			//Smooth Ramp Using Hermite(Smootherstep)
 			static auto CalculateSmoothSoundDelay = [](float distance, float speedOfSound, float rampStart, float rampRange)
@@ -384,8 +385,19 @@ BOOL CSoundRender_Emitter::update_culling(float dt)
 			volume_att -= 0.1f;
 		//v2v3v4 out
 
-		// Update occlusion
-		float occ = (owner_data->g_type == SOUND_TYPE_WORLD_AMBIENT) ? 1.0f : SoundRender->get_occlusion(p_source.position, .2f, occluder);
+		// Update occlusion. The rays are cast at 20 Hz per emitter instead of every update: in a
+		// gunfight dozens of emitters cast them each frame, and occluder_volume is smoothed anyway.
+		float occ = 1.0f;
+		if (owner_data->g_type != SOUND_TYPE_WORLD_AMBIENT)
+		{
+			m_occ_timer -= dt;
+			if (m_occ_timer <= 0.f)
+			{
+				m_cached_occ = SoundRender->get_occlusion(p_source.position, .2f, occluder);
+				m_occ_timer = 0.05f;
+			}
+			occ = m_cached_occ;
+		}
 		volume_lerp(occluder_volume, occ, 1.f, dt);
 		clamp(occluder_volume, 0.f, 1.f);
 	}
@@ -412,17 +424,14 @@ float CSoundRender_Emitter::priority()
 {
 	float volume_att = 1.f;
 
-	float dist = SoundRender->listener_position().distance_to(p_source.position);
-
-	if (b2D)
+	// A 2D sound's position is head-relative, so the distance from the listener's world position
+	// to it is meaningless: it ranked item, knife and detector sounds below every 3D sound and
+	// they lost their target in gunfights. 2D sounds keep full attenuation.
+	if (!b2D)
 	{
-		volume_att = p_source.min_distance / (psSoundRolloff * dist);
-		clamp(volume_att, 0.f, 1.f);
-	}
-	else
-	{
+		float dist = SoundRender->listener_position().distance_to(p_source.position);
 		float min_max = p_source.max_distance - p_source.min_distance;
-		volume_att = (p_source.max_distance - dist) / min_max;
+		volume_att = (min_max > EPS_S) ? (p_source.max_distance - dist) / min_max : 1.f;
 		clamp(volume_att, 0.f, p_source.volume);
 	}
 

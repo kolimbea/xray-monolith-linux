@@ -34,6 +34,8 @@ CSoundRender_Emitter::CSoundRender_Emitter(void)
 	occluder[0].set(0, 0, 0);
 	occluder[1].set(0, 0, 0);
 	occluder[2].set(0, 0, 0);
+	m_occ_timer = 0.f;
+	m_cached_occ = 1.f;
 	m_current_state = stStopped;
 	set_cursor(0);
 	bMoved = TRUE;
