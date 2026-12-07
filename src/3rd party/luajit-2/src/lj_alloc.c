@@ -193,6 +193,46 @@ static LJ_AINLINE int CALL_MUNMAP(void *ptr, size_t size)
 #define MMAP_REGION_START	((uintptr_t)0)
 #endif
 
+#if defined(__linux__)
+/* MAP_32BIT only searches 0x40000000-0x80000000 on Linux, so the Lua heap stopped at about 1 GB while
+** Windows builds get the whole lower 2 GB. Hinted mmap() places a mapping exactly at the hint when that
+** range is free, so walk the lower 2 GB with hints first and keep MAP_32BIT as the last resort.
+*/
+#define LJ_LINUX_LOW_START	((uintptr_t)0x1000000)
+#define LJ_LINUX_LOW_END	((uintptr_t)0x80000000)
+#define LJ_LINUX_LOW_STEP	((uintptr_t)0x1000000)
+
+static LJ_AINLINE void *CALL_MMAP(size_t size)
+{
+  int olderr = errno;
+  /* Next hint; allocation runs under the Lua state's lock, as for the BSD variant below. */
+  static uintptr_t alloc_hint = LJ_LINUX_LOW_START;
+  uintptr_t hint = alloc_hint;
+  int wrapped = 0;
+  void *ptr;
+  while (size < LJ_LINUX_LOW_END - LJ_LINUX_LOW_START) {
+    if (hint + size > LJ_LINUX_LOW_END) {
+      if (wrapped) break;
+      wrapped = 1;
+      hint = LJ_LINUX_LOW_START;
+    }
+    ptr = mmap((void *)hint, size, MMAP_PROT, MMAP_FLAGS, -1, 0);
+    if (ptr != MAP_FAILED) {
+      if ((uintptr_t)ptr >= LJ_LINUX_LOW_START && (uintptr_t)ptr + size <= LJ_LINUX_LOW_END) {
+	alloc_hint = (uintptr_t)ptr + size;
+	errno = olderr;
+	return ptr;
+      }
+      munmap(ptr, size);  /* The kernel placed it elsewhere: the hinted range is taken. */
+    }
+    hint += LJ_LINUX_LOW_STEP;
+    if (wrapped && hint >= alloc_hint) break;
+  }
+  ptr = mmap((void *)MMAP_REGION_START, size, MMAP_PROT, MAP_32BIT|MMAP_FLAGS, -1, 0);
+  errno = olderr;
+  return ptr;
+}
+#else
 static LJ_AINLINE void *CALL_MMAP(size_t size)
 {
   int olderr = errno;
@@ -200,6 +240,7 @@ static LJ_AINLINE void *CALL_MMAP(size_t size)
   errno = olderr;
   return ptr;
 }
+#endif
 
 #elif LJ_TARGET_OSX || LJ_TARGET_PS4 || defined(__FreeBSD__) || defined(__FreeBSD_kernel__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__) || defined(__sun__)
 
