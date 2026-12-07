@@ -20,6 +20,9 @@ xr_token fsr3_quality_token[] = {
 u32 ps_r_dlss_preset = 0;
 float ps_r_dlss_sharpness = 0.0f;
 int ps_r_upscaler_debug = 0;
+// The far sun cascade is redrawn every this many frames while the view barely changes (R_sun.cpp); 0 = every
+// frame. Read when the render targets are made: 0 there leaves out the copy target.
+int ps_r4_sun_cascade_cache = 4;
 int ps_r_upscaler_automipmap = 1; // texture LOD bias by the render/output size ratio while upscaling
 int ps_r_upscaler_post_after = 0;
 int ps_r_upscaler_particles_after = 0;
@@ -1618,6 +1621,7 @@ void xrRender_initconsole()
 	CMD4(CCC_Float, "r__wallmark_ttl", &ps_r__WallmarkTTL, 1.0f, 10.f*60.f);
 
 	CMD4(CCC_Integer, "r__supersample", &ps_r__Supersample, 1, 8);
+	CMD4(CCC_Integer, "r4_sun_cascade_cache", &ps_r4_sun_cascade_cache, 0, 8);
 
 	Fvector tw_min, tw_max;
 

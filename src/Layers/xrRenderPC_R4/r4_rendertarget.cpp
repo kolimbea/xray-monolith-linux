@@ -1010,6 +1010,9 @@ CRenderTarget::CRenderTarget()
 
 		u32 size = RImplementation.o.smapsize;
 		rt_smap_depth.create(r2_RT_smap_depth, size, size, depth_format);
+		extern int ps_r4_sun_cascade_cache;
+		if (ps_r4_sun_cascade_cache)
+			rt_smap_depth_far.create(r2_RT_smap_depth_far, size, size, depth_format);
 
 		if (RImplementation.o.dx10_minmax_sm)
 		{

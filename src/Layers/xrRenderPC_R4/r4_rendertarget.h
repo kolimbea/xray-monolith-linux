@@ -173,6 +173,7 @@ public:
 	ref_rt rt_smap_surf; // 32bit,		color
 	ref_rt rt_smap_depth; // 24(32) bit,	depth
 	ref_rt rt_smap_depth_minmax; //	is used for min/max sm
+	ref_rt rt_smap_depth_far; // copy of the far sun cascade's map for the frames that reuse it (r4_sun_cascade_cache)
 	//	TODO: DX10: CHeck if we need old-style SMAP
 	//	IDirect3DSurface9*			rt_smap_ZB;		//
 
