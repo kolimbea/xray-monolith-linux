@@ -5,7 +5,7 @@
 struct ScriptWallmarksArray
 {
 	FactoryPtr<IWallMarkArray>* m_wallmarks;
-	LPCSTR m_section;
+	shared_str m_section; // a copy: the caller's string is often a Lua string its GC later frees
 
 	ScriptWallmarksArray(LPCSTR section);
 };

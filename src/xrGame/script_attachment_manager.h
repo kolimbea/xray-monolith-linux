@@ -101,7 +101,7 @@ private:
     bool m_bVisible;
     Fmatrix m_previous_matrix;
 
-	LPCSTR m_script_ui_func;
+	shared_str m_script_ui_func; // a copy: the caller's string is a Lua string its GC later frees
 	CUIWindow* m_script_ui;
 	Fmatrix m_script_ui_mat;
 	Fvector m_script_ui_offset[4];
@@ -275,7 +275,7 @@ public:
 	void SetUserdata(::luabind::object obj);
 
 	void SetScriptUI(LPCSTR ui_func);
-	LPCSTR GetScriptUI() { return m_script_ui_func; }
+	LPCSTR GetScriptUI() { return m_script_ui_func.c_str(); }
 
 	void RecalcScriptUIOffset();
 
