@@ -61,6 +61,15 @@ CScriptSound::CScriptSound(LPCSTR caSoundName, ESoundTypes sound_type)
 
 CScriptSound::~CScriptSound()
 {
+	// Scripts play one-shots through temporary sound_objects (item equip/pickup sounds, utils_obj.play_sound):
+	// when Lua's GC finalized one, destroy() stopped the sound mid-playback. A playing one-shot is left to
+	// finish: the emitter holds its own reference to the sound data and releases it at the end. Looped
+	// sounds still stop with their object, or they would play forever. (After CnRJay's xray-monolith-gc64.)
+	if (!m_looped && m_sound._feedback())
+	{
+		m_sound._p = nullptr;
+		return;
+	}
 #ifdef DEBUG
 	THROW3(!m_sound._feedback(), "playing sound is not completed, but is destroying",
 	       m_sound._handle() ? m_sound._handle()->file_name() : "unknown");
@@ -133,6 +142,7 @@ void CScriptSound::Play(CScriptGameObject* object, float delay, int flags)
 	float volume_mult = script_sound_hook_volume_mult(*m_caSoundToPlay, NULL, object);
 	if (volume_mult <= EPS_S)
 		return;
+	m_looped = (flags & sm_Looped) != 0;
 	m_sound.play((object) ? &object->object() : NULL, flags, delay);
 	if (volume_mult < 1.0f)
 		m_sound.set_volume(volume_mult);
@@ -145,6 +155,7 @@ void CScriptSound::PlayAtPos(CScriptGameObject* object, const Fvector& position,
 	float volume_mult = script_sound_hook_volume_mult(*m_caSoundToPlay, &position, object);
 	if (volume_mult <= EPS_S)
 		return;
+	m_looped = (flags & sm_Looped) != 0;
 	m_sound.play_at_pos((object) ? &object->object() : NULL, position, flags, delay);
 	if (volume_mult < 1.0f)
 		m_sound.set_volume(volume_mult);

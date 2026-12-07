@@ -17,6 +17,7 @@ class CScriptSound
 {
 	mutable ref_sound m_sound;
 	shared_str m_caSoundToPlay;
+	bool m_looped = false; // the last Play/PlayAtPos looped: such a sound stops with the object (destructor)
 
 	friend class CScriptSoundAction;
 public:
