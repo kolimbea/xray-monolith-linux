@@ -308,6 +308,10 @@ void HUD_SOUND_COLLECTION_LAYERED::PlaySound(LPCSTR alias, const Fvector& positi
 {
 	PROF_EVENT("HUD_SOUND_COLLECTION_LAYERED::PlaySound", PROF_CAT(Audio));
 	LPCSTR alias_to_play = alias;
+	// Holds the alias a script's override builds: alias_to_play points into it until the sound plays below. It
+	// lived in the override's block, so the search below read freed memory and the overridden sound (indoor
+	// gunshots of Spatial Audio Rework) was dropped or replaced whenever the allocator reused that memory.
+	xr_string new_alias;
 	::luabind::functor<::luabind::object> funct;
 	if (ai().script_engine().functor("_G.COnBeforePlayHudSound", funct))
 	{
@@ -358,7 +362,7 @@ void HUD_SOUND_COLLECTION_LAYERED::PlaySound(LPCSTR alias, const Fvector& positi
 				}
 				else
 				{
-					xr_string new_alias = xr_string(section) + "|" + line;
+					new_alias = xr_string(section) + "|" + line;
 					if (!FindSoundItem(new_alias.c_str(), false))
 					{
 						auto old_sound = FindSoundItem(alias, false);
