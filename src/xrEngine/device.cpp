@@ -609,7 +609,7 @@ void CRenderDevice::on_idle()
 		seqRender.Process(rp_Render);
 		STOP_PROFILE;
 
-		if (psDeviceFlags.test(rsCameraPos) || psDeviceFlags.test(rsStatistic) || Statistic->errors.size())
+		if (psDeviceFlags.test(rsCameraPos) || psDeviceFlags.test(rsStatistic) || Statistic->errors.size() || g_overlay)
 		{
 			PROF_EVENT("Draw statistics", PROF_CAT(Debug));
 			RENDER_SCOPE(stats);

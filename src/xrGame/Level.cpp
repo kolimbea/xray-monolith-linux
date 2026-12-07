@@ -1054,6 +1054,14 @@ extern std::atomic<u32> g_prof_binder_updates;
 #endif
 void CLevel::OnFrame()
 {
+	// Lua heap for the r_overlay statistics, refreshed once a second
+	static u32 overlay_lua_time = 0;
+	if (g_overlay && Device.dwTimeGlobal - overlay_lua_time > 1000)
+	{
+		overlay_lua_time = Device.dwTimeGlobal;
+		g_overlay_stats.lua_mb = u32(lua_gc(ai().script_engine().lua(), LUA_GCCOUNT, 0) >> 10);
+	}
+
 	PROF_EVENT("CLevel::OnFrame()", PROF_CAT(GameLogic));
 
     // demonized: update wallmarks before rendering

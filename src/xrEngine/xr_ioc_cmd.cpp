@@ -1157,6 +1157,7 @@ void CCC_Register()
 	CMD1(CCC_LoadCFG, "cfg_load");
 	CMD1(CCC_DumpCVars, "dump_cvar");
         CMD4(CCC_Integer, "dump_cvar_enable", &dump_cvar_enable, 0, 1);
+        CMD4(CCC_Integer, "r_overlay", &g_overlay, 0, 1);
 	CMD1(CCC_RenderDocCapture, "rdoc_capture");
 	CMD1(CCC_RenderDocOpen, "rdoc_open");
 	CMD1(CCC_RenderDocOverlay, "rdoc_overlay");

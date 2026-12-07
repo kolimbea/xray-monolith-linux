@@ -425,6 +425,16 @@ void CStats::Show()
 		pFont->OnRender();
 	};
 
+	if (g_overlay)
+	{
+		const xr_overlay_stats& o = g_overlay_stats;
+		pFont->SetColor(color_rgba(120, 255, 120, 255));
+		pFont->OutSet(10, 10);
+		pFont->OutNext("FPS %.0f  frame %.2f ms  max %.2f ms", o.frame_ms > 0 ? 1000.f / o.frame_ms : 0.f, o.frame_ms, o.p99_ms);
+		pFont->OutNext("GPU %.2f ms  VRAM %u/%u MB  Lua %u MB", o.gpu_ms, o.vram_used_mb, o.vram_budget_mb, o.lua_mb);
+		pFont->OnRender();
+	}
+
 	if (/*psDeviceFlags.test(rsStatistic) ||*/ psDeviceFlags.test(rsCameraPos))
 	{
 		_draw_cam_pos(pFont);

@@ -331,11 +331,48 @@ namespace xrvk
     };
 } // namespace
 
+#include "../../xrCore/xr_overlay_stats.h"
+// defined in xrCore
+extern __attribute__((visibility("default"))) xr_overlay_stats g_overlay_stats;
+extern __attribute__((visibility("default"))) int g_overlay;
+
 namespace xrvk
 {
     // Frame statistics in the log every 600 presents: frame time (average, 99th percentile), and per
     // frame the backend's draw count, rendering scopes (each one a full barrier), program binds and the
     // CPU time spent preparing draws. The baseline of the performance track.
+    // The overlay shows the last 30 frames; the GPU time is the counter's growth over those frames.
+    static void update_overlay(const std::vector<double> &times)
+    {
+        static constexpr size_t kOverlayFrames = 30;
+        static double gpu_at_start = 0;
+        static size_t frames = 0;
+        Core &c = *core();
+        if (c.gpu_ms < gpu_at_start) // the log window reset the counters
+            gpu_at_start = 0, frames = 0;
+        if (++frames < kOverlayFrames || times.size() < kOverlayFrames)
+            return;
+        std::vector<double> last(times.end() - kOverlayFrames, times.end());
+        double sum = 0;
+        for (double v : last)
+            sum += v;
+        std::sort(last.begin(), last.end());
+        g_overlay_stats.frame_ms = float(sum / kOverlayFrames);
+        g_overlay_stats.p99_ms = float(last.back());
+        g_overlay_stats.gpu_ms = float((c.gpu_ms - gpu_at_start) / double(frames));
+        VmaBudget budgets[VK_MAX_MEMORY_HEAPS] = {};
+        vmaGetHeapBudgets(c.vma, budgets);
+        for (uint32_t h = 0; h < c.mem_props.memoryHeapCount; ++h)
+            if (c.mem_props.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+            {
+                g_overlay_stats.vram_used_mb = uint32_t(budgets[h].statistics.blockBytes >> 20);
+                g_overlay_stats.vram_budget_mb = uint32_t(budgets[h].budget >> 20);
+                break;
+            }
+        gpu_at_start = c.gpu_ms;
+        frames = 0;
+    }
+
     void frame_stats(SwapChain *, Context *ctx)
     {
         static constexpr uint32_t kStatFrames = 600;
@@ -344,6 +381,8 @@ namespace xrvk
         const auto now = std::chrono::steady_clock::now();
         times.push_back(std::chrono::duration<double, std::milli>(now - last).count());
         last = now;
+        if (g_overlay)
+            update_overlay(times);
         if (times.size() < kStatFrames)
             return;
         std::vector<double> sorted = times;
