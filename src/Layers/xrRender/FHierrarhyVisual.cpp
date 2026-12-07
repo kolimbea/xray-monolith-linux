@@ -28,8 +28,12 @@ FHierrarhyVisual::~FHierrarhyVisual()
 	{
 		for (u32 i = 0; i < children.size(); i++)
 			::Render->model_Delete((IRenderVisual *&)children[i]);
+		// Skeleton children whose bones are all hidden live here, not in children.
+		for (u32 i = 0; i < children_invisible.size(); i++)
+			::Render->model_Delete((IRenderVisual *&)children_invisible[i]);
 	}
 	children.clear();
+	children_invisible.clear();
 }
 
 void FHierrarhyVisual::Release()
@@ -38,6 +42,8 @@ void FHierrarhyVisual::Release()
 	{
 		for (u32 i = 0; i < children.size(); i++)
 			((dxRender_Visual*)children[i])->Release();
+		for (u32 i = 0; i < children_invisible.size(); i++)
+			((dxRender_Visual*)children_invisible[i])->Release();
 	}
 }
 

@@ -83,6 +83,9 @@ void xrServer::Process_event_destroy(NET_Packet& P, ClientID sender, u32 time, u
 			pEventPack->w(&tmpP.B.data, tmpP.B.count);
 		};
 
+		// a child with a parent whose ownership was not rejected reaches here without a packet
+		if (!pEventPack) pEventPack = &P2;
+
 		game->u_EventGen(tmpP, GE_DESTROY, id_dest);
 
 		pEventPack->w_u8(u8(tmpP.B.count));

@@ -41,8 +41,8 @@ class PROTECT_API CDialogHolder : public pureFrame
 	void StopMenu(CUIDialogWnd* pDialog);
 protected:
 	void DoRenderDialogs(CUIWindow* skip = NULL);
-	void CleanInternals();
 public:
+	void CleanInternals();
 	CDialogHolder();
 	virtual ~CDialogHolder();
 

@@ -881,6 +881,8 @@ void CGamePersistent::OnEvent(EVENT E, u64 P1, u64 P2)
 		if (CurrentGameUI())
 		{
 			CurrentGameUI()->HideShownDialogs();
+			// Script dialogs freed during the load must not stay in the input/render lists.
+			CurrentGameUI()->CleanInternals();
 			CurrentGameUI()->UIMainIngameWnd->reset_ui();
 			CurrentGameUI()->GetPdaMenu().Reset();
 		}
