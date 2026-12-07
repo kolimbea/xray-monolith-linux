@@ -242,6 +242,16 @@ ISpatial_DB::ISpatial_DB()
 
 ISpatial_DB::~ISpatial_DB()
 {
+	// Startup deletes the spatial databases before the game, the renderer's lights and particle instances are
+	// destroyed. Those destructors still unregister; detached here, they skip the freed database instead of
+	// locking its lock (abort) or walking its nodes (SIGSEGV) on exit.
+	for (ISpatial_NODE* N : nodes)
+		for (ISpatialShared& S : N->items)
+			if (S)
+			{
+				S->spatial.node_ptr = nullptr;
+				S->spatial.sector = nullptr;
+			}
 	if (m_root)
 	{
 		_node_destroy(m_root);
