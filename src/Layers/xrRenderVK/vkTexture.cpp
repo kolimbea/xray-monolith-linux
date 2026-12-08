@@ -203,6 +203,7 @@ namespace xrvk
             if (img.bind & (D3D11_BIND_RENDER_TARGET | D3D11_BIND_DEPTH_STENCIL))
                 ai.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
             XRVK_CHECK(vmaCreateImage(c.vma, &ii, &ai, &img.image, &img.alloc, nullptr));
+            img.created = c.recording_value();
             img.mem_kind = img.bind & (D3D11_BIND_RENDER_TARGET | D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_UNORDERED_ACCESS)
                                ? Core::kMemTarget
                                : Core::kMemTexture;

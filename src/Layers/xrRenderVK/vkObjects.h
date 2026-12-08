@@ -65,6 +65,7 @@ namespace xrvk
         Slice dynamic;                     // DYNAMIC textures: data of the Map in progress
         uint32_t dynamic_sub = UINT32_MAX; // its subresource
         uint64_t written = 0, read = 0;    // context hazard epochs (vkContext.cpp)
+        uint64_t created = 0;              // recording value of the frame the image was created in
 
         uint32_t subresources() const
         {

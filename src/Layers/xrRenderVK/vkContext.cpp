@@ -1685,6 +1685,29 @@ void ID3D11DeviceContext::CopyResource(ID3D11Resource *pDstResource, ID3D11Resou
     auto *c = impl(this);
     if (!pDstResource || !pSrcResource || pDstResource->xrvk_dimension != pSrcResource->xrvk_dimension)
         return;
+    if (pDstResource->xrvk_dimension != D3D11_RESOURCE_DIMENSION_BUFFER)
+    {
+        // First use of a staged texture (ProcessStaging): the engine creates a sampled-only texture and copies
+        // the staging data in mid-frame. Recorded here, that ended the open rendering scope and drained the GPU
+        // twice. The destination was created in this frame and nothing could have written it, so the copy goes
+        // to the upload command buffer, which runs before this frame's commands, as init_image's uploads do.
+        Image *dst = image_of(pDstResource), *src = image_of(pSrcResource);
+        Core *core_ = core();
+        if (dst && src && dst->image && !src->host.empty() && dst->bind == D3D11_BIND_SHADER_RESOURCE &&
+            dst->created == core_->recording_value() && dst->subresources() == src->subresources() &&
+            copy_formats_compatible(dst, src, __builtin_return_address(0)))
+        {
+            std::lock_guard<std::mutex> g(core_->upload_lock);
+            VkCommandBuffer ucb = core_->upload_cmd();
+            for (uint32_t s = 0; s < dst->subresources(); ++s)
+                copy_image_region(ucb, dst, s, 0, 0, 0, src, s, nullptr);
+            static std::atomic<uint32_t> uploads{0};
+            const uint32_t n = ++uploads;
+            if ((n & (n - 1)) == 0) // 1, 2, 4, 8...: shows the path is taken without flooding the log
+                log("* vk: %u first-use texture copies recorded on the upload command buffer", n);
+            return;
+        }
+    }
     VkCommandBuffer cb = c->outside_rendering();
     transfer_barrier(cb, true);
     if (pDstResource->xrvk_dimension == D3D11_RESOURCE_DIMENSION_BUFFER)
