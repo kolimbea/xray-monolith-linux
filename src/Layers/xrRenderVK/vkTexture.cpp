@@ -158,6 +158,8 @@ namespace xrvk
                 if (init)
                     for (uint32_t s = 0; s < img.subresources(); ++s)
                         pack(img, s, img.mapped + img.sub_offset[s], init[s].pSysMem, init[s].SysMemPitch, init[s].SysMemSlicePitch);
+                else
+                    memset(img.mapped, 0, img.host.size()); // no data: zeroed as before, Map reads it
                 return true;
             }
             if (img.usage == D3D11_USAGE_STAGING)

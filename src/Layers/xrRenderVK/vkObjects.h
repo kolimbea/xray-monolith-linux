@@ -58,7 +58,17 @@ namespace xrvk
         // process memory when it only writes them (the engine's "RAM textures": gigabytes of copies that
         // wait for their first use; pageable memory, not pinned driver memory)
         VkBuffer staging = VK_NULL_HANDLE;
-        std::vector<uint8_t> host;
+        // default-initialised: a staged texture's data (gigabytes in GAMMA) is written over right away, and
+        // zero-filling it first cost one more pass over every byte at load
+        template <class T> struct uninit_alloc : std::allocator<T>
+        {
+            template <class U> struct rebind { using other = uninit_alloc<U>; };
+            uninit_alloc() = default;
+            template <class U> uninit_alloc(const uninit_alloc<U> &) noexcept {}
+            template <class U> void construct(U *p) noexcept { ::new (static_cast<void *>(p)) U; }
+            template <class U, class... A> void construct(U *p, A &&...a) { ::new (static_cast<void *>(p)) U(std::forward<A>(a)...); }
+        };
+        std::vector<uint8_t, uninit_alloc<uint8_t>> host;
         uint8_t *mapped = nullptr;
         std::vector<VkDeviceSize> sub_offset; // packing of staging memory / upload sources
         std::vector<uint32_t> sub_pitch, sub_rows;
