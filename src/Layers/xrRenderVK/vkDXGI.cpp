@@ -423,6 +423,7 @@ namespace xrvk
         {
             log("* vk ab: the window above ran variant %s", c.ab_b ? "B" : "A");
             c.ab_b = !c.ab_b;
+            g_overlay_stats.ab_b = c.ab_b;
         }
         c.gpu_ms = c.wait_ms = 0;
         c.gpu_samples = c.submits = c.query_polls = 0;
