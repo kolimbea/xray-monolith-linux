@@ -240,6 +240,7 @@ public:
 	void UnloadAllTexturesOnLevelUnload();
 	void Evict();
     void EvictStalledTextures();
+    void PromoteStagedTextures();
 	void StoreNecessaryTextures();
 	void DestroyNecessaryTextures();
 	void PinShader(const ref_shader& S);

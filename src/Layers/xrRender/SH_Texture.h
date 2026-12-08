@@ -80,6 +80,7 @@ private:
 #if defined(USE_DX10) || defined(USE_DX11)
 	void								Apply			(u32 dwStage);
 	void								ProcessStaging();
+	friend class CResourceManager; // PromoteStagedTextures
 	D3D_USAGE							GetUsage();
 #endif	//	USE_DX10
 

@@ -11,6 +11,8 @@
 #pragma warning(default:4995)
 
 #include "ResourceManager.h"
+#include "HW.h"
+#include <chrono>
 #include "tss.h"
 #include "blenders/Blender.h"
 #include "blenders/Blender_Recorder.h"
@@ -557,6 +559,50 @@ void CResourceManager::Evict()
 #if !defined(USE_DX10) && !defined(USE_DX11)
 	CHK_DX(HW.pDevice->EvictManagedResources());
 #endif	//	USE_DX10
+}
+
+// GAMMA loads every level texture as a staging copy in process memory and uploads it on first use (Apply),
+// within 3 ms per frame; until then the texture samples as zero, and the copies hold gigabytes of RAM. While
+// the GPU has memory to spare, textures are uploaded ahead of use, up to 1 ms of each frame, oldest first
+// in name order: first sight no longer waits or pops in, and the host copies are freed. Uploads stop at 75 %
+// of the driver's VRAM budget (r__tex_promote_vram) so the game's own allocations never spill into system memory.
+void CResourceManager::PromoteStagedTextures()
+{
+#if defined(USE_DX11)
+	if (!ps_r__tex_promote || !RDEVICE.b_is_Ready || RDEVICE.dwPrecacheFrame)
+		return;
+	static IDXGIAdapter3* adapter = nullptr;
+	static bool no_adapter = false;
+	if (!adapter && !no_adapter && FAILED(HW.m_pAdapter->QueryInterface(__uuidof(IDXGIAdapter3), (void**)&adapter)))
+		no_adapter = true;
+	if (no_adapter)
+		return;
+	DXGI_QUERY_VIDEO_MEMORY_INFO local = {};
+	if (FAILED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local)) || !local.Budget ||
+		local.CurrentUsage * 100 >= local.Budget * UINT64(ps_r__tex_promote_vram))
+		return;
+
+	static xr_string cursor;
+	const auto start = std::chrono::steady_clock::now();
+	const auto budget = std::chrono::microseconds(1000);
+	creationGuard.Enter();
+	map_Texture::iterator I = cursor.empty() ? m_textures.begin() : m_textures.lower_bound(cursor.c_str());
+	u32 scanned = 0;
+	for (; I != m_textures.end() && scanned < 256; ++I, ++scanned)
+	{
+		CTexture* tex = I->second;
+		if (!tex || !tex->flags.bLoadedAsStaging || tex->flags.bLoading || !tex->pSurface)
+			continue;
+		tex->ProcessStaging();
+		if (std::chrono::steady_clock::now() - start >= budget)
+		{
+			++I;
+			break;
+		}
+	}
+	cursor = I == m_textures.end() ? xr_string() : xr_string(I->first);
+	creationGuard.Leave();
+#endif // USE_DX11
 }
 
 void CResourceManager::EvictStalledTextures() {

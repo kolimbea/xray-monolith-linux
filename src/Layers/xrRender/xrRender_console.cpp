@@ -574,6 +574,8 @@ Flags32 psDeviceFlags2 = { 0 };
 Flags32 ps_actor_shadow_flags = {0}; //Swartz: actor shadow
 
 int ps_r__tex_evict_enabled    = 0;
+int ps_r__tex_promote_vram     = 75; // % of the driver's VRAM budget promotion may fill
+int ps_r__tex_promote          = 1; // staged textures to VRAM in spare frame time (ResourceManager.cpp)
 int ps_r__tex_evict_age_frames = 1800;
 int ps_r__tex_evict_batch_size = 200;
 int ps_r__tex_evict_interval   = 600;
@@ -2145,6 +2147,8 @@ void xrRender_initconsole()
 	CMD3(CCC_Mask, "r__clear_models_on_unload", &psDeviceFlags2, rsClearModels); //Alundaio
 	CMD3(CCC_Mask, "r__clear_resources_on_unload", &psDeviceFlags2, rsClearAllResources);
 	CMD4(CCC_Integer, "r__tex_evict_enabled",    &ps_r__tex_evict_enabled,    0,   1    );
+	CMD4(CCC_Integer, "r__tex_promote",          &ps_r__tex_promote,          0,   1    );
+	CMD4(CCC_Integer, "r__tex_promote_vram",     &ps_r__tex_promote_vram,     10,  95   );
 	CMD4(CCC_Integer, "r__tex_evict_age_frames", &ps_r__tex_evict_age_frames, 300, 36000);
 	CMD4(CCC_Integer, "r__tex_evict_batch_size", &ps_r__tex_evict_batch_size, 10,  1000 );
 	CMD4(CCC_Integer, "r__tex_evict_interval",   &ps_r__tex_evict_interval,   60,  3600 );
