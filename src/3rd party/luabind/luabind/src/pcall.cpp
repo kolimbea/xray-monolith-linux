@@ -33,7 +33,19 @@ namespace luabind { namespace detail
 		if ( e )
 		{
 			int base = lua_gettop(L) - nargs;
-			lua_pushcfunction(L, e);
+			// lua_pushcfunction allocates a new C closure, and every engine->Lua call (binders, callbacks,
+			// property evaluators) comes through here: the handler is created once per state and kept in
+			// the registry under its own address, which cuts that garbage from the Lua GC's work
+			lua_pushlightuserdata(L, reinterpret_cast<void*>(e));
+			lua_rawget(L, LUA_REGISTRYINDEX);
+			if (!lua_isfunction(L, -1))
+			{
+				lua_pop(L, 1);
+				lua_pushcfunction(L, e);
+				lua_pushlightuserdata(L, reinterpret_cast<void*>(e));
+				lua_pushvalue(L, -2);
+				lua_rawset(L, LUA_REGISTRYINDEX);
+			}
 			lua_insert(L, base);  // push pcall_callback under chunk and args
 			en = base;
   		}
