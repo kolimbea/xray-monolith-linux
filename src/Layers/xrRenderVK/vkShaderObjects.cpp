@@ -5,6 +5,9 @@
 
 #include <algorithm>
 #include <array>
+#include <unistd.h>
+#include <fstream>
+#include <filesystem>
 #include <chrono>
 #include <atomic>
 #include <map>
@@ -170,6 +173,119 @@ namespace xrvk
             return true;
         }
 
+        // Linking a program on its first draw takes 3-25 ms (driver compile), a hitch whenever a new stage
+        // combination appears. The driver's binaries of a linked program are kept on disk and reused by later
+        // runs; the key covers the driver's binary identity and the exact SPIR-V and link flags of every stage,
+        // so a stale or foreign entry is never matched, and an entry the driver rejects falls back to SPIR-V.
+        // XR_VK_NO_SHADER_CACHE=1 turns it off.
+        std::string binary_cache_dir()
+        {
+            static const std::string dir = []() -> std::string {
+                if (getenv("XR_VK_NO_SHADER_CACHE"))
+                    return {};
+                const char *xdg = getenv("XDG_CACHE_HOME");
+                const char *home = getenv("HOME");
+                std::string d = xdg && *xdg ? xdg : home ? std::string(home) + "/.cache" : std::string();
+                if (d.empty())
+                    return {};
+                d += "/xray-native/vk-shader-objects";
+                std::error_code ec;
+                std::filesystem::create_directories(d, ec);
+                return ec ? std::string() : d;
+            }();
+            return dir;
+        }
+
+        std::string binary_cache_path(const std::vector<VkShaderCreateInfoEXT> &infos)
+        {
+            const std::string dir = binary_cache_dir();
+            if (dir.empty())
+                return {};
+            uint64_t h = 1469598103934665603ull; // FNV-1a
+            auto mix = [&h](const void *p, size_t n) {
+                for (size_t i = 0; i < n; ++i)
+                    h = (h ^ static_cast<const uint8_t *>(p)[i]) * 1099511628211ull;
+            };
+            Core *c = core();
+            mix(c->shader_binary_uuid, sizeof(c->shader_binary_uuid));
+            mix(&c->shader_binary_version, sizeof(c->shader_binary_version));
+            for (const VkShaderCreateInfoEXT &i : infos)
+            {
+                mix(&i.stage, sizeof(i.stage));
+                mix(&i.nextStage, sizeof(i.nextStage));
+                mix(&i.flags, sizeof(i.flags));
+                mix(&i.codeSize, sizeof(i.codeSize));
+                mix(i.pCode, i.codeSize);
+            }
+            char name[32];
+            snprintf(name, sizeof(name), "/%016llx.bin", (unsigned long long)h);
+            return dir + name;
+        }
+
+        bool create_from_cache(Core *c, const std::string &path, std::vector<VkShaderCreateInfoEXT> infos, std::vector<VkShaderEXT> &out)
+        {
+            if (path.empty())
+                return false;
+            std::ifstream f(path, std::ios::binary);
+            if (!f)
+                return false;
+            std::vector<std::vector<char>> bins(infos.size());
+            for (std::vector<char> &b : bins)
+            {
+                uint64_t n = 0;
+                if (!f.read(reinterpret_cast<char *>(&n), sizeof(n)) || n == 0 || n > (64u << 20))
+                    return false;
+                b.resize(size_t(n));
+                if (!f.read(b.data(), std::streamsize(n)))
+                    return false;
+            }
+            for (size_t k = 0; k < infos.size(); ++k)
+            {
+                infos[k].codeType = VK_SHADER_CODE_TYPE_BINARY_EXT;
+                infos[k].codeSize = bins[k].size();
+                infos[k].pCode = bins[k].data();
+            }
+            std::fill(out.begin(), out.end(), VkShaderEXT(VK_NULL_HANDLE));
+            if (c->ext.create_shaders(c->device, uint32_t(infos.size()), infos.data(), nullptr, out.data()) == VK_SUCCESS)
+                return true;
+            for (VkShaderEXT &s : out) // VK_INCOMPATIBLE_SHADER_BINARY_EXT and the like: rebuild from SPIR-V
+                if (s)
+                    c->ext.destroy_shader(c->device, s, nullptr), s = VK_NULL_HANDLE;
+            return false;
+        }
+
+        void store_in_cache(Core *c, const std::string &path, const std::vector<VkShaderEXT> &shaders)
+        {
+            if (path.empty())
+                return;
+            std::string data;
+            for (VkShaderEXT s : shaders)
+            {
+                size_t n = 0;
+                if (c->ext.get_shader_binary(c->device, s, &n, nullptr) != VK_SUCCESS || n == 0)
+                    return;
+                std::vector<char> b(n);
+                if (c->ext.get_shader_binary(c->device, s, &n, b.data()) != VK_SUCCESS)
+                    return;
+                const uint64_t n64 = n;
+                data.append(reinterpret_cast<const char *>(&n64), sizeof(n64));
+                data.append(b.data(), n);
+            }
+            // written whole under a temporary name, so a crash or a second game never leaves a torn entry
+            const std::string tmp = path + "." + std::to_string(uint64_t(getpid()));
+            {
+                std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+                if (!f.write(data.data(), std::streamsize(data.size())))
+                {
+                    std::error_code ec;
+                    std::filesystem::remove(tmp, ec);
+                    return;
+                }
+            }
+            std::error_code ec;
+            std::filesystem::rename(tmp, path, ec);
+        }
+
         std::unique_ptr<Program> create_program(const std::shared_ptr<const ShaderModule> (&stages)[size_t(Stage::Count)])
         {
             Core *c = core();
@@ -253,6 +369,13 @@ namespace xrvk
             if (infos.size() > 1)
                 infos.back().flags |= VK_SHADER_CREATE_LINK_STAGE_BIT_EXT;
             std::vector<VkShaderEXT> out(infos.size());
+            const std::string cached = binary_cache_path(infos);
+            if (create_from_cache(c, cached, infos, out))
+            {
+                for (size_t k = 0; k < which.size(); ++k)
+                    p->shaders[which[k]] = out[k];
+                return p;
+            }
             const VkResult r = c->ext.create_shaders(c->device, uint32_t(infos.size()), infos.data(), nullptr, out.data());
             if (r != VK_SUCCESS)
             {
@@ -265,6 +388,7 @@ namespace xrvk
                         c->ext.destroy_shader(c->device, s, nullptr);
                 return nullptr;
             }
+            store_in_cache(c, cached, out);
             for (size_t k = 0; k < which.size(); ++k)
                 p->shaders[which[k]] = out[k];
             return p;

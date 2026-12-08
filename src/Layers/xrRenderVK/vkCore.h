@@ -68,12 +68,16 @@ namespace xrvk
         bool validation = false;
         bool memory_budget = false;
         uint32_t max_push_descriptors = 0; // VK_KHR_push_descriptor limit per set
+        // identity of the driver's shader binaries (VK_EXT_shader_object): a cached binary is valid only for these
+        uint8_t shader_binary_uuid[VK_UUID_SIZE] = {};
+        uint32_t shader_binary_version = 0;
 
         // device-level entry points of the required extensions (the loader exports core functions only)
         struct
         {
             PFN_vkCreateShadersEXT create_shaders = nullptr;
             PFN_vkDestroyShaderEXT destroy_shader = nullptr;
+            PFN_vkGetShaderBinaryDataEXT get_shader_binary = nullptr;
             PFN_vkCmdBindShadersEXT bind_shaders = nullptr;
             PFN_vkCmdPushDescriptorSetKHR push_descriptor_set = nullptr;
             PFN_vkCmdSetVertexInputEXT set_vertex_input = nullptr;

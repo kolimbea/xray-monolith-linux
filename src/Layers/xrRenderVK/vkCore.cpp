@@ -371,6 +371,7 @@ namespace xrvk
         };
         load(c.ext.create_shaders, "vkCreateShadersEXT");
         load(c.ext.destroy_shader, "vkDestroyShaderEXT");
+        load(c.ext.get_shader_binary, "vkGetShaderBinaryDataEXT");
         load(c.ext.bind_shaders, "vkCmdBindShadersEXT");
         load(c.ext.push_descriptor_set, "vkCmdPushDescriptorSetKHR");
         load(c.ext.set_vertex_input, "vkCmdSetVertexInputEXT");
@@ -387,9 +388,13 @@ namespace xrvk
         load(c.ext.set_patch_control_points, "vkCmdSetPatchControlPointsEXT");
         c.features = have.features;
         VkPhysicalDevicePushDescriptorPropertiesKHR pdp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR};
+        VkPhysicalDeviceShaderObjectPropertiesEXT sop{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_OBJECT_PROPERTIES_EXT};
+        pdp.pNext = &sop;
         VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &pdp};
         vkGetPhysicalDeviceProperties2(phys, &p2);
         c.max_push_descriptors = pdp.maxPushDescriptors;
+        memcpy(c.shader_binary_uuid, sop.shaderBinaryUUID, VK_UUID_SIZE);
+        c.shader_binary_version = sop.shaderBinaryVersion;
 
         VmaAllocatorCreateInfo ai{};
         ai.physicalDevice = phys;
