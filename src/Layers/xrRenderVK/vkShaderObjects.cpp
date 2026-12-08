@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <atomic>
 #include <map>
 #include <mutex>
@@ -309,7 +310,15 @@ namespace xrvk
         std::lock_guard<std::mutex> g(programs->lock);
         auto it = programs->programs.find(key);
         if (it == programs->programs.end())
+        {
+            // linking runs on the draw thread the first time a stage combination is drawn: a slow one is a hitch
+            const auto t0 = std::chrono::steady_clock::now();
             it = programs->programs.emplace(key, create_program(stages)).first; // a failure is cached as null
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            static std::atomic<int> slow{0};
+            if (ms > 2.0 && slow++ < 200)
+                log("* vk: program %zu linked on first draw in %.1f ms", programs->programs.size(), ms);
+        }
         return it->second.get();
     }
 } // namespace xrvk
