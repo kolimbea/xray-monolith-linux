@@ -418,6 +418,12 @@ namespace xrvk
             heaps.c_str(), mb(Core::kMemTexture), n_(Core::kMemTexture), mb(Core::kMemTarget), n_(Core::kMemTarget),
             mb(Core::kMemStagingTexture), n_(Core::kMemStagingTexture), mb(Core::kMemBuffer), n_(Core::kMemBuffer),
             mb(Core::kMemStagingBuffer), n_(Core::kMemStagingBuffer));
+        static const bool ab = getenv("XR_VK_AB") != nullptr;
+        if (ab)
+        {
+            log("* vk ab: the window above ran variant %s", c.ab_b ? "B" : "A");
+            c.ab_b = !c.ab_b;
+        }
         c.gpu_ms = c.wait_ms = 0;
         c.gpu_samples = c.submits = c.query_polls = 0;
         ctx->stats = {};
