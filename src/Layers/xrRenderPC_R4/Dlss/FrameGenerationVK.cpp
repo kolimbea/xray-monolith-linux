@@ -38,6 +38,61 @@ namespace fg
         using Microsoft::WRL::ComPtr;
         constexpr u32 Fsr = 2; // r_frame_generation value, as in the DX12 build
 
+// Development aid (XR_VK_FG_TIMING): GPU time of the prepare, optical flow and interpolation work, from
+// D3D11 timestamp queries (nanoseconds on this renderer, vkQuery.cpp), read a few frames later and logged
+// every kLogFrames frames.
+class Timing
+{
+public:
+    enum Mark { PrepareBegin, PrepareEnd, FlowBegin, FlowEnd, InterpolationEnd, MarkCount };
+    void Stamp(ID3D11Device* device, ID3D11DeviceContext* context, Mark mark)
+    {
+        static const bool enabled = getenv("XR_VK_FG_TIMING") != nullptr;
+        if (!enabled) return;
+        auto& q = m_queries[m_slot][mark];
+        if (!q)
+        {
+            D3D11_QUERY_DESC desc{D3D11_QUERY_TIMESTAMP, 0};
+            if (FAILED(device->CreateQuery(&desc, &q))) return;
+        }
+        context->End(q.Get());
+        m_written[m_slot] |= 1u << mark;
+        if (mark == InterpolationEnd) Next(context);
+    }
+
+private:
+    static constexpr u32 kSlots = 4, kLogFrames = 300;
+    void Next(ID3D11DeviceContext* context)
+    {
+        m_slot = (m_slot + 1) % kSlots; // the oldest set, written kSlots - 1 frames ago
+        if (m_written[m_slot] == (1u << MarkCount) - 1)
+        {
+            UINT64 t[MarkCount];
+            bool ready = true;
+            for (u32 i = 0; i < MarkCount && ready; ++i)
+                ready = context->GetData(m_queries[m_slot][i].Get(), &t[i], sizeof(t[i]), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK;
+            if (ready)
+            {
+                m_sum[0] += double(t[PrepareEnd] - t[PrepareBegin]) * 1e-6;
+                m_sum[1] += double(t[FlowEnd] - t[FlowBegin]) * 1e-6;
+                m_sum[2] += double(t[InterpolationEnd] - t[FlowEnd]) * 1e-6;
+                if (++m_frames == kLogFrames)
+                {
+                    Msg("* [FG] GPU per frame: prepare %.2f ms, optical flow %.2f ms, interpolation %.2f ms", m_sum[0] / m_frames,
+                        m_sum[1] / m_frames, m_sum[2] / m_frames);
+                    m_sum[0] = m_sum[1] = m_sum[2] = 0;
+                    m_frames = 0;
+                }
+            }
+        }
+        m_written[m_slot] = 0;
+    }
+    ComPtr<ID3D11Query> m_queries[kSlots][MarkCount];
+    u32 m_written[kSlots] = {};
+    u32 m_slot = 0, m_frames = 0;
+    double m_sum[3] = {};
+};
+
         class Generator
         {
         public:
@@ -82,6 +137,7 @@ namespace fg
             float m_near = 0, m_far = 0, m_fov = 0, m_delta = 0;
             std::chrono::steady_clock::time_point m_lastPresent{};
             float m_interval = 0; // smoothed real frame interval, seconds
+            Timing m_timing;
             u32 m_reported = 0;
         };
 
@@ -308,11 +364,13 @@ namespace fg
             prepare.reconstructedPrevDepth = Resource(m_previousDepth.Get(), L"FG reconstructed depth", true);
             {
                 FfxComputeScope scope(m_context.Get());
+m_timing.Stamp(m_device.Get(), m_context.Get(), Timing::PrepareBegin);
                 if (!Check(ffxFrameInterpolationPrepare(m_fi.get(), &prepare), "prepare failed; frame generation off"))
                 {
                     m_failed = true;
                     return false;
                 }
+m_timing.Stamp(m_device.Get(), m_context.Get(), Timing::PrepareEnd);
             }
             m_previousFrame = Device.dwFrame;
             m_previousPosition = Device.vCameraPosition;
@@ -350,6 +408,7 @@ namespace fg
             const bool reset = m_reset || !m_havePrevious;
             {
                 FfxComputeScope scope(m_context.Get());
+m_timing.Stamp(m_device.Get(), m_context.Get(), Timing::FlowBegin);
                 FfxOpticalflowDispatchDescription of{};
                 of.commandList = ffxGetCommandListDX11(m_context.Get());
                 of.color = Resource(backBuffer.Get(), L"FG back buffer");
@@ -363,6 +422,7 @@ namespace fg
                     m_failed = true;
                     return false;
                 }
+m_timing.Stamp(m_device.Get(), m_context.Get(), Timing::FlowEnd);
 
                 FfxFrameInterpolationDispatchDescription fi{};
                 fi.commandList = ffxGetCommandListDX11(m_context.Get());
@@ -397,6 +457,7 @@ namespace fg
                     m_failed = true;
                     return false;
                 }
+m_timing.Stamp(m_device.Get(), m_context.Get(), Timing::InterpolationEnd);
             }
             const bool show = m_havePrevious && !reset;
             m_havePrevious = true;
@@ -414,7 +475,11 @@ namespace fg
                 xrvk_present_source(swapChain, m_output.Get());
             // The real frame follows half a real frame interval later: the present thread (vkDXGI.cpp, PresentPacer)
             // waits for that, not the render thread. Capped, so one long frame does not hold the next one back.
-            xrvk_present_after(swapChain, std::min(m_interval * .5f, .05f));
+            // XR_VK_FG_HOLD: another fraction of the interval (pacing experiments).
+            static const float hold = getenv("XR_VK_FG_HOLD") ? float(atof(getenv("XR_VK_FG_HOLD"))) : .5f;
+            // With vsync (FIFO) every present takes its own refresh: no hold, which would only feed back into the
+            // measured interval.
+            xrvk_present_after(swapChain, interval ? 0.f : std::min(m_interval * hold, .05f));
             return true;
         }
         catch (...)
