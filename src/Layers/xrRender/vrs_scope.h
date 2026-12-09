@@ -30,11 +30,14 @@ struct vrs_scope
 		if (on)
 			c->shading_rate = 2;
 	}
-	~vrs_scope()
+	// before a draw that writes the scene colour itself (a composite): 2x2 there coarsens every texture
+	void end()
 	{
 		if (on)
 			xrvk::core()->shading_rate = 1;
+		on = false;
 	}
+	~vrs_scope() { end(); }
 	vrs_scope(const vrs_scope&) = delete;
 	vrs_scope& operator=(const vrs_scope&) = delete;
 };

@@ -964,6 +964,7 @@ void CRenderTarget::phase_ssfx_fog_scattering()
 	ref_rt& dest_rt = RImplementation.o.dx10_msaa ? rt_Generic : rt_Color;
 
 	// Fog Scattering
+	vrs.end(); // the composite writes the scene
 	u_setrt(dest_rt, nullptr, nullptr, nullptr);
 	RCache.set_CullMode(CULL_NONE);
 	RCache.set_Stencil(FALSE);
