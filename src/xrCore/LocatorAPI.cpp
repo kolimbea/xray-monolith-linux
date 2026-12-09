@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <filesystem>
+#include <fstream>
 #pragma warning(default:4995)
 
 #include "FS_internal.h"
@@ -966,6 +967,7 @@ void CLocatorAPI::_initialize(u32 flags, LPCSTR target_folder, LPCSTR fs_name)
 	Msg("FS: %d files cached %d archives, %lldKb memory used.", m_files.size(), m_archives.size(), (M2 - M1) / 1024);
 
 	m_Flags.set(flReady, TRUE);
+	register_engine_layers();
 
 	Msg("Init FileSystem %f sec", t.GetElapsed_sec());
 	//-----------------------------------------------------------
@@ -1477,6 +1479,12 @@ bool CLocatorAPI::check_for_file(LPCSTR path, LPCSTR _fname, string_path& fname,
 		return (false);
 
 	data.desc = *I;
+	if (data.desc.vfs == 0xffffffff && !m_engine_files.empty())
+	{
+		const auto E = m_engine_files.find(fname);
+		if (E != m_engine_files.end())
+			xr_strcpy(fname, E->second.c_str());
+	}
 	// Bind the name to the caller's buffer, not to storage owned by the index.
 	data.desc.name = fname;
 	if (data.desc.vfs != 0xffffffff)
@@ -1813,6 +1821,68 @@ void CLocatorAPI::set_file_age(LPCSTR nm, u32 age)
 			F.modif = age;
 		}
 	}
+}
+
+void CLocatorAPI::register_engine_layers()
+{
+	namespace fs = std::filesystem;
+	std::error_code ec;
+	// the install puts bin/xray_vk beside share/; XR_ENGINE_LAYERS names the folder of layers in a source tree
+	fs::path root;
+	if (const char* env = getenv("XR_ENGINE_LAYERS"))
+		root = env;
+	else
+		root = fs::read_symlink("/proc/self/exe", ec).parent_path().parent_path() / "share" / "xray-native" / "gamedata";
+	if (!path_exist("$game_data$") || !fs::is_directory(root, ec))
+		return;
+	std::vector<fs::path> layers;
+	for (const auto& e : fs::directory_iterator(root, ec))
+		if (e.is_directory(ec) && fs::is_directory(e.path() / "gamedata", ec))
+			layers.push_back(e.path());
+	std::sort(layers.begin(), layers.end());
+	u32 added = 0;
+	for (const fs::path& layer : layers)
+	{
+		// overrides.sha256 lists the layer's replacements of mod files: those need the launcher's check of the
+		// file they were made from, so only the layer's new files are taken here (the launcher's rule for them)
+		xr_set<xr_string> replacements;
+		std::ifstream list(layer / "overrides.sha256");
+		for (std::string line; std::getline(list, line);)
+		{
+			const size_t sp = line.find("  ");
+			if (!line.empty() && line[0] != '#' && sp != std::string::npos)
+			{
+				xr_string rel = line.substr(sp + 2).c_str();
+				xr_strlwr(rel);
+				replacements.insert(rel);
+			}
+		}
+		const fs::path base = layer / "gamedata";
+		for (auto it = fs::recursive_directory_iterator(base, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+		{
+			if (!it->is_regular_file(ec))
+				continue;
+			xr_string rel = it->path().lexically_relative(base).generic_string().c_str();
+			xr_strlwr(rel);
+			if (replacements.count("gamedata/" + rel))
+				continue;
+			string_path name, src;
+			xr_strcpy(src, rel.c_str());
+			for (char* c = src; *c; ++c)
+				if (*c == '/')
+					*c = '\\';
+			update_path(name, "$game_data$", src);
+			xr_strlwr(name);
+			if (exist(name))
+				continue;
+			const u64 size = fs::file_size(it->path(), ec);
+			m_engine_files.emplace(name, it->path().string().c_str());
+			Register(name, 0xffffffff, 0, 0, u32(size), u32(size), 0);
+			++added;
+		}
+	}
+	if (added)
+		Msg("* FS: %u engine files added under $game_data$ from %s (the game data has no copy)", added, root.string().c_str());
 }
 
 void CLocatorAPI::rescan_path(LPCSTR full_path, BOOL bRecurse)

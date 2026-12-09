@@ -89,6 +89,10 @@ private:
 	void ProcessOne(LPCSTR path, const _finddata_t& entry);
 	bool Recurse(LPCSTR path);
 	bool archives_touch(LPCSTR path, size_t first_archive);
+	// Files the engine ships for its own features (share/xray-native/gamedata/<layer>/gamedata), added under
+	// $game_data$ when the game lacks them: the upscaler's shaders without the launcher's overlay.
+	void register_engine_layers();
+	xr_map<xr_string, xr_string> m_engine_files; // FS name -> file on disk; written during init only
 
 	// Caller must hold m_files_lock (shared for reads, exclusive if it mutates)
 	files_it file_find_it_nolock(LPCSTR n);
