@@ -506,11 +506,14 @@ namespace xrvk
                     // D3D11 reads zeros, so does the null view of the declared type
                     if (v->v.type == null_view_type(r.dimension) && (v->v.img->samples > 1) == ms)
                         view = v->v.view;
+                    else if (r.dimension == D3D_SRV_DIMENSION_TEXTURE2D && v->v.first_layer)
+                        view = v->v.first_layer; // a cube map or array read as Texture2D: its first layer, as D3D11 drivers
                     else
                     {
                         char what[256];
-                        snprintf(what, sizeof(what), "%s (declared dimension %d, bound view type %d with %u samples)", r.name.c_str(),
-                                 int(r.dimension), int(v->v.type), unsigned(v->v.img->samples));
+                        snprintf(what, sizeof(what), "%s in slot %u (declared dimension %d, bound view type %d with %u samples, image %ux%u, %u layers, format %d)",
+                                 r.name.c_str(), unsigned(slot), int(r.dimension), int(v->v.type), unsigned(v->v.img->samples),
+                                 v->v.img->width, v->v.img->height, v->v.img->layers, int(v->v.img->format));
                         log_once(v, "! vk: texture view does not match its declaration, read as unbound: %s", what);
                     }
                 }

@@ -11,13 +11,15 @@ namespace xrvk
         Core *c = core();
         if (!c)
             return;
-        VkImageView v = view;
+        VkImageView v = view, f = first_layer;
         VkBufferView b = texel;
-        if (v || b)
-            c->defer([c, v, b]
+        if (v || b || f)
+            c->defer([c, v, b, f]
                      {
                          if (v)
                              vkDestroyImageView(c->device, v, nullptr);
+                         if (f)
+                             vkDestroyImageView(c->device, f, nullptr);
                          if (b)
                              vkDestroyBufferView(c->device, b, nullptr);
                      });
@@ -436,6 +438,19 @@ HRESULT ID3D11Device::CreateShaderResourceView(ID3D11Resource *pResource, const 
             log("! vk: CreateShaderResourceView: view dimension %d, format %u failed", int(v->desc.ViewDimension), unsigned(v->desc.Format));
             delete v;
             return E_INVALIDARG;
+        }
+        const VkImageViewType t = v->v.type;
+        if (img->samples == 1 && (t == VK_IMAGE_VIEW_TYPE_CUBE || t == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY || t == VK_IMAGE_VIEW_TYPE_2D_ARRAY))
+        {
+            VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+            vi.image = img->image;
+            vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            vi.format = v->v.format;
+            vi.components = view_swizzle(v->desc.Format);
+            vi.subresourceRange = v->v.range;
+            vi.subresourceRange.layerCount = 1;
+            if (vkCreateImageView(core()->device, &vi, nullptr, &v->v.first_layer) != VK_SUCCESS)
+                v->v.first_layer = VK_NULL_HANDLE; // the mismatch is then read as unbound, as before
         }
     }
     pResource->AddRef();

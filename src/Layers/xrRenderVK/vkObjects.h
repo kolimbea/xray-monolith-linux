@@ -159,6 +159,10 @@ namespace xrvk
         VkImageSubresourceRange range{};
         VkFormat format = VK_FORMAT_UNDEFINED;
         VkExtent2D extent{}; // of the viewed mip (attachments)
+        // Shader resource views of cube maps and 2D arrays: a 2D view of their first layer, read when a shader
+        // declares Texture2D for them (GAMMA's grad_actor_radiation color map is a cube map; D3D11 drivers
+        // read its first face there, a Vulkan view of the wrong type is undefined).
+        VkImageView first_layer = VK_NULL_HANDLE;
         // buffer views
         Buffer *buffer = nullptr;
         VkBufferView texel = VK_NULL_HANDLE; // typed buffer views
