@@ -71,6 +71,10 @@ namespace xrvk
         // XR_VK_AB=1: an A/B switch flipped every statistics window (600 presents), so two variants alternate
         // inside one run and GPU clock drift between runs does not decide a comparison; b = the variant
         bool ab_b = false;
+        // VK_KHR_fragment_shading_rate (pipeline rate only): vrs = enabled on the device; shading_rate = the
+        // fragment size (1 or 2, square) the engine asks for the next draws (xrRender vrs_scope)
+        bool vrs = false;
+        uint32_t shading_rate = 1;
         // identity of the driver's shader binaries (VK_EXT_shader_object): a cached binary is valid only for these
         uint8_t shader_binary_uuid[VK_UUID_SIZE] = {};
         uint32_t shader_binary_version = 0;
@@ -95,6 +99,7 @@ namespace xrvk
             PFN_vkCmdSetDepthClampEnableEXT set_depth_clamp = nullptr;
             PFN_vkCmdSetTessellationDomainOriginEXT set_tess_domain_origin = nullptr;
             PFN_vkCmdSetPatchControlPointsEXT set_patch_control_points = nullptr;
+            PFN_vkCmdSetFragmentShadingRateKHR set_fragment_shading_rate = nullptr; // only when vrs
         } ext;
         VkPhysicalDeviceFeatures features{}; // the base features enabled on the device
 

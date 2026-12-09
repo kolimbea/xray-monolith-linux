@@ -12,6 +12,7 @@ u32 ps_r_dlss_quality = 0;
 // Its quality defaults to Off, so a fresh installation still renders natively.
 u32 ps_r_upscaler = 1;
 u32 ps_r_fsr3_quality = 1;
+int ps_r__vrs = 0; // vrs_scope.h: mask of passes drawn with 2x2 fragments
 xr_token upscaler_token[] = {{"off", 0}, {"dlss", 1}, {"fsr3", 2}, {nullptr, 0}};
 xr_token fsr3_quality_token[] = {
     {"native_aa", 0}, {"ultra_quality", 5}, {"quality", 1}, {"balanced", 2},
@@ -1873,6 +1874,7 @@ void xrRender_initconsole()
     CMD4(CCC_Integer, "r_fg_dlss_frames_max", &ps_r_fg_dlss_frames_max, 0, 5);
 #endif
 	CMD3(CCC_Token, "r_fsr3_quality", &ps_r_fsr3_quality, fsr3_quality_token);
+	CMD4(CCC_Integer, "r__vrs", &ps_r__vrs, 0, 255);
 	CMD3(CCC_Token, "r_dlss_preset", &ps_r_dlss_preset, dlss_preset_token);
 	CMD4(CCC_Float, "r_dlss_sharpness", &ps_r_dlss_sharpness, 0.0f, 1.0f);
 	// Post chain, volumetric lights and particles after the upscaler; needs vid_restart.

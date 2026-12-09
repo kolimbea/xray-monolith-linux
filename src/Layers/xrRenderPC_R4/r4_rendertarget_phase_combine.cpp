@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "../xrRender/vrs_scope.h"
 #ifdef XR_DX12_BRIDGE
 #include "Dlss/FrameGeneration.h"
 #include "../xrRenderDX10/D3D12PresentBridge.h"
@@ -1103,6 +1104,7 @@ void CRenderTarget::phase_wallmarks()
 
 void CRenderTarget::phase_combine_volumetric(bool high)
 {
+	vrs_scope vrs(kVrsVolumetric);
 	PIX_EVENT(phase_combine_volumetric);
 	u32 Offset = 0;
 	// With smoothed sunshafts after reconstruction, the combine reads the volumetric

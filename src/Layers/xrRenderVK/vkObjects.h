@@ -385,6 +385,7 @@ namespace xrvk
         bool targets_changed = true;   // OMSetRenderTargets since the current rendering began
         VkCommandBuffer state_cb = VK_NULL_HANDLE; // command buffer the dynamic state below was set in
         uint32_t dirty = ~0u;          // which dynamic state groups need setting (vkContext.cpp)
+        uint32_t applied_shading_rate = 0; // fragment size last set in state_cb (Core::shading_rate)
         const Program *bound_program = nullptr;
         VkBuffer bound_vb[D3D11_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT] = {};
         VkDeviceSize bound_vb_offset[D3D11_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT] = {};

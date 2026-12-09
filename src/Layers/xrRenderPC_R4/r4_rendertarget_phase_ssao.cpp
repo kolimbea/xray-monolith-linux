@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "../xrRender/vrs_scope.h"
 
 void set_viewport(ID3DDeviceContext* dev, float w, float h)
 {
@@ -169,6 +170,7 @@ void CRenderTarget::phase_downsamp()
 
 void CRenderTarget::phase_ssfx_ao()
 {
+	vrs_scope vrs(kVrsAO);
 	PIX_EVENT(phase_ssfx_ao);
 
 	//Constants
@@ -316,6 +318,7 @@ void CRenderTarget::phase_ssfx_ao()
 
 void CRenderTarget::phase_ssfx_il()
 {
+	vrs_scope vrs(kVrsIL);
 
 	//Constants
 	u32 Offset = 0;

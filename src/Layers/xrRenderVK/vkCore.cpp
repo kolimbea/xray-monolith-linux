@@ -300,11 +300,14 @@ namespace xrvk
             ext.push_back(r);
         }
         c.memory_budget = has_extension(avail, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+        const bool vrs_ext = has_extension(avail, VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME) && !getenv("XR_VK_NO_VRS");
         if (c.memory_budget)
             ext.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
 
         // features: query what the GPU has, then enable the subset the renderer uses
-        VkPhysicalDeviceExtendedDynamicState3FeaturesEXT eds3{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
+        VkPhysicalDeviceFragmentShadingRateFeaturesKHR fsr{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR};
+        VkPhysicalDeviceExtendedDynamicState3FeaturesEXT eds3{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT,
+                                                              vrs_ext ? &fsr : nullptr};
         VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT vids{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT, &eds3};
         VkPhysicalDeviceShaderObjectFeaturesEXT so{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_OBJECT_FEATURES_EXT, &vids};
         VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, &so};
@@ -349,6 +352,16 @@ namespace xrvk
         base.shaderStorageImageReadWithoutFormat = b.shaderStorageImageReadWithoutFormat;
         base.shaderStorageImageWriteWithoutFormat = b.shaderStorageImageWriteWithoutFormat;
         need(base.textureCompressionBC, "textureCompressionBC");
+        // only the per-draw rate is used: attachment and primitive rates stay off
+        c.vrs = vrs_ext && fsr.pipelineFragmentShadingRate;
+        if (c.vrs)
+        {
+            fsr.primitiveFragmentShadingRate = VK_FALSE;
+            fsr.attachmentFragmentShadingRate = VK_FALSE;
+            ext.push_back(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME);
+        }
+        else
+            eds3.pNext = nullptr;
         have.features = base;
 
         const float prio = 1.f;
@@ -386,6 +399,8 @@ namespace xrvk
         load(c.ext.set_depth_clamp, "vkCmdSetDepthClampEnableEXT");
         load(c.ext.set_tess_domain_origin, "vkCmdSetTessellationDomainOriginEXT");
         load(c.ext.set_patch_control_points, "vkCmdSetPatchControlPointsEXT");
+        if (c.vrs)
+            load(c.ext.set_fragment_shading_rate, "vkCmdSetFragmentShadingRateKHR");
         c.features = have.features;
         VkPhysicalDevicePushDescriptorPropertiesKHR pdp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR};
         VkPhysicalDeviceShaderObjectPropertiesEXT sop{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_OBJECT_PROPERTIES_EXT};
@@ -435,6 +450,7 @@ namespace xrvk
         log("* vk: device %s (driver %u.%u.%u), %s", c.props.deviceName, nv ? dv >> 22 : VK_API_VERSION_MAJOR(dv),
             nv ? (dv >> 14) & 0xff : VK_API_VERSION_MINOR(dv), nv ? (dv >> 6) & 0xff : VK_API_VERSION_PATCH(dv),
             c.memory_budget ? "memory budget on" : "no memory budget extension");
+        log("* vk: variable rate shading %s", c.vrs ? "available (r__vrs)" : "unavailable");
         return c;
     }
 

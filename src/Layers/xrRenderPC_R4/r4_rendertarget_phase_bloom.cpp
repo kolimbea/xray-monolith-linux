@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "../xrRender/vrs_scope.h"
 
 #include "../../xrEngine/IGame_Persistent.h"
 #include "../../xrEngine/Environment.h"
@@ -385,6 +386,7 @@ void CRenderTarget::phase_bloom()
 
 void CRenderTarget::phase_ssfx_bloom()
 {
+	vrs_scope vrs(kVrsBloom);
 	PIX_EVENT_C(phase_ssfx_bloom, dx10_marker_post);
 
 	//Constants

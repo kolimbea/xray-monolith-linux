@@ -1,0 +1,40 @@
+#pragma once
+// Variable rate shading for soft full-screen passes (gpu-experiments). r__vrs is a mask of the passes below;
+// a set bit draws that pass with 2x2 fragments when the GPU has VK_KHR_fragment_shading_rate. With XR_VK_AB
+// only variant B uses it, so one run compares both.
+#include "vkCore.h"
+#include <cstdlib>
+
+extern int ps_r__vrs;
+
+enum VrsPass : int
+{
+	kVrsAO = 1,
+	kVrsIL = 2,
+	kVrsVolumetric = 4,
+	kVrsFog = 8,
+	kVrsVolumetricBlur = 16,
+	kVrsBloom = 32,
+	kVrsSSR = 64,
+	kVrsSSS = 128,
+};
+
+struct vrs_scope
+{
+	bool on = false;
+	explicit vrs_scope(int pass)
+	{
+		xrvk::Core* c = xrvk::core();
+		static const bool ab = getenv("XR_VK_AB") != nullptr;
+		on = c->vrs && (ps_r__vrs & pass) && (!ab || c->ab_b);
+		if (on)
+			c->shading_rate = 2;
+	}
+	~vrs_scope()
+	{
+		if (on)
+			xrvk::core()->shading_rate = 1;
+	}
+	vrs_scope(const vrs_scope&) = delete;
+	vrs_scope& operator=(const vrs_scope&) = delete;
+};

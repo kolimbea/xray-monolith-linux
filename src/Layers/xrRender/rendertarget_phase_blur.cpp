@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "../xrRender/vrs_scope.h"
 #include "RenderDimensions.h"
 
 
@@ -188,6 +189,7 @@ void CRenderTarget::phase_blur()
 
 void CRenderTarget::phase_ssfx_ssr()
 {
+	vrs_scope vrs(kVrsSSR);
 	//Constants
 	u32 Offset = 0;
 	u32 C = color_rgba(0, 0, 0, 255);
@@ -335,6 +337,7 @@ void CRenderTarget::phase_ssfx_ssr()
 
 void CRenderTarget::phase_ssfx_volumetric_blur()
 {
+	vrs_scope vrs(kVrsVolumetricBlur);
 	// Be careful and clear the buffer ( rt_Generic_2 contain unspeakable stuff if no volumetric is written )
 	if (!m_bHasActiveVolumetric)
 	{
@@ -541,6 +544,7 @@ void CRenderTarget::phase_ssfx_water_waves()
 
 void CRenderTarget::phase_ssfx_sss()
 {
+	vrs_scope vrs(kVrsSSS);
 	//Constants
 	u32 Offset = 0;
 	u32 C = color_rgba(255, 255, 255, 255);
@@ -915,6 +919,7 @@ void CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
 
 void CRenderTarget::phase_ssfx_fog_scattering()
 {
+	vrs_scope vrs(kVrsFog);
 	u32 Offset = 0;
 	Fvector2 p0, p1;
 
