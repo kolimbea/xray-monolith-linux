@@ -21,33 +21,25 @@ void ColorMapManager::UpdateTexture(const shared_str& strTexName, int iTex)
 {
 	if (strTexName == m_strCMap[iTex]) return;
 
-	m_strCMap[iTex] = strTexName;
-
+	ID3DBaseTexture* e0 = nullptr;
 	if (strTexName.size())
 	{
 		map_TexIt I = m_TexCache.find(strTexName);
-		if (I != m_TexCache.end())
-		{
-			ID3DBaseTexture* e0 = I->second->surface_get();
-			m_CMap[iTex]->surface_set(e0);
-			_RELEASE(e0);
-		}
-		else
+		if (I == m_TexCache.end())
 		{
 			ref_texture tmp;
 			tmp.create(strTexName.c_str());
 			// The cache copies this map with surface_get on later uses and never applies it
 			tmp->bNoEvict = true;
-
-			m_TexCache.insert(mk_pair(strTexName, tmp));
-
-			ID3DBaseTexture* e0 = tmp->surface_get();
-			m_CMap[iTex]->surface_set(e0);
-			_RELEASE(e0);
+			I = m_TexCache.insert(mk_pair(strTexName, tmp)).first;
 		}
+		e0 = I->second->surface_get();
 	}
-	else
-	{
-		m_CMap[iTex]->surface_set(0);
-	}
+	const bool missing = strTexName.size() && !e0;
+	m_CMap[iTex]->surface_set(e0);
+	_RELEASE(e0);
+	// A new texture is loaded on a worker thread (_CreateTexture) and has no surface until then: keep the
+	// name unset while the surface is missing, so the next frame's call (CCameraManager::ApplyDevice sets
+	// the maps every frame) takes it once loaded instead of keeping the empty map for the whole effect.
+	m_strCMap[iTex] = missing ? shared_str() : strTexName;
 }
