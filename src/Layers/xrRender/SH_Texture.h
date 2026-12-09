@@ -41,6 +41,10 @@ public:
 
 	void surface_set(ID3DBaseTexture* surf);
 	ID3DBaseTexture* surface_get();
+	// The surface without a new reference, for a call that uses it right away (CopyResource and the like):
+	// surface_get() inline in such a call leaked a reference per frame and kept the target alive after
+	// a resolution change.
+	ID3DBaseTexture* surface_peek();
 	// Exchanges surfaces and views with another render target texture, without
 	// creating views. Shaders bound by name then read the other storage.
 	void surface_swap(CTexture& other);

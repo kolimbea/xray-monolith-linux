@@ -78,6 +78,13 @@ ID3DBaseTexture* CTexture::surface_get()
 	return pSurface;
 }
 
+ID3DBaseTexture* CTexture::surface_peek()
+{
+	ID3DBaseTexture* surface = surface_get();
+	_RELEASE(surface);
+	return pSurface;
+}
+
 void CTexture::PostLoad()
 {
 	if (pTheora) bind = xr_make_delegate(this, &CTexture::apply_theora);

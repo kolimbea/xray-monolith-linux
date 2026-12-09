@@ -373,6 +373,33 @@ namespace xrvk
         frames = 0;
     }
 
+    // memory per Vulkan heap: what VMA allocated in it (usage) against what the driver offers (budget);
+    // device-local heaps over budget spill resources into system memory
+    int g_frames_to_memory_log = 0; // > 0: log the memory once that many frames are presented (after a resize)
+
+    void log_memory(const char *when)
+    {
+        Core &c = *core();
+        VmaBudget budgets[VK_MAX_MEMORY_HEAPS] = {};
+        vmaGetHeapBudgets(c.vma, budgets);
+        std::string heaps;
+        for (uint32_t h = 0; h < c.mem_props.memoryHeapCount; ++h)
+        {
+            char one[96];
+            snprintf(one, sizeof(one), "%s%s %llu/%llu MB", heaps.empty() ? "" : ", ",
+                     (c.mem_props.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) ? "VRAM" : "system",
+                     (unsigned long long)(budgets[h].statistics.blockBytes >> 20), (unsigned long long)(budgets[h].budget >> 20));
+            heaps += one;
+        }
+        auto mb = [&c](int k) { return (long long)(c.mem_bytes[k].load() >> 20); };
+        auto n_ = [&c](int k) { return int(c.mem_count[k].load()); };
+        log("* vk memory%s: %s (allocated/budget per heap) | textures %lld MB (%d), targets %lld MB (%d), staging textures %lld MB (%d), "
+            "buffers %lld MB (%d), staging buffers %lld MB (%d)",
+            when, heaps.c_str(), mb(Core::kMemTexture), n_(Core::kMemTexture), mb(Core::kMemTarget), n_(Core::kMemTarget),
+            mb(Core::kMemStagingTexture), n_(Core::kMemStagingTexture), mb(Core::kMemBuffer), n_(Core::kMemBuffer),
+            mb(Core::kMemStagingBuffer), n_(Core::kMemStagingBuffer));
+    }
+
     void frame_stats(SwapChain *, Context *ctx)
     {
         static constexpr uint32_t kStatFrames = 600;
@@ -383,6 +410,8 @@ namespace xrvk
         last = now;
         if (g_overlay)
             update_overlay(times);
+        if (g_frames_to_memory_log > 0 && --g_frames_to_memory_log == 0)
+            log_memory(" after resize");
         if (times.size() < kStatFrames)
             return;
         std::vector<double> sorted = times;
@@ -398,26 +427,7 @@ namespace xrvk
             "%.0f query polls not ready, %.0f draws, %.1f renderings, %.0f program binds, prepare %.2f ms | host heap %llu MB",
             avg, 1000.0 / avg, p99, c.gpu_ms / n, c.submits / n, c.wait_ms / n, c.query_polls / n, s.draws / n, s.renderings / n,
             s.program_binds / n, s.prepare_ms / n, (unsigned long long)(c.heap->bytes_in_pages() >> 20));
-        // memory per Vulkan heap: what VMA allocated in it (usage) against what the driver offers (budget);
-        // device-local heaps over budget spill resources into system memory
-        VmaBudget budgets[VK_MAX_MEMORY_HEAPS] = {};
-        vmaGetHeapBudgets(c.vma, budgets);
-        std::string heaps;
-        for (uint32_t h = 0; h < c.mem_props.memoryHeapCount; ++h)
-        {
-            char one[96];
-            snprintf(one, sizeof(one), "%s%s %llu/%llu MB", heaps.empty() ? "" : ", ",
-                     (c.mem_props.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) ? "VRAM" : "system",
-                     (unsigned long long)(budgets[h].statistics.blockBytes >> 20), (unsigned long long)(budgets[h].budget >> 20));
-            heaps += one;
-        }
-        auto mb = [&c](int k) { return (long long)(c.mem_bytes[k].load() >> 20); };
-        auto n_ = [&c](int k) { return int(c.mem_count[k].load()); };
-        log("* vk memory: %s (allocated/budget per heap) | textures %lld MB (%d), targets %lld MB (%d), staging textures %lld MB (%d), "
-            "buffers %lld MB (%d), staging buffers %lld MB (%d)",
-            heaps.c_str(), mb(Core::kMemTexture), n_(Core::kMemTexture), mb(Core::kMemTarget), n_(Core::kMemTarget),
-            mb(Core::kMemStagingTexture), n_(Core::kMemStagingTexture), mb(Core::kMemBuffer), n_(Core::kMemBuffer),
-            mb(Core::kMemStagingBuffer), n_(Core::kMemStagingBuffer));
+        log_memory("");
         static const bool ab = getenv("XR_VK_AB") != nullptr;
         if (ab)
         {
@@ -779,6 +789,9 @@ HRESULT IDXGISwapChain::ResizeBuffers(UINT buffer_count, UINT width, UINT height
     sc->desc.Width = width;
     sc->desc.Height = height;
     core()->flush_and_wait();
+    // a resolution change releases and recreates every render target: show where the memory went
+    log_memory(" before resize");
+    g_frames_to_memory_log = 60;
     sc->create_swapchain(width, height);
     sc->create_back_buffer();
     return S_OK;

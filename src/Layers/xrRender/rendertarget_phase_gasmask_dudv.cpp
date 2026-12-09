@@ -59,7 +59,7 @@ void CRenderTarget::phase_gasmask_dudv()
 #if defined(USE_DX11)
     HW.pContext->CopyResource(PostprocessSource()->pSurface, dest_rt->pSurface);
 #else
-	HW.pContext->CopyResource(rt_Generic_0->pTexture->surface_get(), dest_rt->pTexture->surface_get());
+	HW.pContext->CopyResource(rt_Generic_0->pTexture->surface_peek(), dest_rt->pTexture->surface_peek());
 #endif
 #endif
 };

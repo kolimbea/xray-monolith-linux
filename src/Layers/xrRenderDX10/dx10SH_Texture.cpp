@@ -180,6 +180,13 @@ ID3DBaseTexture* CTexture::surface_get()
 	return pSurface;
 }
 
+ID3DBaseTexture* CTexture::surface_peek()
+{
+	ID3DBaseTexture* surface = surface_get();
+	_RELEASE(surface);
+	return pSurface;
+}
+
 void CTexture::surface_swap(CTexture& other)
 {
 	wait_for_loading();

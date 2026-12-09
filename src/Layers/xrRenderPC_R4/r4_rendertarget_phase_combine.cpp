@@ -476,9 +476,9 @@ void CRenderTarget::phase_combine()
 	{
 		PIX_EVENT(copy_generic_temp);
 		if (!RImplementation.o.dx10_msaa)
-			HW.pContext->CopyResource(rt_Generic_temp->pTexture->surface_get(), rt_Generic_0->pTexture->surface_get());
+			HW.pContext->CopyResource(rt_Generic_temp->pTexture->surface_peek(), rt_Generic_0->pTexture->surface_peek());
 		else
-			HW.pContext->CopyResource(rt_Generic_temp->pTexture->surface_get(), rt_Generic_0_r->pTexture->surface_get());
+			HW.pContext->CopyResource(rt_Generic_temp->pTexture->surface_peek(), rt_Generic_0_r->pTexture->surface_peek());
 	}
 
 	if (RImplementation.o.ssfx_ssr && !Device.m_SecondViewport.IsSVPFrame())
@@ -515,7 +515,7 @@ void CRenderTarget::phase_combine()
 		set_viewport_size(HW.pContext, w, h);
 
 		// Save Frame
-		HW.pContext->CopyResource(rt_ssfx_water->pTexture->surface_get(), rt_ssfx_temp->pTexture->surface_get());
+		HW.pContext->CopyResource(rt_ssfx_water->pTexture->surface_peek(), rt_ssfx_temp->pTexture->surface_peek());
 
 		// Water SSR Blur
 		{
@@ -561,16 +561,16 @@ void CRenderTarget::phase_combine()
 	}
 
 	/*if (ssfx_PrevPos_Requiered)
-		HW.pContext->CopyResource(rt_ssfx_prevPos->pTexture->surface_get(), rt_Position->pTexture->surface_get());*/
+		HW.pContext->CopyResource(rt_ssfx_prevPos->pTexture->surface_peek(), rt_Position->pTexture->surface_peek());*/
 
 	// Update rt_Generic_temp ( rain and water )
 	if (RImplementation.o.ssfx_glass)
 	{
 		PIX_EVENT(copy_glass);
 		if (!RImplementation.o.dx10_msaa)
-			HW.pContext->CopyResource(rt_Generic_temp->pTexture->surface_get(), rt_Generic_0->pTexture->surface_get());
+			HW.pContext->CopyResource(rt_Generic_temp->pTexture->surface_peek(), rt_Generic_0->pTexture->surface_peek());
 		else
-			HW.pContext->CopyResource(rt_Generic_temp->pTexture->surface_get(), rt_Generic_0_r->pTexture->surface_get());
+			HW.pContext->CopyResource(rt_Generic_temp->pTexture->surface_peek(), rt_Generic_0_r->pTexture->surface_peek());
 	}
 
 	// Forward rendering
@@ -613,10 +613,10 @@ void CRenderTarget::phase_combine()
 	{
 		PIX_EVENT(resolve_msaa);
 		// we need to resolve rt_Generic_1 into rt_Generic_1_r
-		HW.pContext->ResolveSubresource(rt_Generic_1->pTexture->surface_get(), 0,
-		                                rt_Generic_1_r->pTexture->surface_get(), 0, DXGI_FORMAT_R8G8B8A8_UNORM);
-		HW.pContext->ResolveSubresource(rt_Generic_0->pTexture->surface_get(), 0,
-		                                rt_Generic_0_r->pTexture->surface_get(), 0, DXGI_FORMAT_R8G8B8A8_UNORM);
+		HW.pContext->ResolveSubresource(rt_Generic_1->pTexture->surface_peek(), 0,
+		                                rt_Generic_1_r->pTexture->surface_peek(), 0, DXGI_FORMAT_R8G8B8A8_UNORM);
+		HW.pContext->ResolveSubresource(rt_Generic_0->pTexture->surface_peek(), 0,
+		                                rt_Generic_0_r->pTexture->surface_peek(), 0, DXGI_FORMAT_R8G8B8A8_UNORM);
 	}
 
 	phase_bus(ShaderBus::stage_scene);
@@ -667,7 +667,7 @@ void CRenderTarget::phase_combine()
 	   {
 	      // we need to resolve rt_Generic_1 into rt_Generic_1_r
 	      if( bDistort )
-	         HW.pDevice->ResolveSubresource( rt_Generic_1_r->pTexture->surface_get(), 0, rt_Generic_1->pTexture->surface_get(), 0, DXGI_FORMAT_R8G8B8A8_UNORM );
+	         HW.pDevice->ResolveSubresource( rt_Generic_1_r->pTexture->surface_peek(), 0, rt_Generic_1->pTexture->surface_peek(), 0, DXGI_FORMAT_R8G8B8A8_UNORM );
 	   }
 	   */
 	RCache.set_Stencil(FALSE);
@@ -677,7 +677,7 @@ void CRenderTarget::phase_combine()
 	{
 		// Only scene passes read the previous positions: keep them render-sized.
 		if (ssfx_PrevPos_Requiered)
-			HW.pContext->CopyResource(rt_ssfx_prevPos->pTexture->surface_get(), rt_Position->pTexture->surface_get());
+			HW.pContext->CopyResource(rt_ssfx_prevPos->pTexture->surface_peek(), rt_Position->pTexture->surface_peek());
 		// First in the post chain, so they can stay in the scene while the rest moves.
 		if (sunshaftsBeforeUpscale && screenSpaceSunshafts)
 		{
@@ -801,7 +801,7 @@ void CRenderTarget::phase_combine()
 	if (ssfx_PrevPos_Requiered && !postAfterUpscale)
 	{
 		PIX_EVENT(copy_prev_pos);
-		HW.pContext->CopyResource(rt_ssfx_prevPos->pTexture->surface_get(), rt_Position->pTexture->surface_get());
+		HW.pContext->CopyResource(rt_ssfx_prevPos->pTexture->surface_peek(), rt_Position->pTexture->surface_peek());
 	}
 
 	// PP enabled ?
@@ -939,12 +939,12 @@ void CRenderTarget::phase_combine()
 		// TODO: we should be able to avoid a copy if both are enabled
 		if (ps_r4_hdr10_bloom_on) {
 			PIX_EVENT(phase_hdr10_bloom);
-			HW.pContext->CopyResource(rt_Generic_0->pTexture->surface_get(), rt_Color->pTexture->surface_get());
+			HW.pContext->CopyResource(rt_Generic_0->pTexture->surface_peek(), rt_Color->pTexture->surface_peek());
 			phase_hdr10_bloom(); // samples from rt_Generic_0, writes to rt_Color
 		}
 		if (ps_r4_hdr10_flare_on) {
 			PIX_EVENT(phase_hdr10_lens_flare);
-			HW.pContext->CopyResource(rt_Generic_0->pTexture->surface_get(), rt_Color->pTexture->surface_get());
+			HW.pContext->CopyResource(rt_Generic_0->pTexture->surface_peek(), rt_Color->pTexture->surface_peek());
 			phase_hdr10_lens_flare(); // samples from rt_Generic_0, writes to rt_Color
 		}
 	}
