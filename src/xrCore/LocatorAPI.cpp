@@ -1910,6 +1910,9 @@ void CLocatorAPI::rescan_path(LPCSTR full_path, BOOL bRecurse)
 			if (entry.vfs != 0xFFFFFFFF) continue;
 			const char* entry_begin = entry.name + base_len;
 			if (!bRecurse && strstr(entry_begin, "\\")) continue;
+			// the engine's own files (register_engine_layers) are not in this folder on disk: Recurse below
+			// would not find them again, and a rescan (Modded Exes' script gathering) lost its menus
+			if (m_engine_files.count(entry.name)) continue;
 			// erase item
 			char* str = LPSTR(cur_item->name);
 			m_files.erase(cur_item);
