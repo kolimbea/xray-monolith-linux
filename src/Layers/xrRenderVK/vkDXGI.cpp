@@ -277,9 +277,14 @@ namespace xrvk
         ci.clipped = VK_TRUE;
         ci.oldSwapchain = swapchain;
         VkSwapchainKHR next;
-        XRVK_CHECK(vkCreateSwapchainKHR(c.device, &ci, nullptr, &next));
-        if (swapchain)
-            vkDestroySwapchainKHR(c.device, swapchain, nullptr);
+        {
+            // Layers (MangoHud, the Steam overlay) submit and wait on our queue from inside these calls;
+            // the queue must not be used by the present thread or a loader at the same time.
+            std::lock_guard<std::mutex> q(c.queue_lock);
+            XRVK_CHECK(vkCreateSwapchainKHR(c.device, &ci, nullptr, &next));
+            if (swapchain)
+                vkDestroySwapchainKHR(c.device, swapchain, nullptr);
+        }
         swapchain = next;
         uint32_t n = 0;
         vkGetSwapchainImagesKHR(c.device, swapchain, &n, nullptr);

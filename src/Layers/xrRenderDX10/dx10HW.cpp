@@ -14,6 +14,8 @@
 #include "../xrRender/HW.h"
 #ifdef XR_DX12_BRIDGE
 #include "D3D12PresentBridge.h"
+#endif
+#ifdef USE_DX11
 #include "../xrRenderPC_R4/Dlss/FrameGeneration.h"
 #endif
 #include "../../xrEngine/XR_IOConsole.h"
@@ -750,6 +752,9 @@ void CHW::DestroyDevice()
 #endif
 #ifdef USE_DX11
     dlss::ShutdownDevice();
+    // The generator holds the device and its context: release them now, not at static destruction
+    // after the Vulkan device is gone (crash on quit).
+    fg::Reset();
 #endif
     //	Destroy state managers
     StateManager.Reset();
