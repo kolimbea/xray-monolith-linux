@@ -398,6 +398,10 @@ void SupportSummary(char* text, unsigned size)
 #endif
     xr_sprintf(text, size, "dlss=%u fsr3=%u fsr_dx12=%s fg_dlss=%s fg_fsr=%s",
         unsigned(UpscalerSupported(1)), unsigned(UpscalerSupported(2)), fsrUpscaler, dlssGeneration, fsrGeneration);
+#ifdef USE_VK
+    // the options script labels the renderer DX12 when frame generation exists; here it is Vulkan's own
+    xr_strcat(text, size, " vk=1");
+#endif
 }
 unsigned RenderWidth() { return renderSize.Valid() ? renderSize.width : Device.dwWidth; }
 unsigned RenderHeight() { return renderSize.Valid() ? renderSize.height : Device.dwHeight; }

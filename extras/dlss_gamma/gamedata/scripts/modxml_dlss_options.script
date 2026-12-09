@@ -304,6 +304,8 @@ end
 local function label_dx12_renderer()
     -- get_token_list returns an empty table, not nil, for an unknown command.
     if #get_console():get_token_list("r_frame_generation") == 0 then return end
+    -- The Vulkan renderer of the Linux port has frame generation too, without DX12.
+    if support().vk == "1" then return end
     for _, top in ipairs(ui_options.options) do
         if top.id == "video" and top.gr then
             for _, group in ipairs(top.gr) do
