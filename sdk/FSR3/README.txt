@@ -30,3 +30,14 @@ Linux port (Vulkan renderer, USE_VK), on top of the corrections above:
 - ffx_fsr3upscaler_callbacks_hlsl.h: the two images used with atomics carry an explicit r32ui format
   under FFX_XRVK_SPIRV (SPIR-V image atomics need one; the other UAVs are compiled without a format).
 - The shader blobs and binding tables come from src/Layers/xrRenderPC_R4/Dlss/Fsr3ShadersVK.cpp.
+
+Frame generation (experiment, branch gpu-experiments):
+- src/components/frameinterpolation, src/components/opticalflow: host code of FidelityFX SDK v1.1.1
+  (be99c36, MIT), the versions of the vendored GPU headers (FI 1.1.0, OF 1.1.1). Ported to this
+  interface: constant buffers are copied into the job (no fpStageConstantBufferDataFunc), job bindings
+  use the parallel name/mip arrays, no job labels, discard jobs, version handshake or memory usage
+  query, resource descriptions in this order (initDataSize, initData, name, id); fabsf for a float abs.
+- src/backends/dx11/shaders/{frameinterpolation,opticalflow}: the SDK v1.1.1 DX12 pass entry points,
+  compiled by Dlss/Fsr3ShadersVK.cpp like the upscaler's.
+- gpu/{frameinterpolation,opticalflow}/*_callbacks_hlsl.h: the images used with atomics carry an
+  explicit r32ui format under FFX_XRVK_SPIRV, as in the upscaler.
