@@ -104,6 +104,9 @@ private:
             bool Prepare();
             // Interpolates between the previous and this back buffer and presents it. False: nothing shown.
             bool Present(IDXGISwapChain *swapChain, UINT interval, UINT flags);
+            // Copies the back buffer before the 2D HUD is drawn: the source of interpolation, so the HUD is not
+            // interpolated (the SDK puts the current HUD over the generated frame).
+            void CaptureHudless();
             void Destroy();
 
         private:
@@ -127,6 +130,8 @@ private:
             bool m_fiCreated = false, m_ofCreated = false, m_failed = false;
             // FI: dilated depth, dilated motion, reconstructed previous depth. OF: vectors, scene change.
             ComPtr<ID3D11Texture2D> m_dilatedDepth, m_dilatedMotion, m_previousDepth, m_flow, m_sceneChange, m_output;
+            ComPtr<ID3D11Texture2D> m_hudless; // the back buffer before the 2D HUD (CaptureHudless)
+            bool m_haveHudless = false;
             FfxDimensions2D m_flowSize{};
             dlss::Size m_render, m_display;
 
@@ -308,6 +313,8 @@ private:
             for (ComPtr<ID3D11Texture2D> *t : {std::addressof(m_dilatedDepth), std::addressof(m_dilatedMotion), std::addressof(m_previousDepth),
                                                 std::addressof(m_flow), std::addressof(m_sceneChange), std::addressof(m_output)})
                 t->Reset();
+            m_hudless.Reset();
+            m_haveHudless = false;
             m_linearClamp.Reset();
             m_context.Reset();
             m_device.Reset();
@@ -385,6 +392,51 @@ m_timing.Stamp(m_device.Get(), m_context.Get(), Timing::PrepareEnd);
             return false;
         }
 
+        void Generator::CaptureHudless()
+
+        {
+
+            m_haveHudless = false;
+
+            if (!m_prepared || !HW.m_pSwapChain)
+
+                return;
+
+            ComPtr<ID3D11Texture2D> backBuffer;
+
+            if (FAILED(HW.m_pSwapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void **>(backBuffer.GetAddressOf()))))
+
+                return;
+
+            D3D11_TEXTURE2D_DESC desc{};
+
+            backBuffer->GetDesc(&desc);
+
+            if (desc.Width != m_display.width || desc.Height != m_display.height || desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM)
+
+                return;
+
+            if (!m_hudless)
+
+            {
+
+                desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+
+                desc.MiscFlags = 0;
+
+                if (FAILED(m_device->CreateTexture2D(&desc, nullptr, &m_hudless)))
+
+                    return;
+
+            }
+
+            m_context->CopyResource(m_hudless.Get(), backBuffer.Get());
+
+            m_haveHudless = true;
+
+        }
+
+
         bool Generator::Present(IDXGISwapChain *swapChain, UINT interval, UINT flags)
         try
         {
@@ -411,7 +463,7 @@ m_timing.Stamp(m_device.Get(), m_context.Get(), Timing::PrepareEnd);
 m_timing.Stamp(m_device.Get(), m_context.Get(), Timing::FlowBegin);
                 FfxOpticalflowDispatchDescription of{};
                 of.commandList = ffxGetCommandListDX11(m_context.Get());
-                of.color = Resource(backBuffer.Get(), L"FG back buffer");
+                of.color = m_haveHudless ? Resource(m_hudless.Get(), L"FG HUD-less") : Resource(backBuffer.Get(), L"FG back buffer");
                 of.opticalFlowVector = Resource(m_flow.Get(), L"FG optical flow", true);
                 of.opticalFlowSCD = Resource(m_sceneChange.Get(), L"FG scene change", true);
                 of.reset = reset;
@@ -429,6 +481,15 @@ m_timing.Stamp(m_device.Get(), m_context.Get(), Timing::FlowEnd);
                 fi.displaySize = {m_display.width, m_display.height};
                 fi.renderSize = {m_render.width, m_render.height};
                 fi.currentBackBuffer = Resource(backBuffer.Get(), L"FG back buffer");
+                if (m_haveHudless)
+                {
+                    fi.currentBackBuffer_HUDLess = Resource(m_hudless.Get(), L"FG HUD-less");
+                    static bool reported = false;
+                    if (!reported)
+                        Msg("* [FG] interpolating the scene without the HUD (HUD-less copy before the 2D HUD)");
+                    reported = true;
+                }
+                m_haveHudless = false;
                 fi.output = Resource(m_output.Get(), L"FG output", true);
                 fi.interpolationRect = {0, 0, int(m_display.width), int(m_display.height)};
                 fi.opticalFlowVector = Resource(m_flow.Get(), L"FG optical flow");
@@ -508,6 +569,7 @@ m_timing.Stamp(m_device.Get(), m_context.Get(), Timing::InterpolationEnd);
     }
     void CaptureHudless(ID3D11Texture2D *)
     {
+        generator.CaptureHudless();
     }
     const char *RuntimeVersions()
     {

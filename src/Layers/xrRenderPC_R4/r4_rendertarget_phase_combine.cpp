@@ -3,6 +3,8 @@
 #ifdef XR_DX12_BRIDGE
 #include "Dlss/FrameGeneration.h"
 #include "../xrRenderDX10/D3D12PresentBridge.h"
+#elif defined(USE_VK)
+#include "Dlss/FrameGeneration.h"
 #endif
 #include "../../xrEngine/IGame_Persistent.h"
 #include "../../xrEngine/Environment.h"
@@ -970,6 +972,8 @@ void CRenderTarget::phase_combine()
 #ifdef XR_DX12_BRIDGE
     // Display-sized postprocessed scene, before the ordinary 2D HUD is drawn.
     fg::CaptureHudless(fg_hudless_image());
+#elif defined(USE_VK)
+    fg::CaptureHudless(); // the back buffer as it is now (FrameGenerationVK.cpp)
 #endif
 	//	Re-adapt luminance
 	RCache.set_Stencil(FALSE);
