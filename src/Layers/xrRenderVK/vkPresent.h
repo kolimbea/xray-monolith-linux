@@ -64,8 +64,11 @@ namespace xrvk
         VkPipeline m_gamma = VK_NULL_HANDLE, m_easu = VK_NULL_HANDLE, m_rcas = VK_NULL_HANDLE;
         VkSampler m_sampler = VK_NULL_HANDLE;
         Target m_graded, m_scaled, m_sharpened;
-        VkImageView m_src_view = VK_NULL_HANDLE;
-        VkImage m_src_image = VK_NULL_HANDLE;
+        // Views of the last two source images: with frame generation the source alternates between the
+        // back buffer and the generated frame, and replacing a view waits for the device.
+        VkImageView m_src_view[2] = {};
+        VkImage m_src_image[2] = {};
+        uint32_t m_src_next = 0; // the entry replaced next
     };
 
     // The process-wide present pass (one swapchain).

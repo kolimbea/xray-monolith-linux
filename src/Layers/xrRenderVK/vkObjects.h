@@ -473,6 +473,7 @@ namespace xrvk
         VkSemaphore acquired[kFramesInFlight] = {};
         VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
         Texture2D *back_buffer = nullptr; // buffer 0 as the engine sees it; blitted on Present
+        Texture2D *present_source = nullptr; // shown by the next Present instead (frame generation), once
         ID3D11Device *device = nullptr; // holds a reference
         uint64_t presents = 0;          // frames presented (XR_VK_SCREENSHOT)
 

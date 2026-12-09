@@ -5,6 +5,9 @@
 #include "../../xrEngine/shader_bus.h"
 #if defined(USE_DX11)
 #include "../xrRenderDX10/dx10GpuTimeline.h"
+#ifdef USE_VK
+#include "../xrRenderPC_R4/Dlss/FrameGeneration.h"
+#endif
 #endif
 
 // the $user$ name of a bus lane's texture or target, or of its float or uint buffer view
@@ -555,6 +558,9 @@ void dxRenderDeviceRender::End()
 		const HRESULT hr = HW.Present(present_interval, present_flags);
 		R_CHK(hr);
 #else
+#ifdef USE_VK
+		fg::PresentGenerated(HW.m_pSwapChain, present_interval, present_flags);
+#endif
 		const HRESULT hr = HW.m_pSwapChain->Present(present_interval, present_flags);
 #endif
 		// Occluded windows or failed Presents show nothing

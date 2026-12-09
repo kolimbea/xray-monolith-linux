@@ -265,22 +265,28 @@ void main(uint3 LocalThreadId : SV_GroupThreadID, uint3 WorkGroupId : SV_GroupID
 
     VkImageView PresentPass::source_view(const Image &src)
     {
-        if (m_src_image == src.image && m_src_view)
-            return m_src_view;
+        for (uint32_t i = 0; i < 2; ++i)
+            if (m_src_image[i] == src.image && m_src_view[i])
+            {
+                m_src_next = i ^ 1;
+                return m_src_view[i];
+            }
         Core &c = *core();
-        if (m_src_view)
+        const uint32_t slot = m_src_next;
+        m_src_next ^= 1;
+        if (m_src_view[slot])
         {
             vkDeviceWaitIdle(c.device);
-            vkDestroyImageView(c.device, m_src_view, nullptr);
+            vkDestroyImageView(c.device, m_src_view[slot], nullptr);
         }
         VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vi.image = src.image;
         vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
         vi.format = src.format;
         vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        XRVK_CHECK(vkCreateImageView(c.device, &vi, nullptr, &m_src_view));
-        m_src_image = src.image;
-        return m_src_view;
+        XRVK_CHECK(vkCreateImageView(c.device, &vi, nullptr, &m_src_view[slot]));
+        m_src_image[slot] = src.image;
+        return m_src_view[slot];
     }
 
     void PresentPass::dispatch(VkCommandBuffer cb, VkPipeline p, VkImageView in, Target &out, const void *push, uint32_t push_size,
@@ -382,12 +388,16 @@ void main(uint3 LocalThreadId : SV_GroupThreadID, uint3 WorkGroupId : SV_GroupID
     void PresentPass::reset_source()
     {
         Core *c = core();
-        if (!c || !m_src_view)
+        if (!c || (!m_src_view[0] && !m_src_view[1]))
             return;
         vkDeviceWaitIdle(c->device);
-        vkDestroyImageView(c->device, m_src_view, nullptr);
-        m_src_view = VK_NULL_HANDLE;
-        m_src_image = VK_NULL_HANDLE;
+        for (uint32_t i = 0; i < 2; ++i)
+        {
+            if (m_src_view[i])
+                vkDestroyImageView(c->device, m_src_view[i], nullptr);
+            m_src_view[i] = VK_NULL_HANDLE;
+            m_src_image[i] = VK_NULL_HANDLE;
+        }
     }
 
     void PresentPass::destroy()
@@ -399,8 +409,9 @@ void main(uint3 LocalThreadId : SV_GroupThreadID, uint3 WorkGroupId : SV_GroupID
         destroy_target(m_graded);
         destroy_target(m_scaled);
         destroy_target(m_sharpened);
-        if (m_src_view)
-            vkDestroyImageView(c->device, m_src_view, nullptr);
+        for (VkImageView v : m_src_view)
+            if (v)
+                vkDestroyImageView(c->device, v, nullptr);
         for (VkPipeline p : {m_gamma, m_easu, m_rcas})
             if (p)
                 vkDestroyPipeline(c->device, p, nullptr);

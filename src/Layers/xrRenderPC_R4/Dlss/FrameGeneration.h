@@ -18,4 +18,9 @@ void Reset();
 // as displayed frames, so rendered frames are limited to half of it.
 bool ReflexLimitsFrames();
 float FrameLimitScale();
+#ifdef USE_VK
+// Vulkan renderer (FrameGenerationVK.cpp): interpolates a frame between the previous and the finished back
+// buffer and presents it, just before the engine presents the back buffer. False: nothing was presented.
+bool PresentGenerated(struct IDXGISwapChain* swapChain, unsigned interval, unsigned flags);
+#endif
 }

@@ -713,7 +713,9 @@ HRESULT IDXGISwapChain::Present(UINT sync_interval, UINT flags)
 
     // end the engine's last rendering scope; the back buffer stays in GENERAL like every engine image
     VkCommandBuffer cb = impl(static_cast<Device *>(sc->device)->immediate)->outside_rendering();
-    transition(cb, &sc->back_buffer->img, VK_IMAGE_LAYOUT_GENERAL);
+    Texture2D *const source = sc->present_source ? sc->present_source : sc->back_buffer;
+    sc->present_source = nullptr;
+    transition(cb, &source->img, VK_IMAGE_LAYOUT_GENERAL);
     transfer_barrier(cb, true);
     // the swapchain image is only touched by the blit: the submit waits for the acquire at the transfer
     // stage (below), so the frame's other work, the present pass included, does not wait for the image
@@ -733,7 +735,7 @@ HRESULT IDXGISwapChain::Present(UINT sync_interval, UINT flags)
     VkImageBlit blit{};
     blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     // gamma curve and upscaling, if active (vkPresent.cpp); otherwise the back buffer itself
-    const PresentPass::Result shown = present_pass().record(cb, sc->back_buffer->img, sc->extent);
+    const PresentPass::Result shown = present_pass().record(cb, source->img, sc->extent);
     blit.srcOffsets[1] = {int32_t(shown.width), int32_t(shown.height), 1};
     blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     blit.dstOffsets[1] = {int32_t(sc->extent.width), int32_t(sc->extent.height), 1};
@@ -742,7 +744,7 @@ HRESULT IDXGISwapChain::Present(UINT sync_interval, UINT flags)
     const DXGI_FORMAT bf = sc->back_buffer->desc.Format;
     Screenshot shot;
     shot.record(cb, sc, present_src, shown.width, shown.height,
-                present_src == sc->back_buffer->img.image && (bf == DXGI_FORMAT_B8G8R8A8_UNORM || bf == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB));
+                present_src == source->img.image && (bf == DXGI_FORMAT_B8G8R8A8_UNORM || bf == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB));
     vkCmdBlitImage(cb, present_src, VK_IMAGE_LAYOUT_GENERAL, sc->images[idx],
                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, same ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
     b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
@@ -774,6 +776,20 @@ HRESULT IDXGISwapChain::Present(UINT sync_interval, UINT flags)
     ++sc->presents;
     c.next_frame();
     return S_OK;
+}
+
+// Frame generation (xrRenderPC_R4/Dlss/FrameGenerationVK.cpp): the next Present shows texture instead of
+// the back buffer. It must match the back buffer's size and stay alive until that Present has returned.
+void xrvk_present_source(IDXGISwapChain *swap_chain, ID3D11Texture2D *texture)
+{
+    auto *sc = static_cast<SwapChain *>(static_cast<IDXGISwapChain4 *>(swap_chain));
+    sc->present_source = texture ? static_cast<Texture2D *>(texture) : nullptr;
+}
+
+// Frame generation destroyed its output: a new image may get the same handle as a cached source view.
+void xrvk_present_forget_sources()
+{
+    present_pass().reset_source();
 }
 
 HRESULT IDXGISwapChain::ResizeBuffers(UINT buffer_count, UINT width, UINT height, DXGI_FORMAT format, UINT flags)

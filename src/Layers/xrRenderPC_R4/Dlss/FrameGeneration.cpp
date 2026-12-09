@@ -300,7 +300,7 @@ float FrameLimitScale()
     return bridge && bridge->GenerationActive() ? float(bridge->GenerationMultiplier()) : 1.f;
 }
 }
-#else
+#elif !defined(USE_VK) // the Vulkan renderer's is in FrameGenerationVK.cpp
 // Frame generation needs the DX12 presentation bridge (DLSS-G via Streamline, FSR FG via
 // FidelityFX DX12). Without it every frame is presented as rendered.
 namespace fg

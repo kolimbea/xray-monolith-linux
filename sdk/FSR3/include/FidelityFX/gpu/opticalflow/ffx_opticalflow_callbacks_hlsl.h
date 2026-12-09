@@ -249,21 +249,36 @@ FfxInt32x2 OpticalFlowHistogramMaxVelocity()
         RWTexture2D<FfxUInt32x2>                  rw_optical_flow_additional_info_next_level : FFX_OPTICALFLOW_DECLARE_UAV(FFX_OPTICALFLOW_BIND_UAV_OPTICAL_FLOW_ADDITIONAL_INFO_NEXT_LEVEL);
     #endif
     #if defined FFX_OPTICALFLOW_BIND_UAV_OPTICAL_FLOW_HISTOGRAM
+#if defined(FFX_XRVK_SPIRV) // Linux port: SPIR-V image atomics need the format (R32_UINT)
+        [[vk::image_format("r32ui")]]
+#endif
         RWTexture2D<FfxUInt32>                    rw_optical_flow_histogram           : FFX_OPTICALFLOW_DECLARE_UAV(FFX_OPTICALFLOW_BIND_UAV_OPTICAL_FLOW_HISTOGRAM);
     #endif
     #if defined FFX_OPTICALFLOW_BIND_UAV_OPTICAL_FLOW_GLOBAL_MOTION_SEARCH
+#if defined(FFX_XRVK_SPIRV) // Linux port: SPIR-V image atomics need the format (R32_UINT)
+        [[vk::image_format("r32ui")]]
+#endif
         globallycoherent RWTexture2D<FfxUInt32>   rw_optical_flow_global_motion_search: FFX_OPTICALFLOW_DECLARE_UAV(FFX_OPTICALFLOW_BIND_UAV_OPTICAL_FLOW_GLOBAL_MOTION_SEARCH);
     #endif
     #if defined FFX_OPTICALFLOW_BIND_UAV_OPTICAL_FLOW_SCD_HISTOGRAM
+#if defined(FFX_XRVK_SPIRV) // Linux port: SPIR-V image atomics need the format (R32_UINT)
+        [[vk::image_format("r32ui")]]
+#endif
         RWTexture2D<FfxUInt32>                    rw_optical_flow_scd_histogram       : FFX_OPTICALFLOW_DECLARE_UAV(FFX_OPTICALFLOW_BIND_UAV_OPTICAL_FLOW_SCD_HISTOGRAM);
     #endif
     #if defined FFX_OPTICALFLOW_BIND_UAV_OPTICAL_FLOW_SCD_PREVIOUS_HISTOGRAM
         RWTexture2D<FfxFloat32>                   rw_optical_flow_scd_previous_histogram : FFX_OPTICALFLOW_DECLARE_UAV(FFX_OPTICALFLOW_BIND_UAV_OPTICAL_FLOW_SCD_PREVIOUS_HISTOGRAM);
     #endif
     #if defined FFX_OPTICALFLOW_BIND_UAV_OPTICAL_FLOW_SCD_TEMP
+#if defined(FFX_XRVK_SPIRV) // Linux port: SPIR-V image atomics need the format (R32_UINT)
+        [[vk::image_format("r32ui")]]
+#endif
         RWTexture2D<FfxUInt32>                    rw_optical_flow_scd_temp            : FFX_OPTICALFLOW_DECLARE_UAV(FFX_OPTICALFLOW_BIND_UAV_OPTICAL_FLOW_SCD_TEMP);
     #endif
     #if defined FFX_OPTICALFLOW_BIND_UAV_OPTICAL_FLOW_SCD_OUTPUT
+#if defined(FFX_XRVK_SPIRV) // Linux port: SPIR-V image atomics need the format (R32_UINT)
+        [[vk::image_format("r32ui")]]
+#endif
         RWTexture2D<FfxUInt32>                    rw_optical_flow_scd_output          : FFX_OPTICALFLOW_DECLARE_UAV(FFX_OPTICALFLOW_BIND_UAV_OPTICAL_FLOW_SCD_OUTPUT);
     #endif
 

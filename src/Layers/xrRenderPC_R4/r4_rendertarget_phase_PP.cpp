@@ -1,5 +1,5 @@
 #include "stdafx.h"
-#ifdef XR_DX12_BRIDGE
+#if defined(XR_DX12_BRIDGE) || defined(USE_VK)
 #include "Dlss/FrameGeneration.h"
 #endif
 #include "r4_rendertarget.h"
@@ -300,7 +300,7 @@ bool CRenderTarget::DlssEffectsAfterUpscale() const
 // upscaler's history, so they are no longer reprojected or smeared by it.
 void CRenderTarget::dlss_post_upscale()
 {
-#ifdef XR_DX12_BRIDGE
+#if defined(XR_DX12_BRIDGE) || defined(USE_VK)
 	fg::CaptureScene();
 #endif
 	const auto jitter = dlss::RasterJitter();
@@ -554,7 +554,7 @@ void CRenderTarget::phase_dlss_postprocess()
 	const bool effectsAfterPost = !postAfterUpscale && DlssEffectsAfterUpscale();
 	if (!postAfterUpscale)
 	{
-#ifdef XR_DX12_BRIDGE
+#if defined(XR_DX12_BRIDGE) || defined(USE_VK)
 		fg::CaptureScene();
 #endif
 		sceneJitter = dlss::RasterJitter();

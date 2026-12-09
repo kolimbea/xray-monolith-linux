@@ -147,6 +147,11 @@ xr_token screenshot_mode_token [ ] = {
 //	“DX10.0 style [Standard]”
 //	“DX10.1 style [Higher quality]”
 
+#if defined(USE_VK) && !defined(XR_DX12_BRIDGE)
+// FSR frame generation of the Vulkan renderer (Dlss/FrameGenerationVK.cpp); same values as the DX12 build.
+u32 ps_r_frame_generation = 0;
+static xr_token frame_generation_token_vk[] = {{"off", 0}, {"fsr", 2}, {nullptr, 0}};
+#endif
 #ifdef XR_DX12_BRIDGE
 // Method switches between DLSS and FSR rebuild DX12 presentation on vid_restart.
 u32 ps_r_frame_generation = 0;
@@ -1872,6 +1877,8 @@ void xrRender_initconsole()
     CMD4(CCC_Integer, "r_fg_laser_fill", &ps_r_fg_laser_fill, 0, 1);
     CMD4(CCC_UnsavedInteger, "r_fg_laser_fill_view", &ps_r_fg_laser_fill_view, 0, 1);
     CMD4(CCC_Integer, "r_fg_dlss_frames_max", &ps_r_fg_dlss_frames_max, 0, 5);
+#elif defined(USE_VK)
+    CMD3(CCC_Token, "r_frame_generation", &ps_r_frame_generation, frame_generation_token_vk);
 #endif
 	CMD3(CCC_Token, "r_fsr3_quality", &ps_r_fsr3_quality, fsr3_quality_token);
 	CMD4(CCC_Integer, "r__vrs", &ps_r__vrs, 0, 255);

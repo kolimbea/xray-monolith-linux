@@ -1,0 +1,467 @@
+// Frame generation of the Vulkan renderer (r_frame_generation fsr): FidelityFX frame interpolation 1.1 and
+// optical flow 1.1 (sdk/FSR3, SDK v1.1.1 host code) through the SDK's DX11 backend on this renderer's
+// D3D11 layer, like the FSR 3 upscaler (Fsr3D3D11.cpp). Each engine frame is presented twice: first a
+// frame interpolated between the previous one and this one, then this one.
+//
+// Inputs: the scene depth and motion vectors of the temporal upscaler, so it only runs while one is
+// active (dlss::Active() at CaptureScene), and the finished back buffer (HUD included: the HUD-less
+// copy of the DX12 path is not taken here yet, so HUD elements that move are interpolated too).
+// Pacing: with vsync each Present waits for its own refresh; without it the generated frame is held
+// for half of the last real frame interval before the real one follows.
+#include "stdafx.h"
+#include "FrameGeneration.h"
+#ifdef USE_VK
+#include "DlssIntegration.h"
+#include "DlssTemporal.h"
+#include "DlssD3D11.h" // ComPtr (wrl)
+#include "FfxComputeScopeVK.h"
+#include "../../../../sdk/FSR3/include/FidelityFX/host/ffx_frameinterpolation.h"
+#include "../../../../sdk/FSR3/include/FidelityFX/host/ffx_opticalflow.h"
+#include "../../../../sdk/FSR3/include/FidelityFX/host/backends/dx11/ffx_dx11.h"
+
+#include <chrono>
+#include <memory>
+#include <thread>
+#include <vector>
+
+extern u32 ps_r_frame_generation;
+
+// vkDXGI.cpp: the next Present shows texture instead of the back buffer; forget the cached source views.
+void xrvk_present_source(IDXGISwapChain *swapChain, ID3D11Texture2D *texture);
+void xrvk_present_forget_sources();
+
+namespace fg
+{
+    namespace
+    {
+        using Microsoft::WRL::ComPtr;
+        constexpr u32 Fsr = 2; // r_frame_generation value, as in the DX12 build
+
+        class Generator
+        {
+        public:
+            ~Generator()
+            {
+                Destroy();
+            }
+            // Records the scene inputs of this frame (depth, motion vectors, camera). False: not generating.
+            bool Prepare();
+            // Interpolates between the previous and this back buffer and presents it. False: nothing shown.
+            bool Present(IDXGISwapChain *swapChain, UINT interval, UINT flags);
+            void Destroy();
+
+        private:
+            bool Create(dlss::Size render, dlss::Size display);
+            bool Check(FfxErrorCode result, const char *stage);
+            bool Texture(const FfxCreateResourceDescription &description, ComPtr<ID3D11Texture2D> &out);
+            static FfxResource Resource(ID3D11Texture2D *texture, const wchar_t *name, bool uav = false)
+            {
+                return ffxGetResourceDX11(texture, GetFfxResourceDescriptionDX11(texture), name,
+                                          uav ? FFX_RESOURCE_STATE_UNORDERED_ACCESS : FFX_RESOURCE_STATE_COMPUTE_READ);
+            }
+
+            ComPtr<ID3D11Device> m_device;
+            ComPtr<ID3D11DeviceContext> m_context;
+            ComPtr<ID3D11SamplerState> m_linearClamp;
+            std::vector<uint64_t> m_scratch; // the backend wants aligned, zeroed storage
+            FfxInterface m_interface{};
+            // The SDK contexts are large: off the stack.
+            std::unique_ptr<FfxFrameInterpolationContext> m_fi;
+            std::unique_ptr<FfxOpticalflowContext> m_of;
+            bool m_fiCreated = false, m_ofCreated = false, m_failed = false;
+            // FI: dilated depth, dilated motion, reconstructed previous depth. OF: vectors, scene change.
+            ComPtr<ID3D11Texture2D> m_dilatedDepth, m_dilatedMotion, m_previousDepth, m_flow, m_sceneChange, m_output;
+            FfxDimensions2D m_flowSize{};
+            dlss::Size m_render, m_display;
+
+            bool m_prepared = false, m_havePrevious = false, m_reset = true;
+            u32 m_previousFrame = 0;
+            uint64_t m_frameId = 0;
+            Fvector m_previousPosition{}, m_previousDirection{};
+            float m_near = 0, m_far = 0, m_fov = 0, m_delta = 0;
+            std::chrono::steady_clock::time_point m_lastPresent{};
+            float m_interval = 0; // smoothed real frame interval, seconds
+            u32 m_reported = 0;
+        };
+
+        Generator generator;
+
+        void Log(const char *stage, unsigned result)
+        {
+            Msg("! [FG] %s (0x%08X)", stage, result);
+        }
+
+        bool Generator::Check(FfxErrorCode result, const char *stage)
+        {
+            if (result == FFX_OK)
+                return true;
+            Log(stage, unsigned(result));
+            return false;
+        }
+
+        bool Generator::Texture(const FfxCreateResourceDescription &description, ComPtr<ID3D11Texture2D> &out)
+        {
+            const auto &resource = description.resourceDescription;
+            D3D11_TEXTURE2D_DESC texture{};
+            texture.Width = resource.width;
+            texture.Height = resource.height;
+            texture.MipLevels = std::max(1u, resource.mipCount);
+            texture.ArraySize = 1;
+            texture.SampleDesc.Count = 1;
+            switch (resource.format)
+            {
+            case FFX_SURFACE_FORMAT_R32_FLOAT:
+                texture.Format = DXGI_FORMAT_R32_FLOAT;
+                break;
+            case FFX_SURFACE_FORMAT_R16G16_FLOAT:
+                texture.Format = DXGI_FORMAT_R16G16_FLOAT;
+                break;
+            case FFX_SURFACE_FORMAT_R32_UINT:
+                texture.Format = DXGI_FORMAT_R32_UINT;
+                break;
+            case FFX_SURFACE_FORMAT_R16G16_SINT:
+                texture.Format = DXGI_FORMAT_R16G16_SINT;
+                break;
+            default:
+                Log("unsupported shared resource format", unsigned(resource.format));
+                return false;
+            }
+            texture.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+            const HRESULT hr = m_device->CreateTexture2D(&texture, nullptr, &out);
+            if (FAILED(hr))
+                Log("shared resource allocation", unsigned(hr));
+            return SUCCEEDED(hr);
+        }
+
+        bool Generator::Create(dlss::Size render, dlss::Size display)
+        try
+        {
+            Destroy();
+            m_device = HW.pDevice;
+            m_device->GetImmediateContext(&m_context);
+            D3D11_SAMPLER_DESC sampler{};
+            sampler.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+            sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+            sampler.MaxLOD = D3D11_FLOAT32_MAX;
+            sampler.ComparisonFunc = D3D11_COMPARISON_NEVER;
+            sampler.MaxAnisotropy = 1;
+            HRESULT hr = m_device->CreateSamplerState(&sampler, &m_linearClamp);
+            if (FAILED(hr))
+            {
+                Log("sampler allocation", unsigned(hr));
+                Destroy();
+                return false;
+            }
+
+            const size_t contexts = FFX_FRAMEINTERPOLATION_CONTEXT_COUNT + FFX_OPTICALFLOW_CONTEXT_COUNT;
+            const size_t bytes = ffxGetScratchMemorySizeDX11(contexts);
+            m_scratch.assign((bytes + sizeof(uint64_t) - 1) / sizeof(uint64_t), 0);
+            if (!Check(ffxGetInterfaceDX11(&m_interface, ffxGetDeviceDX11(m_device.Get()), m_scratch.data(), bytes, contexts),
+                       "DX11 interface"))
+            {
+                Destroy();
+                return false;
+            }
+
+            FfxComputeScope scope(m_context.Get());
+            FfxOpticalflowContextDescription of{};
+            of.backendInterface = m_interface;
+            of.resolution = {display.width, display.height};
+            m_of = std::make_unique<FfxOpticalflowContext>();
+            m_ofCreated = true; // Destroy unwinds a partially created context
+            if (!Check(ffxOpticalflowContextCreate(m_of.get(), &of), "optical flow context creation"))
+            {
+                Destroy();
+                return false;
+            }
+            FfxOpticalflowSharedResourceDescriptions flow{};
+            if (!Check(ffxOpticalflowGetSharedResourceDescriptions(m_of.get(), &flow), "optical flow resources") ||
+                !Texture(flow.opticalFlowVector, m_flow) || !Texture(flow.opticalFlowSCD, m_sceneChange))
+            {
+                Destroy();
+                return false;
+            }
+            m_flowSize = {flow.opticalFlowVector.resourceDescription.width, flow.opticalFlowVector.resourceDescription.height};
+
+            FfxFrameInterpolationContextDescription fi{};
+            fi.backendInterface = m_interface;
+            // Render-resolution, non-jittered motion vectors (SSS: current minus previous UV) and standard depth.
+            fi.flags = 0;
+            fi.maxRenderSize = {render.width, render.height};
+            fi.displaySize = {display.width, display.height};
+            fi.backBufferFormat = FFX_SURFACE_FORMAT_R8G8B8A8_UNORM;
+            m_fi = std::make_unique<FfxFrameInterpolationContext>();
+            m_fiCreated = true;
+            if (!Check(ffxFrameInterpolationContextCreate(m_fi.get(), &fi), "frame interpolation context creation"))
+            {
+                Destroy();
+                return false;
+            }
+            FfxFrameInterpolationSharedResourceDescriptions shared{};
+            if (!Check(ffxFrameInterpolationGetSharedResourceDescriptions(m_fi.get(), &shared), "frame interpolation resources") ||
+                !Texture(shared.dilatedDepth, m_dilatedDepth) || !Texture(shared.dilatedMotionVectors, m_dilatedMotion) ||
+                !Texture(shared.reconstructedPrevNearestDepth, m_previousDepth))
+            {
+                Destroy();
+                return false;
+            }
+
+            D3D11_TEXTURE2D_DESC output{};
+            output.Width = display.width;
+            output.Height = display.height;
+            output.MipLevels = output.ArraySize = output.SampleDesc.Count = 1;
+            output.Format = DXGI_FORMAT_R8G8B8A8_UNORM; // the back buffer's (dx10HW.cpp, without HDR10)
+            output.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+            hr = m_device->CreateTexture2D(&output, nullptr, &m_output);
+            if (FAILED(hr))
+            {
+                Log("output allocation", unsigned(hr));
+                Destroy();
+                return false;
+            }
+            m_render = render;
+            m_display = display;
+            m_havePrevious = false;
+            Msg("* [FG] FSR frame generation ready: render %ux%u, display %ux%u, optical flow %ux%u", render.width, render.height,
+                display.width, display.height, m_flowSize.width, m_flowSize.height);
+            return true;
+        }
+        catch (...)
+        {
+            // The DX11 backend throws on failed allocations; keep that out of the engine.
+            Log("creation exception", unsigned(E_FAIL));
+            Destroy();
+            return false;
+        }
+
+        void Generator::Destroy()
+        {
+            if (m_fiCreated)
+                Check(ffxFrameInterpolationContextDestroy(m_fi.get()), "frame interpolation context release");
+            if (m_ofCreated)
+                Check(ffxOpticalflowContextDestroy(m_of.get()), "optical flow context release");
+            m_fiCreated = m_ofCreated = false;
+            m_fi.reset();
+            m_of.reset();
+            m_scratch.clear();
+            m_interface = {};
+            if (m_output)
+                xrvk_present_forget_sources(); // a new output image may reuse the handle
+            // ComPtr's operator& releases: reset each one.
+            for (ComPtr<ID3D11Texture2D> *t : {std::addressof(m_dilatedDepth), std::addressof(m_dilatedMotion), std::addressof(m_previousDepth),
+                                                std::addressof(m_flow), std::addressof(m_sceneChange), std::addressof(m_output)})
+                t->Reset();
+            m_linearClamp.Reset();
+            m_context.Reset();
+            m_device.Reset();
+            m_render = m_display = {};
+            m_prepared = m_havePrevious = false;
+        }
+
+        bool Generator::Prepare()
+        try
+        {
+            m_prepared = false;
+            if (ps_r_frame_generation != Fsr || m_failed || !dlss::Active() || Device.m_SecondViewport.IsSVPFrame())
+                return false;
+            ID3D11Texture2D *depth = dlss::SceneDepthTexture();
+            ID3D11Texture2D *motion = RImplementation.Target->rt_ssfx_motion_vectors->pSurface;
+            if (!depth || !motion)
+                return false;
+            const dlss::Size render{dlss::RenderWidth(), dlss::RenderHeight()};
+            const dlss::Size display{Device.dwWidth, Device.dwHeight};
+            if (!m_fiCreated || render.width != m_render.width || render.height != m_render.height ||
+                display.width != m_display.width || display.height != m_display.height)
+                if (!Create(render, display))
+                {
+                    m_failed = true;
+                    return false;
+                }
+
+            // Camera cuts as in the DX12 path (FrameGeneration.cpp): no interpolation across them.
+            m_reset = !m_havePrevious || Device.dwFrame != m_previousFrame + 1 ||
+                      m_previousPosition.distance_to_sqr(Device.vCameraPosition) > 64.f ||
+                      m_previousDirection.dotproduct(Device.vCameraDirection) < .25f;
+            m_near = -Device.mProject._43 / Device.mProject._33;
+            m_far = -Device.mProject._43 / (Device.mProject._33 - 1.f);
+            m_fov = 2.f * atanf(1.f / Device.mProject._22);
+            m_delta = std::max(Device.fTimeDelta * 1000.f, 0.1f);
+            const auto jitter = dlss::RasterJitter();
+            const auto scale = dlss::MotionScale(render);
+
+            FfxFrameInterpolationPrepareDescription prepare{};
+            prepare.commandList = ffxGetCommandListDX11(m_context.Get());
+            prepare.renderSize = {render.width, render.height};
+            prepare.jitterOffset = {jitter.x, jitter.y};
+            prepare.motionVectorScale = {scale.x, scale.y};
+            prepare.frameTimeDelta = m_delta;
+            prepare.cameraNear = m_near;
+            prepare.cameraFar = m_far;
+            prepare.viewSpaceToMetersFactor = 1.f;
+            prepare.cameraFovAngleVertical = m_fov;
+            prepare.depth = Resource(depth, L"FG depth");
+            prepare.motionVectors = Resource(motion, L"FG motion");
+            prepare.frameID = ++m_frameId;
+            prepare.dilatedDepth = Resource(m_dilatedDepth.Get(), L"FG dilated depth", true);
+            prepare.dilatedMotionVectors = Resource(m_dilatedMotion.Get(), L"FG dilated motion", true);
+            prepare.reconstructedPrevDepth = Resource(m_previousDepth.Get(), L"FG reconstructed depth", true);
+            {
+                FfxComputeScope scope(m_context.Get());
+                if (!Check(ffxFrameInterpolationPrepare(m_fi.get(), &prepare), "prepare failed; frame generation off"))
+                {
+                    m_failed = true;
+                    return false;
+                }
+            }
+            m_previousFrame = Device.dwFrame;
+            m_previousPosition = Device.vCameraPosition;
+            m_previousDirection = Device.vCameraDirection;
+            m_prepared = true;
+            return true;
+        }
+        catch (...)
+        {
+            Log("prepare exception; frame generation off", unsigned(E_FAIL));
+            m_failed = true;
+            return false;
+        }
+
+        bool Generator::Present(IDXGISwapChain *swapChain, UINT interval, UINT flags)
+        try
+        {
+            const auto now = std::chrono::steady_clock::now();
+            if (m_lastPresent.time_since_epoch().count())
+            {
+                const float dt = std::chrono::duration<float>(now - m_lastPresent).count();
+                m_interval = m_interval > 0 ? m_interval * .9f + dt * .1f : dt;
+            }
+            m_lastPresent = now;
+            if (!m_prepared)
+            {
+                m_havePrevious = false;
+                return false;
+            }
+            m_prepared = false;
+            ComPtr<ID3D11Texture2D> backBuffer;
+            if (FAILED(swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void **>(backBuffer.GetAddressOf()))))
+                return false;
+            // The first frame after a (re)start or a cut has nothing to interpolate from: the SDK only records it.
+            const bool reset = m_reset || !m_havePrevious;
+            {
+                FfxComputeScope scope(m_context.Get());
+                FfxOpticalflowDispatchDescription of{};
+                of.commandList = ffxGetCommandListDX11(m_context.Get());
+                of.color = Resource(backBuffer.Get(), L"FG back buffer");
+                of.opticalFlowVector = Resource(m_flow.Get(), L"FG optical flow", true);
+                of.opticalFlowSCD = Resource(m_sceneChange.Get(), L"FG scene change", true);
+                of.reset = reset;
+                of.backbufferTransferFunction = FFX_BACKBUFFER_TRANSFER_FUNCTION_SRGB;
+                of.minMaxLuminance = {0.f, 1.f};
+                if (!Check(ffxOpticalflowContextDispatch(m_of.get(), &of), "optical flow failed; frame generation off"))
+                {
+                    m_failed = true;
+                    return false;
+                }
+
+                FfxFrameInterpolationDispatchDescription fi{};
+                fi.commandList = ffxGetCommandListDX11(m_context.Get());
+                fi.displaySize = {m_display.width, m_display.height};
+                fi.renderSize = {m_render.width, m_render.height};
+                fi.currentBackBuffer = Resource(backBuffer.Get(), L"FG back buffer");
+                fi.output = Resource(m_output.Get(), L"FG output", true);
+                fi.interpolationRect = {0, 0, int(m_display.width), int(m_display.height)};
+                fi.opticalFlowVector = Resource(m_flow.Get(), L"FG optical flow");
+                fi.opticalFlowSceneChangeDetection = Resource(m_sceneChange.Get(), L"FG scene change");
+                fi.opticalFlowBufferSize = m_flowSize;
+                fi.opticalFlowScale = {1.f / float(m_display.width), 1.f / float(m_display.height)};
+                fi.opticalFlowBlockSize = 8;
+                fi.cameraNear = m_near;
+                fi.cameraFar = m_far;
+                fi.cameraFovAngleVertical = m_fov;
+                fi.viewSpaceToMetersFactor = 1.f;
+                fi.frameTimeDelta = m_delta;
+                fi.reset = reset;
+                fi.backBufferTransferFunction = FFX_BACKBUFFER_TRANSFER_FUNCTION_SRGB;
+                fi.minMaxLuminance[0] = 0.f;
+                fi.minMaxLuminance[1] = 1.f;
+                fi.frameID = m_frameId;
+                fi.dilatedDepth = Resource(m_dilatedDepth.Get(), L"FG dilated depth");
+                fi.dilatedMotionVectors = Resource(m_dilatedMotion.Get(), L"FG dilated motion");
+                fi.reconstructedPrevDepth = Resource(m_previousDepth.Get(), L"FG reconstructed depth");
+                // The passes' only sampler, s_LinearClamp, is at s0 (Fsr3ShadersVK.cpp checks every permutation).
+                ID3D11SamplerState *samplers[] = {m_linearClamp.Get()};
+                m_context->CSSetSamplers(0, 1, samplers);
+                if (!Check(ffxFrameInterpolationDispatch(m_fi.get(), &fi), "interpolation failed; frame generation off"))
+                {
+                    m_failed = true;
+                    return false;
+                }
+            }
+            const bool show = m_havePrevious && !reset;
+            m_havePrevious = true;
+            if (!show)
+                return false;
+            if (m_reported++ == 0)
+                Msg("* [FG] first generated frame presented (engine frame %u)", Device.dwFrame);
+            xrvk_present_source(swapChain, m_output.Get());
+            swapChain->Present(interval, flags);
+            // Development aid: show only generated frames (the engine's Present repeats this one), so a
+            // screenshot (XR_VK_SCREENSHOT) is sure to catch one.
+            static const bool generatedOnly = getenv("XR_VK_FG_GENERATED_ONLY") != nullptr;
+            if (generatedOnly)
+                xrvk_present_source(swapChain, m_output.Get());
+            // Without vsync both Presents would follow each other at once: hold the generated frame for half the
+            // real frame interval (capped, so a hitch does not stall the next frame as well).
+            if (!interval && m_interval > 0)
+                std::this_thread::sleep_for(std::chrono::duration<float>(std::min(m_interval * .5f, .025f)));
+            return true;
+        }
+        catch (...)
+        {
+            Log("dispatch exception; frame generation off", unsigned(E_FAIL));
+            m_failed = true;
+            return false;
+        }
+    } // namespace
+
+    void BeginSimulation()
+    {
+    }
+    void EndSimulation()
+    {
+    }
+    void BeginRender()
+    {
+    }
+    void EndPresent()
+    {
+    }
+    void CaptureScene()
+    {
+        generator.Prepare();
+    }
+    void CaptureHudless(ID3D11Texture2D *)
+    {
+    }
+    const char *RuntimeVersions()
+    {
+        return "FidelityFX frame interpolation 1.1.0, optical flow 1.1.1 (Vulkan, DX11 backend)";
+    }
+    void Reset()
+    {
+        generator.Destroy();
+    }
+    bool ReflexLimitsFrames()
+    {
+        return false;
+    }
+    float FrameLimitScale()
+    {
+        return 1.f;
+    }
+    bool PresentGenerated(IDXGISwapChain *swapChain, unsigned interval, unsigned flags)
+    {
+        return generator.Present(swapChain, interval, flags);
+    }
+} // namespace fg
+#endif
