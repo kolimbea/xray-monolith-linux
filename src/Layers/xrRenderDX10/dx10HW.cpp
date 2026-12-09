@@ -1017,7 +1017,14 @@ void CHW::selectResolution(u32& dwWidth, u32& dwHeight, BOOL bWindowed)
     if (psCurrentVidMode[0] == 0 || psCurrentVidMode[1] == 0)
         GetMonitorResolution(psCurrentVidMode[0], psCurrentVidMode[1]);
 
-	if (g_screenmode == 0)
+	if (g_screenmode == 0 && m_move_window)
+	{
+		// updateWindowProps sizes the window to vid_mode after this (Reset); its client size here is still
+		// the previous mode's, so the buffers stayed one vid_mode change behind the window
+		dwWidth = psCurrentVidMode[0];
+		dwHeight = psCurrentVidMode[1];
+	}
+	else if (g_screenmode == 0)
 	{
 		RECT clientRect;
 		GetClientRect(Device.m_hWnd, &clientRect);
