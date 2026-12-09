@@ -6,8 +6,8 @@
 // Inputs: the scene depth and motion vectors of the temporal upscaler, so it only runs while one is
 // active (dlss::Active() at CaptureScene), and the finished back buffer (HUD included: the HUD-less
 // copy of the DX12 path is not taken here yet, so HUD elements that move are interpolated too).
-// Pacing: with vsync each Present waits for its own refresh; without it the generated frame is held
-// for half of the last real frame interval before the real one follows.
+// Pacing: a present thread (vkDXGI.cpp, PresentPacer) shows the generated frame once the GPU drew it and
+// the real one half of the last real frame interval after it, so the render thread does not wait for either.
 #include "stdafx.h"
 #include "FrameGeneration.h"
 #ifdef USE_VK
@@ -21,7 +21,6 @@
 
 #include <chrono>
 #include <memory>
-#include <thread>
 #include <vector>
 
 extern u32 ps_r_frame_generation;
@@ -29,6 +28,8 @@ extern u32 ps_r_frame_generation;
 // vkDXGI.cpp: the next Present shows texture instead of the back buffer; forget the cached source views.
 void xrvk_present_source(IDXGISwapChain *swapChain, ID3D11Texture2D *texture);
 void xrvk_present_forget_sources();
+// The next Present is shown this many seconds after the previous one, by the present thread.
+void xrvk_present_after(IDXGISwapChain* swapChain, double delay);
 
 namespace fg
 {
@@ -404,16 +405,16 @@ namespace fg
             if (m_reported++ == 0)
                 Msg("* [FG] first generated frame presented (engine frame %u)", Device.dwFrame);
             xrvk_present_source(swapChain, m_output.Get());
+            xrvk_present_after(swapChain, 0);
             swapChain->Present(interval, flags);
             // Development aid: show only generated frames (the engine's Present repeats this one), so a
             // screenshot (XR_VK_SCREENSHOT) is sure to catch one.
             static const bool generatedOnly = getenv("XR_VK_FG_GENERATED_ONLY") != nullptr;
             if (generatedOnly)
                 xrvk_present_source(swapChain, m_output.Get());
-            // Without vsync both Presents would follow each other at once: hold the generated frame for half the
-            // real frame interval (capped, so a hitch does not stall the next frame as well).
-            if (!interval && m_interval > 0)
-                std::this_thread::sleep_for(std::chrono::duration<float>(std::min(m_interval * .5f, .025f)));
+            // The real frame follows half a real frame interval later: the present thread (vkDXGI.cpp, PresentPacer)
+            // waits for that, not the render thread. Capped, so one long frame does not hold the next one back.
+            xrvk_present_after(swapChain, std::min(m_interval * .5f, .05f));
             return true;
         }
         catch (...)

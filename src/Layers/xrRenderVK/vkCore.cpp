@@ -578,7 +578,10 @@ namespace xrvk
         si.pCommandBufferInfos = cbi;
         si.signalSemaphoreInfoCount = signal ? 2 : 1;
         si.pSignalSemaphoreInfos = signals;
-        XRVK_CHECK(vkQueueSubmit2(queue, 1, &si, VK_NULL_HANDLE));
+        {
+            std::lock_guard<std::mutex> q(queue_lock);
+            XRVK_CHECK(vkQueueSubmit2(queue, 1, &si, VK_NULL_HANDLE));
+        }
     }
 
     void Core::next_frame()
@@ -640,6 +643,12 @@ namespace xrvk
             submit();
     }
 
+    void Core::wait_idle()
+    {
+        std::lock_guard<std::mutex> q(queue_lock);
+        vkDeviceWaitIdle(device);
+    }
+
     void Core::flush_and_wait()
     {
         bool upload;
@@ -652,7 +661,10 @@ namespace xrvk
             submit();
             next_frame();
         }
-        XRVK_CHECK(vkQueueWaitIdle(queue));
+        {
+            std::lock_guard<std::mutex> q(queue_lock);
+            XRVK_CHECK(vkQueueWaitIdle(queue));
+        }
     }
 
     void destroy_core()
@@ -660,7 +672,7 @@ namespace xrvk
         if (g_core)
         {
             Core &c = *g_core;
-            vkDeviceWaitIdle(c.device);
+            c.wait_idle();
             for (auto &d : c.deferred)
                 d.second();
             c.deferred.clear();

@@ -460,6 +460,7 @@ namespace xrvk
         bool has_interface(REFIID riid) const override;
     };
 
+    struct PresentPacer; // vkDXGI.cpp
     struct SwapChain final : public IDXGISwapChain4
     {
         SDL_Window *window = nullptr;
@@ -474,6 +475,11 @@ namespace xrvk
         VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
         Texture2D *back_buffer = nullptr; // buffer 0 as the engine sees it; blitted on Present
         Texture2D *present_source = nullptr; // shown by the next Present instead (frame generation), once
+        // Frame generation: the next Present is shown this many seconds after it is made (< 0: not asked).
+        // The first request starts the pacer, which then queues every present from its thread.
+        double present_delay = -1;
+        std::unique_ptr<PresentPacer> pacer;
+        uint32_t extra_images = 0; // presents the pacer may hold: the swapchain gets as many more images
         ID3D11Device *device = nullptr; // holds a reference
         uint64_t presents = 0;          // frames presented (XR_VK_SCREENSHOT)
 

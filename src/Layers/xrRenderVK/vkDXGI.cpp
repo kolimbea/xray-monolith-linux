@@ -12,7 +12,10 @@
 #include <cstdlib>
 #include <fstream>
 #include <cstring>
+#include <condition_variable>
+#include <deque>
 #include <string>
+#include <thread>
 
 #include "vkFormat.h"
 #include "../../Common/linux/dds_codec.h"
@@ -39,6 +42,128 @@ namespace xrvk
         return iid_in(r, {__uuidof(IDXGIObject), __uuidof(IDXGIDeviceSubObject), __uuidof(IDXGISwapChain), __uuidof(IDXGISwapChain1),
                           __uuidof(IDXGISwapChain2), __uuidof(IDXGISwapChain3), __uuidof(IDXGISwapChain4)});
     }
+
+    // Frame generation shows two frames per engine frame, the second about half a frame later. Waiting for
+    // that on the render thread would halve its frame rate, so a thread queues the presents at their times
+    // (vkQueuePresentKHR under Core::queue_lock) and the render thread goes on. A frame is on screen when the
+    // GPU finished it, not when it was submitted, so the thread first waits for the GPU, then holds a present
+    // for its delay after the previous one. It holds at most kMaxJobs presents; their images stay acquired
+    // until then (SwapChain::extra_images).
+    struct PresentPacer
+    {
+        static constexpr size_t kMaxJobs = 2;
+        struct Job
+        {
+            VkSwapchainKHR swapchain;
+            uint32_t image;
+            VkSemaphore wait;
+            uint64_t gpu_value; // Core::timeline value of the submission that drew it
+            double delay;       // seconds after the previous present
+        };
+
+        PresentPacer() : thread([this] { run(); }) {}
+        ~PresentPacer()
+        {
+            {
+                std::lock_guard<std::mutex> g(lock);
+                stop = true;
+            }
+            changed.notify_all();
+            thread.join(); // presents what is queued first
+        }
+        void push(const Job &job)
+        {
+            std::unique_lock<std::mutex> g(lock);
+            changed.wait(g, [this] { return jobs.size() < kMaxJobs; });
+            jobs.push_back(job);
+            changed.notify_all();
+        }
+        // Waits until every queued present was made (before the swapchain is recreated or destroyed).
+        void drain()
+        {
+            std::unique_lock<std::mutex> g(lock);
+            changed.wait(g, [this] { return jobs.empty() && !busy; });
+        }
+        // The first failed vkQueuePresentKHR since the last call, else VK_SUCCESS.
+        VkResult take_result()
+        {
+            return VkResult(result.exchange(VK_SUCCESS));
+        }
+
+    private:
+        void run()
+        {
+            std::unique_lock<std::mutex> g(lock);
+            for (;;)
+            {
+                changed.wait(g, [this] { return stop || !jobs.empty(); });
+                if (jobs.empty())
+                    return; // stop, nothing left
+                const Job job = jobs.front();
+                busy = true;
+                g.unlock();
+                Core &c = *core();
+                VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
+                wi.semaphoreCount = 1;
+                wi.pSemaphores = &c.timeline;
+                wi.pValues = &job.gpu_value;
+                vkWaitSemaphores(c.device, &wi, UINT64_MAX);
+                if (job.delay > 0 && last.time_since_epoch().count())
+                    std::this_thread::sleep_until(last + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                                             std::chrono::duration<double>(job.delay)));
+                VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+                pi.waitSemaphoreCount = 1;
+                pi.pWaitSemaphores = &job.wait;
+                pi.swapchainCount = 1;
+                pi.pSwapchains = &job.swapchain;
+                pi.pImageIndices = &job.image;
+                VkResult r;
+                {
+                    std::lock_guard<std::mutex> q(c.queue_lock);
+                    r = vkQueuePresentKHR(c.queue, &pi);
+                }
+                if (r != VK_SUCCESS)
+                {
+                    int expected = VK_SUCCESS;
+                    result.compare_exchange_strong(expected, int(r));
+                }
+                pacing_stats();
+                g.lock();
+                jobs.pop_front();
+                busy = false;
+                changed.notify_all();
+            }
+        }
+
+        // Evenness of the presents: the intervals between them, logged every kStatPresents presents.
+        void pacing_stats()
+        {
+            const auto now = std::chrono::steady_clock::now();
+            if (last.time_since_epoch().count())
+                intervals.push_back(std::chrono::duration<float, std::milli>(now - last).count());
+            last = now;
+            if (intervals.size() < kStatPresents)
+                return;
+            std::sort(intervals.begin(), intervals.end());
+            float sum = 0;
+            for (float i : intervals)
+                sum += i;
+            log("* vk pacing: %zu presents, interval mean %.2f ms, p10 %.2f, p50 %.2f, p90 %.2f, p99 %.2f", intervals.size(),
+                sum / float(intervals.size()), intervals[intervals.size() / 10], intervals[intervals.size() / 2],
+                intervals[intervals.size() * 9 / 10], intervals[intervals.size() * 99 / 100]);
+            intervals.clear();
+        }
+        static constexpr size_t kStatPresents = 1200;
+        std::chrono::steady_clock::time_point last{};
+        std::vector<float> intervals;
+
+        std::mutex lock;
+        std::condition_variable changed;
+        std::deque<Job> jobs;
+        bool stop = false, busy = false;
+        std::atomic<int> result{VK_SUCCESS};
+        std::thread thread;
+    };
 
     namespace
     {
@@ -92,6 +217,8 @@ namespace xrvk
     void SwapChain::create_swapchain(uint32_t width, uint32_t height)
     {
         Core &c = *core();
+        if (pacer)
+            pacer->drain(); // its presents name the old swapchain
         if (!surface)
             return;
         VkSurfaceCapabilitiesKHR caps;
@@ -132,6 +259,7 @@ namespace xrvk
             fail("the chosen GPU cannot present to this window");
 
         uint32_t count = desc.BufferCount > caps.minImageCount ? desc.BufferCount : caps.minImageCount + 1;
+        count = std::max(count, caps.minImageCount + 1 + extra_images);
         if (caps.maxImageCount && count > caps.maxImageCount)
             count = caps.maxImageCount;
         VkSwapchainCreateInfoKHR ci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
@@ -175,7 +303,9 @@ namespace xrvk
     void SwapChain::destroy_swapchain()
     {
         Core &c = *core();
-        vkDeviceWaitIdle(c.device);
+        if (pacer)
+            pacer->drain();
+        c.wait_idle();
         for (VkSemaphore s : present_ready)
             vkDestroySemaphore(c.device, s, nullptr);
         present_ready.clear();
@@ -303,7 +433,7 @@ namespace xrvk
             if (!buffer)
                 return;
             Core &c = *core();
-            vkQueueWaitIdle(c.queue);
+            c.wait_idle();
             std::vector<uint8_t> rgba(size_t(w) * h * 4);
             memcpy(rgba.data(), ptr, rgba.size());
             if (swap_rb)
@@ -673,13 +803,37 @@ HRESULT IDXGISwapChain::Present(UINT sync_interval, UINT flags)
         c.next_frame();
         return S_OK;
     };
+    // what the pacer's presents ran into since the last frame (handled like an own vkQueuePresentKHR below)
+    if (sc->pacer)
+    {
+        const VkResult pr = sc->pacer->take_result();
+        if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR)
+        {
+            c.wait_idle();
+            sc->create_swapchain(sc->desc.Width, sc->desc.Height);
+        }
+        else if (pr == VK_ERROR_SURFACE_LOST_KHR)
+            sc->recreate_surface();
+        else if (pr != VK_SUCCESS)
+            fail("vkQueuePresentKHR: %s (%d)%s", result_name(pr), int(pr), result_hint(pr));
+    }
+    const double delay = sc->present_delay;
+    sc->present_delay = -1;
+    if (delay >= 0 && !sc->pacer)
+    {
+        sc->pacer = std::make_unique<PresentPacer>();
+        sc->extra_images = uint32_t(PresentPacer::kMaxJobs);
+        c.wait_idle();
+        sc->create_swapchain(sc->desc.Width, sc->desc.Height); // room for the held images
+        log("* vk: present pacing on (frame generation)");
+    }
     if (!sc->surface && !sc->recreate_surface())
         return unshown();
     const VkPresentModeKHR want = pick_mode(c.phys, sc->surface, sync_interval);
     if (want != sc->mode || !sc->swapchain)
     {
         sc->mode = want;
-        vkDeviceWaitIdle(c.device);
+        c.wait_idle();
         sc->create_swapchain(sc->desc.Width, sc->desc.Height);
         if (!sc->swapchain)
             return unshown();
@@ -696,7 +850,7 @@ HRESULT IDXGISwapChain::Present(UINT sync_interval, UINT flags)
         }
         else
         {
-            vkDeviceWaitIdle(c.device);
+            c.wait_idle();
             sc->create_swapchain(sc->desc.Width, sc->desc.Height);
         }
         if (!sc->swapchain)
@@ -755,16 +909,25 @@ HRESULT IDXGISwapChain::Present(UINT sync_interval, UINT flags)
     vkCmdPipelineBarrier2(cb, &dep);
 
     c.submit(acquire, VK_PIPELINE_STAGE_2_TRANSFER_BIT, sc->present_ready[idx]);
-    VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
-    pi.waitSemaphoreCount = 1;
-    pi.pWaitSemaphores = &sc->present_ready[idx];
-    pi.swapchainCount = 1;
-    pi.pSwapchains = &sc->swapchain;
-    pi.pImageIndices = &idx;
-    r = vkQueuePresentKHR(c.queue, &pi);
+    if (sc->pacer)
+    {
+        sc->pacer->push({sc->swapchain, idx, sc->present_ready[idx], c.timeline_value, delay > 0 ? delay : 0});
+        r = VK_SUCCESS; // its result is seen by the next Present
+    }
+    else
+    {
+        VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+        pi.waitSemaphoreCount = 1;
+        pi.pWaitSemaphores = &sc->present_ready[idx];
+        pi.swapchainCount = 1;
+        pi.pSwapchains = &sc->swapchain;
+        pi.pImageIndices = &idx;
+        std::lock_guard<std::mutex> q(c.queue_lock);
+        r = vkQueuePresentKHR(c.queue, &pi);
+    }
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR)
     {
-        vkDeviceWaitIdle(c.device);
+        c.wait_idle();
         sc->create_swapchain(sc->desc.Width, sc->desc.Height);
     }
     else if (r == VK_ERROR_SURFACE_LOST_KHR)
@@ -787,6 +950,14 @@ void xrvk_present_source(IDXGISwapChain *swap_chain, ID3D11Texture2D *texture)
 }
 
 // Frame generation destroyed its output: a new image may get the same handle as a cached source view.
+// Frame generation: the next Present is shown delay seconds after the previous one (0: once drawn).
+// The first call starts present pacing for the swap chain's lifetime.
+void xrvk_present_after(IDXGISwapChain *swap_chain, double delay)
+{
+    auto *sc = static_cast<SwapChain *>(static_cast<IDXGISwapChain4 *>(swap_chain));
+    sc->present_delay = delay > 0 ? delay : 0;
+}
+
 void xrvk_present_forget_sources()
 {
     present_pass().reset_source();

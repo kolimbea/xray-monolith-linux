@@ -117,6 +117,10 @@ namespace xrvk
         // frame slot: submit() takes the open one (submitted before the frame's commands) and it is reused
         // once the GPU passed that submission. upload_lock guards all of it (and the pool).
         std::mutex upload_lock;
+        // Host access to the queue (vkQueueSubmit2, vkQueuePresentKHR, vkQueueWaitIdle, vkDeviceWaitIdle) is
+        // externally synchronized: with frame generation a thread presents (vkDXGI.cpp, PresentPacer).
+        std::mutex queue_lock;
+        void wait_idle(); // vkDeviceWaitIdle under queue_lock
         VkCommandPool upload_pool = VK_NULL_HANDLE;
         VkCommandBuffer upload_open = VK_NULL_HANDLE;
         std::vector<VkCommandBuffer> upload_free;

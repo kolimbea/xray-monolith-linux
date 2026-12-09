@@ -32,7 +32,7 @@ namespace xrvk
         if (dxgi)
             dxgi->Release();
         if (Core *c = core(); c && !programs->programs.empty())
-            vkQueueWaitIdle(c->queue); // programs may still be referenced by recorded work
+            c->wait_idle(); // programs may still be referenced by recorded work
     }
 
     Program::~Program()

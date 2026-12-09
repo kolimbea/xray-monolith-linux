@@ -237,7 +237,7 @@ void main(uint3 LocalThreadId : SV_GroupThreadID, uint3 WorkGroupId : SV_GroupID
         Core &c = *core();
         if (t.image)
         {
-            vkDeviceWaitIdle(c.device); // frames in flight may still read it
+            c.wait_idle(); // frames in flight may still read it
             destroy_target(t);
         }
         VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -276,7 +276,7 @@ void main(uint3 LocalThreadId : SV_GroupThreadID, uint3 WorkGroupId : SV_GroupID
         m_src_next ^= 1;
         if (m_src_view[slot])
         {
-            vkDeviceWaitIdle(c.device);
+            c.wait_idle();
             vkDestroyImageView(c.device, m_src_view[slot], nullptr);
         }
         VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
@@ -390,7 +390,7 @@ void main(uint3 LocalThreadId : SV_GroupThreadID, uint3 WorkGroupId : SV_GroupID
         Core *c = core();
         if (!c || (!m_src_view[0] && !m_src_view[1]))
             return;
-        vkDeviceWaitIdle(c->device);
+        c->wait_idle();
         for (uint32_t i = 0; i < 2; ++i)
         {
             if (m_src_view[i])
@@ -405,7 +405,7 @@ void main(uint3 LocalThreadId : SV_GroupThreadID, uint3 WorkGroupId : SV_GroupID
         Core *c = core();
         if (!c)
             return;
-        vkDeviceWaitIdle(c->device);
+        c->wait_idle();
         destroy_target(m_graded);
         destroy_target(m_scaled);
         destroy_target(m_sharpened);
