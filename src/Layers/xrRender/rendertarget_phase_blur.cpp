@@ -312,6 +312,7 @@ void CRenderTarget::phase_ssfx_ssr()
 
 	p1.set(1.0f, 1.0f);
 
+	vrs.end(); // the combine writes the scene
 	if (!RImplementation.o.dx10_msaa)
 		u_setrt(rt_Generic_0, nullptr, nullptr, nullptr);
 	else
