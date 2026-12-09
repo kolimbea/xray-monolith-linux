@@ -9,6 +9,7 @@
 #include "../xrEngine/XR_IOConsole.h"
 
 #include <AL/efx.h>
+#include <atomic>
 
 BOOL reverb_overwrite = FALSE;
 
@@ -56,6 +57,28 @@ namespace soundSmoothingParams {
 extern CConsole* Console;
 
 CSoundRender_CoreA* SoundRenderA = nullptr;
+
+// exit() without the normal shutdown (Xlib exits when the X connection is lost) runs OpenAL Soft's library
+// destructor, which frees the HRTF tables of a device that is still open while its mixer thread keeps reading
+// them (SIGSEGV in MixHrtfBlend). atexit handlers run before library destructors: pause the device there.
+static std::atomic<ALCdevice*> s_open_device{nullptr};
+
+static void pause_open_device_at_exit()
+{
+	ALCdevice* device = s_open_device.exchange(nullptr);
+	if (!device || !alcIsExtensionPresent(device, "ALC_SOFT_pause_device"))
+		return;
+	using pause_fn = void (*)(ALCdevice*);
+	if (auto pause = reinterpret_cast<pause_fn>(alcGetProcAddress(device, "alcDevicePauseSOFT")))
+		pause(device);
+}
+
+static void track_open_device(ALCdevice* device)
+{
+	static const bool registered = atexit(pause_open_device_at_exit) == 0;
+	(void)registered;
+	s_open_device = device;
+}
 
 CSoundRender_CoreA::CSoundRender_CoreA() : CSoundRender_Core()
 {
@@ -344,6 +367,7 @@ void CSoundRender_CoreA::switch_device(LPCSTR device_name)
 
 	pDevice = newDevice;
 	pContext = newContext;
+	track_open_device(pDevice);
 	snd_device_name = deviceDesc.name;
 
 	alcMakeContextCurrent(pContext);
@@ -420,6 +444,7 @@ void CSoundRender_CoreA::_initialize(int stage)
 
 	// Set active context
 	AC_CHK(alcMakeContextCurrent(pContext));
+	track_open_device(pDevice);
 
 	// initialize listener
 	A_CHK(alListener3f (AL_POSITION,0.f,0.f,0.f));
@@ -527,6 +552,7 @@ void CSoundRender_CoreA::_clear()
 		T->_destroy();
 		xr_delete(T);
 	}
+	s_open_device = nullptr;
 	// Reset the current context to NULL.
 	alcMakeContextCurrent(NULL);
 	// Release the context and the device.
