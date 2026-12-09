@@ -59,13 +59,17 @@ CScriptSound::CScriptSound(LPCSTR caSoundName, ESoundTypes sound_type)
 	}
 }
 
+bool g_script_sounds_stop_on_destroy = false;
+
 CScriptSound::~CScriptSound()
 {
 	// Scripts play one-shots through temporary sound_objects (item equip/pickup sounds, utils_obj.play_sound):
 	// when Lua's GC finalized one, destroy() stopped the sound mid-playback. A playing one-shot is left to
 	// finish: the emitter holds its own reference to the sound data and releases it at the end. Looped
 	// sounds still stop with their object, or they would play forever. (After CnRJay's xray-monolith-gc64.)
-	if (!m_looped && m_sound._feedback())
+	// When the whole Lua state closes (game load, quit to menu) every sound stops as before: Return Menu
+	// Music's menu theme otherwise played on over the loaded game.
+	if (!m_looped && !g_script_sounds_stop_on_destroy && m_sound._feedback())
 	{
 		m_sound._p = nullptr;
 		return;

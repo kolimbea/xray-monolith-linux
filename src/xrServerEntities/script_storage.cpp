@@ -307,11 +307,20 @@ CScriptStorage::CScriptStorage()
 
 // Script wrappers of destroyed game objects (script_game_object_use.cpp) live until no Lua state can reach them.
 extern void script_game_objects_free_detached();
+// Set while a Lua state closes: its sound_objects then stop their sounds (script_sound.cpp).
+extern bool g_script_sounds_stop_on_destroy;
+
+static void close_lua_state(lua_State* L)
+{
+	g_script_sounds_stop_on_destroy = true;
+	lua_close(L);
+	g_script_sounds_stop_on_destroy = false;
+}
 
 CScriptStorage::~CScriptStorage()
 {
 	if (m_virtual_machine)
-		lua_close(m_virtual_machine);
+		close_lua_state(m_virtual_machine);
 	script_game_objects_free_detached();
 }
 
@@ -529,7 +538,7 @@ BOOL lua_use_functor_cache = FALSE;
 void CScriptStorage::reinit()
 {
 	if (m_virtual_machine)
-		lua_close(m_virtual_machine);
+		close_lua_state(m_virtual_machine);
 	script_game_objects_free_detached();
 	
 #ifdef USE_GSC_MEM_ALLOC
