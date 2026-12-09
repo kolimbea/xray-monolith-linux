@@ -20,6 +20,9 @@ Audited enabled loose-file providers in G.A.M.M.A. Co-op, 2026-10-07:
     Linux port: GAMMA now takes deffer_impl_flat.ps from Project INVERNO 1.09.1.12;
     its bump strength (0.6) and gloss (0.95) are kept, only the motion vectors are added.
   (Since 0.63 no ssfx_* shader is overridden; SSS / Atmospherics use their own.)
+  variants/atmospherics_rc8.2: deffer_grass.vs and deffer_impl_flat.ps of Atmospherics RC8.2 "In common"
+    (the SSS 24 GAMMA setup) with the same motion vector additions; overrides.sha256 picks them over that
+    version (third field), so grass and flat surfaces keep motion vectors there too.
   189- Beef's NVG - theRealBeef:
     night_vision.h
   Optional WearableDevices:

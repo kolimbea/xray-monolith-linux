@@ -1,9 +1,13 @@
 # sha256 of the file each override was made against, as in the audited GAMMA install; "-" = the base
 # game's packed file (applied only while no mod has a loose copy). The launcher skips an override when
-# the player's file differs. Files not listed here are new and always applied.
+# the player's file differs. Files not listed here are new and always applied. A third field names the
+# replacement to use over that version instead (a file of variants/, for another version of the mod);
+# a path may have several lines, one per version it supports.
 989b3e483bc29af3482a15f7be38577d8d55f0c7bed5476a1bdf09590ca388dd  gamedata/shaders/r3/combine_volumetric.ps
 d38263727b610ccc75f1f79b2d4ff48ff036867545e100942ab39dca18fa2170  gamedata/shaders/r3/deffer_grass.vs
+49242e60cf8f110088233d3be286fad7189490eb79859e93edff122fe17f3774  gamedata/shaders/r3/deffer_grass.vs  variants/atmospherics_rc8.2/gamedata/shaders/r3/deffer_grass.vs
 1b6b831774324d9730d4211706ef113f5a710d0ce8f92b21ce9cbfbac49f702b  gamedata/shaders/r3/deffer_impl_flat.ps
+6a9054005cac185ace066623d4e54182df97fe81ceee2a5180c8d8c1a75dc35e  gamedata/shaders/r3/deffer_impl_flat.ps  variants/atmospherics_rc8.2/gamedata/shaders/r3/deffer_impl_flat.ps
 -  gamedata/shaders/r3/lmape.vs
 343ca134ad8053fe6dbc5ce3240ff252bd3ec5d104a533a38269da4597a361aa  gamedata/shaders/r3/night_vision.h
 -  gamedata/shaders/r3/particle-clip.vs

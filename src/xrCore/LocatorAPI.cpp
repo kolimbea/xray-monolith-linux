@@ -1852,7 +1852,11 @@ void CLocatorAPI::register_engine_layers()
 			const size_t sp = line.find("  ");
 			if (!line.empty() && line[0] != '#' && sp != std::string::npos)
 			{
-				xr_string rel = line.substr(sp + 2).c_str();
+				// "<sha256>  <path>  <variant>": the variant is the launcher's (a file outside gamedata/)
+				const size_t sp2 = line.find("  ", sp + 2);
+				xr_string rel = line.substr(sp + 2, sp2 == std::string::npos ? std::string::npos : sp2 - sp - 2).c_str();
+				if (!rel.empty() && rel.back() == '\r')
+					rel.pop_back();
 				xr_strlwr(rel);
 				replacements.insert(rel);
 			}
