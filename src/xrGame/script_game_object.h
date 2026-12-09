@@ -179,6 +179,11 @@ namespace luabind
 class CScriptGameObject
 {
 	mutable CGameObject* m_game_object;
+	// What the destroyed object was. Mods call section(), name() and clsid() on game_objects of destroyed
+	// items; on Windows the freed object usually still held these and the calls worked by luck.
+	shared_str m_detached_name;
+	shared_str m_detached_section;
+	int m_detached_clsid = -1;
 	CScriptGameObject(CScriptGameObject const& game_object);
 
 public:

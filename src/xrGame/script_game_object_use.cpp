@@ -4,6 +4,7 @@
 #include "script_game_object_impl.h"
 #include "UsableScriptObject.h"
 #include "GameObject.h"
+#include "object_factory.h"
 #include "script_storage_space.h"
 #include "script_engine.h"
 #include "stalker_planner.h"
@@ -79,6 +80,13 @@ CScriptGameObject::~CScriptGameObject()
 void CScriptGameObject::detach_from_game_object()
 {
 	unregister_door();
+	if (m_game_object)
+	{
+		m_detached_name = m_game_object->cName();
+		m_detached_section = m_game_object->cNameSect();
+		// net_Destroy has already reset the object's own script clsid
+		m_detached_clsid = object_factory().script_clsid(m_game_object->CLS_ID);
+	}
 	m_game_object = nullptr;
 }
 
@@ -120,21 +128,25 @@ CScriptGameObject* CScriptGameObject::Parent() const
 int CScriptGameObject::clsid() const
 {
 	if (!this) return -1;
+	if (!m_game_object) return m_detached_clsid;
 	return (object().clsid());
 }
 
 LPCSTR CScriptGameObject::Name() const
 {
+	if (!m_game_object) return *m_detached_name;
 	return (*object().cName());
 }
 
 shared_str CScriptGameObject::cName() const
 {
+	if (!m_game_object) return m_detached_name;
 	return (object().cName());
 }
 
 LPCSTR CScriptGameObject::Section() const
 {
+	if (!m_game_object) return *m_detached_section;
 	return (*object().cNameSect());
 }
 
