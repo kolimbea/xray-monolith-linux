@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "DlssIntegration.h"
+#include "FrameGeneration.h"
 #include "DlssD3D11.h"
 #include "Fsr3D3D11.h"
 #include "../../../xrEngine/IGame_Persistent.h"
@@ -376,6 +377,16 @@ bool FrameGenerationSupported(unsigned id)
     }
     default: return false;
     }
+#elif defined(USE_VK)
+    switch (id)
+    {
+    case 0: return true;
+    case 2: return HW.pDevice != nullptr; // FSR (FrameGenerationVK.cpp): any Vulkan GPU
+    case 1:
+    case 3: // 3x and 4x: 2 or 3 generated frames, if NGX allows that many (RTX 50)
+    case 4: return HW.pDevice && fg::DlssFramesMax() >= (id == 1 ? 1u : id - 1);
+    default: return false;
+    }
 #else
     return id == 0;
 #endif
@@ -399,6 +410,9 @@ void SupportSummary(char* text, unsigned size)
         const bool running = bridge && bridge->Runtime() == PresentRuntime::Streamline && bridge->FrameGenerationReady();
         dlssGeneration = running || StreamlineIntegration::CanInitialize() ? "1" : "restart";
     }
+#endif
+#if defined(USE_VK) && !defined(XR_DX12_BRIDGE)
+    if (FrameGenerationSupported(1)) dlssGeneration = "1";
 #endif
     xr_sprintf(text, size, "dlss=%u fsr3=%u fsr_dx12=%s fg_dlss=%s fg_fsr=%s",
         unsigned(UpscalerSupported(1)), unsigned(UpscalerSupported(2)), fsrUpscaler, dlssGeneration, fsrGeneration);

@@ -4,6 +4,16 @@
 #ifndef XR_NGX
 namespace dlss
 {
+    namespace ngxvk
+    {
+        NVSDK_NGX_Parameter *Acquire(const wchar_t *, void (*log)(const char *, unsigned))
+        {
+            if (log)
+                log("NVIDIA NGX is not linked into this build (build/deps/ngx-310.4.0 missing)", 0);
+            return nullptr;
+        }
+        void Release() {}
+    }
     D3D11Backend::~D3D11Backend() = default;
     bool D3D11Backend::Initialize(ID3D11Device *, const wchar_t *, Log log)
     {
@@ -109,6 +119,92 @@ namespace dlss
         }
     }
 
+    namespace ngxvk
+    {
+        namespace
+        {
+            int references = 0;
+            NVSDK_NGX_Parameter *capabilities = nullptr;
+
+            bool Ok(NVSDK_NGX_Result result, const char *stage, void (*log)(const char *, unsigned))
+            {
+                if (NVSDK_NGX_SUCCEED(result))
+                    return true;
+                if (log)
+                {
+                    char message[512];
+                    const wchar_t *description = GetNGXResultAsString(result);
+                    std::snprintf(message, sizeof(message), "%s: %ls", stage, description ? description : L"Unknown NGX error");
+                    log(message, unsigned(result));
+                }
+                return false;
+            }
+        }
+
+        NVSDK_NGX_Parameter *Acquire(const wchar_t *cachePath, void (*log)(const char *, unsigned))
+        {
+            if (references)
+            {
+                ++references;
+                return capabilities;
+            }
+            xrvk::Core *c = xrvk::core();
+            if (!cachePath || !*cachePath || !c)
+            {
+                if (log)
+                    log("NGX initialization requires a device and a valid cache path", unsigned(E_INVALIDARG));
+                return nullptr;
+            }
+            if (!c->ngx)
+            {
+                if (log)
+                    log("The Vulkan device lacks the extensions NVIDIA NGX needs (VK_NVX_binary_import, "
+                        "VK_NVX_image_view_handle, buffer device address): not an NVIDIA driver, or XR_VK_NO_NGX is set",
+                        0);
+                return nullptr;
+            }
+            const std::wstring folder = ExecutableFolder();
+            const wchar_t *paths[] = {folder.c_str()};
+            NVSDK_NGX_FeatureCommonInfo info = {};
+            info.PathListInfo.Path = paths;
+            info.PathListInfo.Length = folder.empty() ? 0 : 1;
+            const char *verbose = getenv("XR_NGX_LOG");
+            info.LoggingInfo.LoggingCallback = NgxLog;
+            info.LoggingInfo.MinimumLoggingLevel =
+                verbose && *verbose == '2' ? NVSDK_NGX_LOGGING_LEVEL_VERBOSE : NVSDK_NGX_LOGGING_LEVEL_ON;
+            info.LoggingInfo.DisableOtherLoggingSinks = true; // no nvngx*.log files in the user's appdata
+            // the engine's paths use Windows separators; NGX writes its logs there
+            std::wstring cache(cachePath);
+            for (wchar_t &ch : cache)
+                if (ch == L'\\')
+                    ch = L'/';
+            // Stable project identifier for this integration (the D3D11 backend's), not a borrowed NVIDIA app ID.
+            if (!Ok(NVSDK_NGX_VULKAN_Init_with_ProjectID("6f27fb13-3c63-4b18-8f66-503897a6aabe", NVSDK_NGX_ENGINE_TYPE_CUSTOM,
+                                                         "xray-monolith", cache.c_str(), c->instance, c->phys, c->device,
+                                                         vkGetInstanceProcAddr, vkGetDeviceProcAddr, &info),
+                    "NGX Vulkan initialization", log))
+                return nullptr;
+            if (!Ok(NVSDK_NGX_VULKAN_GetCapabilityParameters(&capabilities), "NGX capabilities", log))
+            {
+                capabilities = nullptr;
+                Ok(NVSDK_NGX_VULKAN_Shutdown1(c->device), "NGX shutdown", log);
+                return nullptr;
+            }
+            references = 1;
+            return capabilities;
+        }
+
+        void Release()
+        {
+            if (!references || --references)
+                return;
+            if (capabilities)
+                Ok(NVSDK_NGX_VULKAN_DestroyParameters(capabilities), "NGX parameter release", nullptr);
+            capabilities = nullptr;
+            Ok(NVSDK_NGX_VULKAN_Shutdown1(xrvk::core()->device), "NGX shutdown", nullptr);
+        }
+    }
+
     D3D11Backend::~D3D11Backend()
     {
         Shutdown();
@@ -141,48 +237,15 @@ namespace dlss
                 m_log("DLSS initialization requires a device and a valid cache path", unsigned(E_INVALIDARG));
             return false;
         }
-        if (!c->ngx)
-        {
-            if (m_log)
-                m_log("The Vulkan device lacks the extensions NVIDIA NGX needs (VK_NVX_binary_import, "
-                      "VK_NVX_image_view_handle, buffer device address): not an NVIDIA driver, or XR_VK_NO_NGX is set",
-                      0);
-            return false;
-        }
         m_device = device;
         device->GetImmediateContext(&m_context);
-
-        const std::wstring folder = ExecutableFolder();
-        const wchar_t *paths[] = {folder.c_str()};
-        NVSDK_NGX_FeatureCommonInfo info = {};
-        info.PathListInfo.Path = paths;
-        info.PathListInfo.Length = folder.empty() ? 0 : 1;
-        const char *verbose = getenv("XR_NGX_LOG");
-        info.LoggingInfo.LoggingCallback = NgxLog;
-        info.LoggingInfo.MinimumLoggingLevel =
-            verbose && *verbose == '2' ? NVSDK_NGX_LOGGING_LEVEL_VERBOSE : NVSDK_NGX_LOGGING_LEVEL_ON;
-        info.LoggingInfo.DisableOtherLoggingSinks = true; // no nvngx*.log files in the user's appdata
-        // Stable project identifier for this integration (the D3D11 backend's), not a borrowed NVIDIA app ID.
-        // the engine's paths use Windows separators; NGX writes its logs there
-        std::wstring cache(cachePath);
-        for (wchar_t &ch : cache)
-            if (ch == L'\\')
-                ch = L'/';
-        const auto result = NVSDK_NGX_VULKAN_Init_with_ProjectID("6f27fb13-3c63-4b18-8f66-503897a6aabe",
-                                                                 NVSDK_NGX_ENGINE_TYPE_CUSTOM, "xray-monolith", cache.c_str(),
-                                                                 c->instance, c->phys, c->device, vkGetInstanceProcAddr,
-                                                                 vkGetDeviceProcAddr, &info);
-        if (!Check(result, "NGX Vulkan initialization"))
+        m_parameters = ngxvk::Acquire(cachePath, m_log);
+        if (!m_parameters)
         {
             Shutdown();
             return false;
         }
         m_initialized = true;
-        if (!Check(NVSDK_NGX_VULKAN_GetCapabilityParameters(&m_parameters), "NGX capabilities"))
-        {
-            Shutdown();
-            return false;
-        }
         int available = 0;
         if (!Check(m_parameters->Get(NVSDK_NGX_Parameter_SuperSampling_Available, &available), "DLSS availability") ||
             !available)
@@ -387,11 +450,9 @@ namespace dlss
     void D3D11Backend::Shutdown()
     {
         ReleaseFeature();
-        if (m_parameters)
-            Check(NVSDK_NGX_VULKAN_DestroyParameters(m_parameters), "NGX parameter release");
-        m_parameters = nullptr;
+        m_parameters = nullptr; // NGX's, released with it
         if (m_initialized)
-            Check(NVSDK_NGX_VULKAN_Shutdown1(xrvk::core()->device), "NGX shutdown");
+            ngxvk::Release();
         m_initialized = false;
         m_context.Reset();
         m_device.Reset();

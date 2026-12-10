@@ -20,8 +20,16 @@
 #include "../../../../sdk/FSR3/include/FidelityFX/host/backends/dx11/ffx_dx11.h"
 
 #include <chrono>
+#include <cfloat>
 #include <memory>
 #include <vector>
+#ifdef XR_NGX
+#include "vkCore.h"
+#include "vkExternal.h"
+#include "../../../../sdk/DLSS/include/nvsdk_ngx_vk.h"
+#include "../../../../sdk/DLSS/include/nvsdk_ngx_helpers_vk.h"
+#include "../../../../sdk/DLSS/include/nvsdk_ngx_helpers_dlssg_vk.h"
+#endif
 
 extern u32 ps_r_frame_generation;
 
@@ -37,6 +45,11 @@ namespace fg
     {
         using Microsoft::WRL::ComPtr;
         constexpr u32 Fsr = 2; // r_frame_generation value, as in the DX12 build
+        // dlss = 2x, dlss3x, dlss4x (ids 1, 3, 4, as in the DX12 build)
+        bool IsDlss(u32 value)
+        {
+            return value == 1 || value == 3 || value == 4;
+        }
 
 // Development aid (XR_VK_FG_TIMING): GPU time of the prepare, optical flow and interpolation work, from
 // D3D11 timestamp queries (nanoseconds on this renderer, vkQuery.cpp), read a few frames later and logged
@@ -549,6 +562,373 @@ m_timing.Stamp(m_device.Get(), m_context.Get(), Timing::InterpolationEnd);
             m_failed = true;
             return false;
         }
+#ifdef XR_NGX
+        // DLSS frame generation (r_frame_generation dlss / dlss3x / dlss4x): NVIDIA NGX's DLSS-G feature for Vulkan
+        // (libnvidia-ngx-dlssg.so beside the binary, RTX 40 or newer; 3x/4x need what NGX reports as the most
+        // generated frames). Same inputs as the FSR generator and the DX12 path (FrameGeneration.cpp, Streamline
+        // constants); the generated frames go out through the same present pacing, evenly between real frames.
+        class DlssGenerator
+        {
+        public:
+            ~DlssGenerator()
+            {
+                Destroy();
+            }
+            bool Prepare();
+            void CaptureHudless();
+            bool Present(IDXGISwapChain *swapChain, UINT interval, UINT flags);
+            void Destroy();
+            // The most frames DLSS-G generates per real frame here, 0: unavailable. Probed once.
+            unsigned FramesMax();
+
+        private:
+            bool Acquire();
+            bool Create(VkFormat format, dlss::Size render, dlss::Size display);
+            bool Check(NVSDK_NGX_Result result, const char *stage)
+            {
+                if (NVSDK_NGX_SUCCEED(result))
+                    return true;
+                const wchar_t *text = GetNGXResultAsString(result);
+                Msg("! [FG] DLSS frame generation: %s: %ls (0x%08X)", stage, text ? text : L"unknown", unsigned(result));
+                return false;
+            }
+
+            NVSDK_NGX_Parameter *m_caps = nullptr, *m_params = nullptr;
+            NVSDK_NGX_Handle *m_feature = nullptr;
+            bool m_acquired = false, m_failed = false, m_prepared = false, m_havePrevious = false, m_haveHudless = false;
+            int m_framesMax = -1;
+            ComPtr<ID3D11Texture2D> m_outputs[3], m_hudless;
+            ID3D11Texture2D *m_depth = nullptr, *m_motion = nullptr;
+            dlss::Size m_render, m_display;
+            VkFormat m_format = VK_FORMAT_UNDEFINED;
+            NVSDK_NGX_DLSSG_Opt_Eval_Params m_eval{};
+            Fmatrix m_previousTransform{};
+            Fvector m_previousPosition{}, m_previousDirection{};
+            float m_previousFov = 0;
+            u32 m_previousFrame = 0, m_reported = 0;
+            std::chrono::steady_clock::time_point m_lastPresent{};
+            float m_interval = 0;
+        };
+
+        DlssGenerator dlssGenerator;
+
+        void NgxFgLog(const char *stage, unsigned result)
+        {
+            Msg("! [FG] DLSS frame generation: %s (0x%08X)", stage, result);
+        }
+
+        // A view of the whole image for one evaluation, destroyed once the GPU finished the frame.
+        bool NgxResource(ID3D11Texture2D *texture, bool readWrite, NVSDK_NGX_Resource_VK &out)
+        {
+            xrvk::ExternalImage img;
+            if (!texture || !xrvk::external_image(texture, img))
+                return false;
+            xrvk::Core *c = xrvk::core();
+            VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+            vi.image = img.image;
+            vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            vi.format = img.format;
+            vi.subresourceRange = {img.aspect, 0, 1, 0, 1};
+            VkImageView view = VK_NULL_HANDLE;
+            if (vkCreateImageView(c->device, &vi, nullptr, &view) != VK_SUCCESS)
+                return false;
+            c->defer([view]() { vkDestroyImageView(xrvk::core()->device, view, nullptr); });
+            out = NVSDK_NGX_Create_ImageView_Resource_VK(view, img.image, vi.subresourceRange, img.format, img.width, img.height, readWrite);
+            return true;
+        }
+
+        bool DlssGenerator::Acquire()
+        {
+            if (m_acquired)
+                return true;
+            string_path folder;
+            FS.update_path(folder, "$app_data_root$", "");
+            wchar_t cache[MAX_PATH] = {};
+            if (!MultiByteToWideChar(CP_ACP, 0, folder, -1, cache, MAX_PATH))
+                return false;
+            m_caps = dlss::ngxvk::Acquire(cache, NgxFgLog);
+            m_acquired = m_caps != nullptr;
+            return m_acquired;
+        }
+
+        unsigned DlssGenerator::FramesMax()
+        {
+            if (m_framesMax >= 0)
+                return unsigned(m_framesMax);
+            m_framesMax = 0;
+            if (HW.Caps.id_vendor != 0x10DE || !Acquire())
+                return 0;
+            int available = 0;
+            if (NVSDK_NGX_SUCCEED(m_caps->Get(NVSDK_NGX_Parameter_FrameGeneration_Available, &available)) && available)
+            {
+                unsigned max = 0;
+                // Absent from older runtimes: 2x only.
+                if (NVSDK_NGX_FAILED(m_caps->Get(NVSDK_NGX_DLSSG_Parameter_MultiFrameCountMax, &max)) || !max)
+                    max = 1;
+                m_framesMax = int(std::min(max, 3u));
+            }
+            Msg("[FG] DLSS frame generation probe: %s (most generated frames %d)", m_framesMax ? "available" : "unavailable", m_framesMax);
+            // Keep NGX loaded only while DLSS-G is selected.
+            if (!IsDlss(ps_r_frame_generation))
+                Destroy();
+            return unsigned(m_framesMax);
+        }
+
+        bool DlssGenerator::Create(VkFormat format, dlss::Size render, dlss::Size display)
+        {
+            if (m_feature)
+            {
+                xrvk::core()->wait_idle(); // frames in flight may still use it
+                Check(NVSDK_NGX_VULKAN_ReleaseFeature(m_feature), "feature release");
+                m_feature = nullptr;
+            }
+            if (!m_params && !Check(NVSDK_NGX_VULKAN_AllocateParameters(&m_params), "parameter allocation"))
+                return false;
+            NVSDK_NGX_DLSSG_Create_Params create{};
+            create.Width = display.width;
+            create.Height = display.height;
+            create.NativeBackbufferFormat = unsigned(format);
+            create.RenderWidth = render.width;
+            create.RenderHeight = render.height;
+            create.DynamicResolutionScaling = false;
+            NVSDK_NGX_Result result = NVSDK_NGX_Result_Fail;
+            ComPtr<ID3D11DeviceContext> context;
+            HW.pDevice->GetImmediateContext(&context);
+            xrvk::record_external(context.Get(), nullptr, 0, [&](VkCommandBuffer cb) {
+                result = NGX_VK_CREATE_DLSSG(cb, 1, 1, &m_feature, m_params, &create);
+            });
+            if (!Check(result, "feature creation"))
+            {
+                m_feature = nullptr;
+                return false;
+            }
+            xrvk_present_forget_sources();
+            for (ComPtr<ID3D11Texture2D> &out : m_outputs)
+            {
+                D3D11_TEXTURE2D_DESC desc{};
+                desc.Width = display.width;
+                desc.Height = display.height;
+                desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+                desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM; // the back buffer's (dx10HW.cpp, without HDR10)
+                desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+                out.Reset();
+                if (FAILED(HW.pDevice->CreateTexture2D(&desc, nullptr, &out)))
+                {
+                    NgxFgLog("output allocation", unsigned(E_OUTOFMEMORY));
+                    return false;
+                }
+            }
+            m_format = format;
+            m_render = render;
+            m_display = display;
+            m_havePrevious = false;
+            Msg("* [FG] DLSS frame generation ready: render %ux%u, display %ux%u, up to %d generated frames", render.width, render.height,
+                display.width, display.height, m_framesMax);
+            return true;
+        }
+
+        void DlssGenerator::Destroy()
+        {
+            if (m_feature || m_params)
+                xrvk::core()->wait_idle();
+            if (m_feature)
+                Check(NVSDK_NGX_VULKAN_ReleaseFeature(m_feature), "feature release");
+            if (m_params)
+                Check(NVSDK_NGX_VULKAN_DestroyParameters(m_params), "parameter release");
+            m_feature = nullptr;
+            m_params = nullptr;
+            if (m_acquired)
+                dlss::ngxvk::Release();
+            m_acquired = false;
+            m_caps = nullptr;
+            if (m_outputs[0])
+                xrvk_present_forget_sources();
+            for (ComPtr<ID3D11Texture2D> &out : m_outputs)
+                out.Reset();
+            m_hudless.Reset();
+            m_haveHudless = m_prepared = m_havePrevious = false;
+            m_render = m_display = {};
+            m_format = VK_FORMAT_UNDEFINED;
+        }
+
+        bool DlssGenerator::Prepare()
+        {
+            m_prepared = false;
+            if (!IsDlss(ps_r_frame_generation) || m_failed || !dlss::Active() || Device.m_SecondViewport.IsSVPFrame())
+                return false;
+            m_depth = dlss::SceneDepthTexture();
+            m_motion = RImplementation.Target->rt_ssfx_motion_vectors->pSurface;
+            if (!m_depth || !m_motion || !FramesMax())
+                return false;
+            // Camera cuts and matrices as in the DX12 path (FrameGeneration.cpp CaptureScene).
+            const u32 maxGap = Device.m_SecondViewport.IsSVPActive() ? Device.m_SecondViewport.GetSVPFrameDelay() : 1;
+            const bool cut = !m_havePrevious || Device.dwFrame <= m_previousFrame || Device.dwFrame - m_previousFrame > maxGap ||
+                             m_previousPosition.distance_to_sqr(Device.vCameraPosition) > 64.f ||
+                             m_previousDirection.dotproduct(Device.vCameraDirection) < .25f || _abs(m_previousFov - Device.fFOV) > 10.f;
+            Fmatrix inverseProjection, inverseCurrent, clipToPrevious, previousToClip;
+            D3DXMatrixInverse((D3DXMATRIX *)&inverseProjection, nullptr, (D3DXMATRIX *)&Device.mProject);
+            D3DXMatrixInverse((D3DXMATRIX *)&inverseCurrent, nullptr, (D3DXMATRIX *)&Device.mFullTransform);
+            clipToPrevious.mul(cut ? Device.mFullTransform : m_previousTransform, inverseCurrent);
+            D3DXMatrixInverse((D3DXMATRIX *)&previousToClip, nullptr, (D3DXMATRIX *)&clipToPrevious);
+            static_assert(sizeof(Fmatrix) == sizeof(m_eval.cameraViewToClip), "Fmatrix layout");
+            static const Fmatrix identity = Fidentity;
+            NVSDK_NGX_DLSSG_Opt_Eval_Params &e = m_eval;
+            e = NVSDK_NGX_DLSSG_Opt_Eval_Params{};
+            memcpy(e.cameraViewToClip, &Device.mProject, sizeof(Fmatrix));
+            memcpy(e.clipToCameraView, &inverseProjection, sizeof(Fmatrix));
+            memcpy(e.clipToLensClip, &identity, sizeof(Fmatrix));
+            memcpy(e.clipToPrevClip, &clipToPrevious, sizeof(Fmatrix));
+            memcpy(e.prevClipToClip, &previousToClip, sizeof(Fmatrix));
+            const auto jitter = dlss::RasterJitter();
+            e.jitterOffset[0] = jitter.x;
+            e.jitterOffset[1] = jitter.y;
+            // SSS stores current UV minus previous UV
+            e.mvecScale[0] = e.mvecScale[1] = -1.f;
+            const Fvector *vectors[] = {&Device.vCameraPosition, &Device.vCameraTop, &Device.vCameraRight, &Device.vCameraDirection};
+            float *targets[] = {e.cameraPos, e.cameraUp, e.cameraRight, e.cameraFwd};
+            for (int i = 0; i < 4; ++i)
+            {
+                targets[i][0] = vectors[i]->x;
+                targets[i][1] = vectors[i]->y;
+                targets[i][2] = vectors[i]->z;
+            }
+            e.cameraNear = -Device.mProject._43 / Device.mProject._33;
+            e.cameraFar = -Device.mProject._43 / (Device.mProject._33 - 1.f);
+            e.cameraFOV = 2.f * atanf(1.f / Device.mProject._22);
+            e.cameraAspectRatio = Device.mProject._22 / Device.mProject._11;
+            e.depthInverted = false;
+            e.cameraMotionIncluded = true;
+            e.reset = cut;
+            e.motionVectorsInvalidValue = FLT_MAX; // Streamline's default: no vector is marked invalid
+            const dlss::Size render{dlss::RenderWidth(), dlss::RenderHeight()};
+            e.mvecsSubrectSize = e.depthSubrectSize = {render.width, render.height};
+            e.hudLessSubrectSize = e.backbufferSubrectSize = {Device.dwWidth, Device.dwHeight};
+            m_previousFrame = Device.dwFrame;
+            m_previousTransform = Device.mFullTransform;
+            m_previousPosition = Device.vCameraPosition;
+            m_previousDirection = Device.vCameraDirection;
+            m_previousFov = Device.fFOV;
+            m_prepared = true;
+            return true;
+        }
+
+        void DlssGenerator::CaptureHudless()
+        {
+            m_haveHudless = false;
+            if (!m_prepared || !HW.m_pSwapChain)
+                return;
+            ComPtr<ID3D11Texture2D> backBuffer;
+            if (FAILED(HW.m_pSwapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void **>(backBuffer.GetAddressOf()))))
+                return;
+            D3D11_TEXTURE2D_DESC desc{};
+            backBuffer->GetDesc(&desc);
+            if (desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM)
+                return;
+            if (m_hudless)
+            {
+                D3D11_TEXTURE2D_DESC have{};
+                m_hudless->GetDesc(&have);
+                if (have.Width != desc.Width || have.Height != desc.Height)
+                    m_hudless.Reset();
+            }
+            if (!m_hudless)
+            {
+                desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                desc.MiscFlags = 0;
+                if (FAILED(HW.pDevice->CreateTexture2D(&desc, nullptr, &m_hudless)))
+                    return;
+            }
+            ComPtr<ID3D11DeviceContext> context;
+            HW.pDevice->GetImmediateContext(&context);
+            context->CopyResource(m_hudless.Get(), backBuffer.Get());
+            m_haveHudless = true;
+        }
+
+        bool DlssGenerator::Present(IDXGISwapChain *swapChain, UINT interval, UINT flags)
+        {
+            const auto now = std::chrono::steady_clock::now();
+            if (m_lastPresent.time_since_epoch().count())
+            {
+                const float dt = std::chrono::duration<float>(now - m_lastPresent).count();
+                m_interval = m_interval > 0 ? m_interval * .9f + dt * .1f : dt;
+            }
+            m_lastPresent = now;
+            if (!m_prepared)
+            {
+                m_havePrevious = false;
+                return false;
+            }
+            m_prepared = false;
+            ComPtr<ID3D11Texture2D> backBuffer;
+            if (FAILED(swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void **>(backBuffer.GetAddressOf()))))
+                return false;
+            xrvk::ExternalImage bb;
+            if (!xrvk::external_image(backBuffer.Get(), bb))
+                return false;
+            const dlss::Size render{dlss::RenderWidth(), dlss::RenderHeight()};
+            const dlss::Size display{bb.width, bb.height};
+            if (!m_feature || bb.format != m_format || display.width != m_display.width || display.height != m_display.height ||
+                render.width != m_render.width || render.height != m_render.height)
+                if (!Create(bb.format, render, display))
+                {
+                    m_failed = true;
+                    Msg("! [FG] DLSS frame generation off for this session");
+                    return false;
+                }
+            const unsigned frames = std::min(ps_r_frame_generation == 1 ? 1u : ps_r_frame_generation - 1u, FramesMax());
+            NVSDK_NGX_Resource_VK color{}, depth{}, motion{}, hudless{}, outputs[3]{};
+            const bool hud = m_haveHudless && NgxResource(m_hudless.Get(), false, hudless);
+            m_haveHudless = false;
+            if (!NgxResource(backBuffer.Get(), false, color) || !NgxResource(m_depth, false, depth) || !NgxResource(m_motion, false, motion))
+                return false;
+            for (unsigned i = 0; i < frames; ++i)
+                if (!NgxResource(m_outputs[i].Get(), true, outputs[i]))
+                    return false;
+            const bool reset = m_eval.reset || !m_havePrevious;
+            m_eval.reset = reset;
+            m_eval.multiFrameCount = frames;
+            ComPtr<ID3D11DeviceContext> context;
+            HW.pDevice->GetImmediateContext(&context);
+            for (unsigned i = 0; i < frames; ++i)
+            {
+                NVSDK_NGX_VK_DLSSG_Eval_Params eval{};
+                eval.pBackbuffer = &color;
+                eval.pDepth = &depth;
+                eval.pMVecs = &motion;
+                eval.pHudless = hud ? &hudless : nullptr;
+                eval.pOutputInterpFrame = &outputs[i];
+                m_eval.multiFrameIndex = i + 1;
+                ID3D11Resource *used[] = {backBuffer.Get(), m_depth, m_motion, m_outputs[i].Get(), hud ? m_hudless.Get() : nullptr};
+                NVSDK_NGX_Result result = NVSDK_NGX_Result_Fail;
+                xrvk::record_external(context.Get(), used, hud ? 5 : 4, [&](VkCommandBuffer cb) {
+                    result = NGX_VK_EVALUATE_DLSSG(cb, m_feature, m_params, &eval, &m_eval);
+                });
+                if (!Check(result, "evaluation failed; frame generation off"))
+                {
+                    m_failed = true;
+                    return false;
+                }
+            }
+            const bool show = m_havePrevious && !reset;
+            m_havePrevious = true;
+            if (!show)
+                return false;
+            if (m_reported++ == 0)
+                Msg("* [FG] first DLSS generated frame presented (engine frame %u, %u per real frame)", Device.dwFrame, frames);
+            // Evenly between real frames: the generated ones a share of the real interval apart, the real one after
+            // the last (the present thread waits, vkDXGI.cpp PresentPacer). With vsync every present takes its own
+            // refresh: no waits.
+            const float step = interval ? 0.f : std::min(m_interval / float(frames + 1), .05f);
+            for (unsigned i = 0; i < frames; ++i)
+            {
+                xrvk_present_source(swapChain, m_outputs[i].Get());
+                xrvk_present_after(swapChain, i ? step : 0.f);
+                swapChain->Present(interval, flags);
+            }
+            xrvk_present_after(swapChain, step);
+            return true;
+        }
+#endif
     } // namespace
 
     void BeginSimulation()
@@ -565,19 +945,44 @@ m_timing.Stamp(m_device.Get(), m_context.Get(), Timing::InterpolationEnd);
     }
     void CaptureScene()
     {
+#ifdef XR_NGX
+        if (IsDlss(ps_r_frame_generation))
+        {
+            dlssGenerator.Prepare();
+            return;
+        }
+#endif
         generator.Prepare();
     }
     void CaptureHudless(ID3D11Texture2D *)
     {
+#ifdef XR_NGX
+        if (IsDlss(ps_r_frame_generation))
+        {
+            dlssGenerator.CaptureHudless();
+            return;
+        }
+#endif
         generator.CaptureHudless();
     }
     const char *RuntimeVersions()
     {
-        return "FidelityFX frame interpolation 1.1.0, optical flow 1.1.1 (Vulkan, DX11 backend)";
+        return "FidelityFX frame interpolation 1.1.0, optical flow 1.1.1 (Vulkan, DX11 backend); DLSS-G: NGX 310.4.0 for Vulkan";
     }
     void Reset()
     {
         generator.Destroy();
+#ifdef XR_NGX
+        dlssGenerator.Destroy();
+#endif
+    }
+    unsigned DlssFramesMax()
+    {
+#ifdef XR_NGX
+        return dlssGenerator.FramesMax();
+#else
+        return 0;
+#endif
     }
     bool ReflexLimitsFrames()
     {
@@ -589,6 +994,10 @@ m_timing.Stamp(m_device.Get(), m_context.Get(), Timing::InterpolationEnd);
     }
     bool PresentGenerated(IDXGISwapChain *swapChain, unsigned interval, unsigned flags)
     {
+#ifdef XR_NGX
+        if (IsDlss(ps_r_frame_generation))
+            return dlssGenerator.Present(swapChain, interval, flags);
+#endif
         return generator.Present(swapChain, interval, flags);
     }
 } // namespace fg

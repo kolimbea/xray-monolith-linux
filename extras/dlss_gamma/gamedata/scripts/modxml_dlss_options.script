@@ -291,6 +291,10 @@ local function add_options()
                             }))
                         end
                     end
+                    -- Linux port (Vulkan): coarser shading of soft full-screen passes, any upscaler or none.
+                    if has_switch("r_vrs") then
+                        add(switch_row("vrs", "r_vrs", {}))
+                    end
                     return
                 end
             end

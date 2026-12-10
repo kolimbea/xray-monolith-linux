@@ -22,5 +22,7 @@ float FrameLimitScale();
 // Vulkan renderer (FrameGenerationVK.cpp): interpolates a frame between the previous and the finished back
 // buffer and presents it, just before the engine presents the back buffer. False: nothing was presented.
 bool PresentGenerated(struct IDXGISwapChain* swapChain, unsigned interval, unsigned flags);
+// DLSS frame generation: the most frames generated per real frame (1 = 2x), 0 = unavailable (probed once).
+unsigned DlssFramesMax();
 #endif
 }

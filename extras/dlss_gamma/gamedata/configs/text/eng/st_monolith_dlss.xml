@@ -41,6 +41,8 @@
     <string id="ui_mm_lst_fg_fsr_2x"><text>AMD FSR 3.1 (2x)</text></string>
     <string id="ui_mm_lst_fg_fsr4_2x"><text>AMD FSR 4 2x</text></string>
     <string id="ui_mm_header_upscaling"><text>Upscaling</text></string>
+    <string id="ui_mm_video_basic_vrs"><text>Variable rate shading</text></string>
+    <string id="ui_mm_video_basic_vrs_desc"><text>Draws soft full-screen effects (ambient occlusion, fog, volumetric light, bloom, screen-space reflections and shadows) with one shade per 2x2 pixels.\nSaves GPU time (about 6-12 %), the picture stays almost the same. Linux (Vulkan) only.</text></string>
     <string id="ui_mm_video_basic_upscaler_post_after"><text>Post-processing after upscaling</text></string>
     <string id="ui_mm_video_basic_upscaler_post_after_desc"><text>Keeps post-processing effects at full resolution without upscaling, which reduces ghosting and smearing on them.\nCan cost FPS and VRAM, especially on weaker GPUs.</text></string>
     <string id="ui_mm_video_basic_upscaler_sunshafts"><text>Sunshafts</text></string>

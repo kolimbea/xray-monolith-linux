@@ -15,6 +15,15 @@ struct NVSDK_NGX_Handle;
 
 namespace dlss
 {
+    // One NGX instance per Vulkan device, shared by DLSS (D3D11Backend) and DLSS frame generation
+    // (FrameGenerationVK.cpp): the first Acquire initializes NGX, the last Release shuts it down.
+    // Acquire returns NGX's capability parameters (owned here), null with a logged reason.
+    namespace ngxvk
+    {
+        NVSDK_NGX_Parameter *Acquire(const wchar_t *cachePath, void (*log)(const char *stage, unsigned result));
+        void Release();
+    }
+
     class D3D11Backend
     {
     public:

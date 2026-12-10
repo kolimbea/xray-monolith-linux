@@ -153,9 +153,10 @@ xr_token screenshot_mode_token [ ] = {
 //	“DX10.1 style [Higher quality]”
 
 #if defined(USE_VK) && !defined(XR_DX12_BRIDGE)
-// FSR frame generation of the Vulkan renderer (Dlss/FrameGenerationVK.cpp); same values as the DX12 build.
+// Frame generation of the Vulkan renderer (Dlss/FrameGenerationVK.cpp): FSR, or DLSS-G 2x/3x/4x through NGX where
+// the GPU has it; same values as the DX12 build.
 u32 ps_r_frame_generation = 0;
-static xr_token frame_generation_token_vk[] = {{"off", 0}, {"fsr", 2}, {nullptr, 0}};
+static xr_token frame_generation_token_vk[] = {{"off", 0}, {"dlss", 1}, {"dlss3x", 3}, {"dlss4x", 4}, {"fsr", 2}, {nullptr, 0}};
 #endif
 #ifdef XR_DX12_BRIDGE
 // Method switches between DLSS and FSR rebuild DX12 presentation on vid_restart.
@@ -645,6 +646,9 @@ float r_rain_k = 99.0f;
 
 #if defined(USE_DX11)
 #include "../xrRenderPC_R4/Dlss/DlssIntegration.h"
+#ifdef USE_VK
+#include "vkCore.h"
+#endif
 
 // Offers only choices this GPU/runtime supports to the options menu and console tips.
 // Parsing and saving keep the full list, so configs stay valid on other hardware,
@@ -687,6 +691,30 @@ public:
     }
     void Save(IWriter*) override {}
 };
+
+#ifdef USE_VK
+// The options menu's VRS switch (modxml_dlss_options.script): 1 = every soft pass of r__vrs (255), 0 = none.
+// r__vrs is what user.ltx keeps; this one only reads and writes it. "unsupported" (the menu hides the row) when
+// the GPU has no VK_KHR_fragment_shading_rate.
+class CCC_VrsSwitch : public IConsole_Command
+{
+public:
+    CCC_VrsSwitch(LPCSTR name) : IConsole_Command(name) {}
+    void Execute(LPCSTR args) override
+    {
+        if (!xr_strcmp(args, "1") || !xr_strcmp(args, "on")) ps_r__vrs = 255;
+        else if (!xr_strcmp(args, "0") || !xr_strcmp(args, "off")) ps_r__vrs = 0;
+        else Msg("! %s: 0 or 1", cName);
+    }
+    void Status(TStatus& status) override
+    {
+        const xrvk::Core* c = xrvk::core();
+        xr_strcpy(status, c && !c->vrs ? "unsupported" : ps_r__vrs ? "1" : "0");
+    }
+    void Info(TInfo& info) override { xr_strcpy(info, "variable rate shading of soft passes: 0, 1"); }
+    void Save(IWriter*) override {}
+};
+#endif
 
 // Session-only: a debug view must not survive a restart through user.ltx.
 class CCC_UnsavedInteger : public CCC_Integer
@@ -1884,10 +1912,13 @@ void xrRender_initconsole()
     CMD4(CCC_UnsavedInteger, "r_fg_laser_fill_view", &ps_r_fg_laser_fill_view, 0, 1);
     CMD4(CCC_Integer, "r_fg_dlss_frames_max", &ps_r_fg_dlss_frames_max, 0, 5);
 #elif defined(USE_VK)
-    CMD3(CCC_Token, "r_frame_generation", &ps_r_frame_generation, frame_generation_token_vk);
+    CMD4(CCC_SupportedToken, "r_frame_generation", &ps_r_frame_generation, frame_generation_token_vk, &dlss::FrameGenerationSupported);
 #endif
 	CMD3(CCC_Token, "r_fsr3_quality", &ps_r_fsr3_quality, fsr3_quality_token);
 	CMD4(CCC_Integer, "r__vrs", &ps_r__vrs, 0, 255);
+#ifdef USE_VK
+	CMD1(CCC_VrsSwitch, "r_vrs");
+#endif
 	CMD4(CCC_Integer, "r_low_latency", &ps_r_low_latency, 0, 2);
 	CMD3(CCC_Token, "r_dlss_preset", &ps_r_dlss_preset, dlss_preset_token);
 	CMD4(CCC_Float, "r_dlss_sharpness", &ps_r_dlss_sharpness, 0.0f, 1.0f);

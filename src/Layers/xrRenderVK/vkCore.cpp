@@ -6,12 +6,16 @@
 
 #include <SDL3/SDL_vulkan.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#ifdef XR_NGX
+#include "../../../sdk/DLSS/include/nvsdk_ngx_vk.h"
+#endif
 
 #define VMA_IMPLEMENTATION
 #define VMA_STATIC_VULKAN_FUNCTIONS 1
@@ -372,6 +376,30 @@ namespace xrvk
         {
             ext.push_back("VK_NVX_binary_import");
             ext.push_back("VK_NVX_image_view_handle");
+#ifdef XR_NGX
+            // DLSS frame generation (Dlss/FrameGenerationVK.cpp) may ask for more: NGX names them for this GPU
+            // before the device exists. Those the driver has are enabled; the list goes to the log.
+            NVSDK_NGX_FeatureDiscoveryInfo discovery{};
+            discovery.SDKVersion = NVSDK_NGX_Version_API;
+            discovery.FeatureID = NVSDK_NGX_Feature_FrameGeneration;
+            discovery.Identifier.IdentifierType = NVSDK_NGX_Application_Identifier_Type_Project_Id;
+            discovery.Identifier.v.ProjectDesc = {"6f27fb13-3c63-4b18-8f66-503897a6aabe", NVSDK_NGX_ENGINE_TYPE_CUSTOM, "xray-monolith"};
+            discovery.ApplicationDataPath = L".";
+            uint32_t count = 0;
+            VkExtensionProperties *props = nullptr;
+            const NVSDK_NGX_Result r = NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements(c.instance, phys, &discovery, &count, &props);
+            if (NVSDK_NGX_FAILED(r))
+                log("* vk: DLSS frame generation extension query: NGX result 0x%08X", unsigned(r));
+            for (uint32_t i = 0; i < count && props; ++i)
+            {
+                const char *name = props[i].extensionName;
+                const bool listed = std::any_of(ext.begin(), ext.end(), [name](const char *e) { return !strcmp(e, name); });
+                const auto it = std::find_if(avail.begin(), avail.end(), [name](const VkExtensionProperties &e) { return !strcmp(e.extensionName, name); });
+                log("* vk: DLSS frame generation needs %s: %s", name, listed ? "enabled" : it != avail.end() ? "enabling" : "missing");
+                if (!listed && it != avail.end())
+                    ext.push_back(it->extensionName); // `avail` outlives device creation; NGX's array may not
+            }
+#endif
         }
         // only the per-draw rate is used: attachment and primitive rates stay off
         c.vrs = vrs_ext && fsr.pipelineFragmentShadingRate;
