@@ -14,6 +14,9 @@
 #include <cstring>
 #include <condition_variable>
 #include <deque>
+#include <memory>
+#include <mutex>
+#include <vector>
 #include <string>
 #include <thread>
 
@@ -22,6 +25,101 @@
 
 namespace xrvk
 {
+    // Input-to-GPU-done latency: from the start of a frame on the CPU (the previous Present returned; the
+    // engine reads input next) to the GPU finishing that frame's last submission. A thread waits on the
+    // timeline for each frame in turn, so the measure has no frame-time granularity. Scanout comes on top
+    // and does not depend on how far the CPU runs ahead, so it is left out.
+    class LatencyWatch
+    {
+    public:
+        using clock = std::chrono::steady_clock;
+        LatencyWatch(VkDevice device, VkSemaphore timeline)
+            : m_device(device), m_timeline(timeline), m_thread([this] { run(); })
+        {
+        }
+        ~LatencyWatch()
+        {
+            {
+                std::lock_guard<std::mutex> g(m_lock);
+                m_stop = true;
+            }
+            m_cv.notify_one();
+            m_thread.join();
+        }
+        void push(uint64_t value, clock::time_point start)
+        {
+            {
+                std::lock_guard<std::mutex> g(m_lock);
+                m_queue.emplace_back(value, start);
+            }
+            m_cv.notify_one();
+        }
+        // Average and 99th percentile (ms) of the frames finished since the last call; false if none.
+        bool take(double &avg, double &p99)
+        {
+            std::vector<double> v;
+            {
+                std::lock_guard<std::mutex> g(m_lock);
+                v.swap(m_samples);
+            }
+            if (v.empty())
+                return false;
+            std::sort(v.begin(), v.end());
+            double sum = 0;
+            for (double x : v)
+                sum += x;
+            avg = sum / v.size();
+            p99 = v[size_t(v.size() * 0.99)];
+            return true;
+        }
+
+    private:
+        void run()
+        {
+            std::unique_lock<std::mutex> lk(m_lock);
+            for (;;)
+            {
+                m_cv.wait(lk, [&] { return m_stop || !m_queue.empty(); });
+                if (m_stop)
+                    return;
+                const auto [value, start] = m_queue.front();
+                lk.unlock();
+                VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
+                wi.semaphoreCount = 1;
+                wi.pSemaphores = &m_timeline;
+                wi.pValues = &value;
+                VkResult r;
+                do // bounded waits: the destructor must not wait for a GPU that never gets there
+                    r = vkWaitSemaphores(m_device, &wi, 50'000'000);
+                while (r == VK_TIMEOUT && !stop_requested());
+                const auto done = clock::now();
+                lk.lock();
+                m_queue.pop_front();
+                if (r == VK_SUCCESS)
+                    m_samples.push_back(std::chrono::duration<double, std::milli>(done - start).count());
+            }
+        }
+        bool stop_requested()
+        {
+            std::lock_guard<std::mutex> g(m_lock);
+            return m_stop;
+        }
+        VkDevice m_device;
+        VkSemaphore m_timeline;
+        std::mutex m_lock;
+        std::condition_variable m_cv;
+        std::deque<std::pair<uint64_t, clock::time_point>> m_queue;
+        std::vector<double> m_samples;
+        bool m_stop = false;
+        std::thread m_thread; // last: starts once the members above exist
+    };
+    namespace
+    {
+        std::unique_ptr<LatencyWatch> g_latency;
+        LatencyWatch::clock::time_point g_frame_start = LatencyWatch::clock::now();
+        uint64_t g_prev_frame_value = 0; // timeline value of the previous frame's last submission
+    } // namespace
+
     bool Factory::has_interface(REFIID r) const
     {
         return iid_in(r, {__uuidof(IDXGIObject), __uuidof(IDXGIFactory), __uuidof(IDXGIFactory1), __uuidof(IDXGIFactory2),
@@ -364,6 +462,7 @@ namespace xrvk
 
     SwapChain::~SwapChain()
     {
+        g_latency.reset(); // its thread waits on the device's timeline
         if (!core())
             return;
         destroy_swapchain();
@@ -558,10 +657,14 @@ namespace xrvk
         const Context::Stats &s = ctx->stats;
         Core &c = *core();
         const double n = double(times.size());
+        double lat = 0, lat99 = 0;
+        if (g_latency)
+            g_latency->take(lat, lat99);
         log("* vk stats: %.2f ms/frame (%.1f fps), p99 %.2f ms | per frame: GPU %.2f ms in %.1f submits, CPU waits for a frame slot %.2f ms, "
-            "%.0f query polls not ready, %.0f draws, %.1f renderings, %.0f program binds, prepare %.2f ms | host heap %llu MB",
+            "%.0f query polls not ready, %.0f draws, %.1f renderings, %.0f program binds, prepare %.2f ms | host heap %llu MB"
+            " | latency %.2f ms, p99 %.2f ms (low_latency %d)",
             avg, 1000.0 / avg, p99, c.gpu_ms / n, c.submits / n, c.wait_ms / n, c.query_polls / n, s.draws / n, s.renderings / n,
-            s.program_binds / n, s.prepare_ms / n, (unsigned long long)(c.heap->bytes_in_pages() >> 20));
+            s.program_binds / n, s.prepare_ms / n, (unsigned long long)(c.heap->bytes_in_pages() >> 20), lat, lat99, c.low_latency);
         log_memory("");
         static const bool ab = getenv("XR_VK_AB") != nullptr;
         if (ab)
@@ -914,6 +1017,9 @@ HRESULT IDXGISwapChain::Present(UINT sync_interval, UINT flags)
     vkCmdPipelineBarrier2(cb, &dep);
 
     c.submit(acquire, VK_PIPELINE_STAGE_2_TRANSFER_BIT, sc->present_ready[idx]);
+    if (!g_latency)
+        g_latency = std::make_unique<LatencyWatch>(c.device, c.timeline);
+    g_latency->push(c.timeline_value, g_frame_start);
     if (sc->pacer)
     {
         sc->pacer->push({sc->swapchain, idx, sc->present_ready[idx], c.timeline_value, delay > 0 ? delay : 0});
@@ -943,6 +1049,25 @@ HRESULT IDXGISwapChain::Present(UINT sync_interval, UINT flags)
     frame_stats(sc, impl(static_cast<Device *>(sc->device)->immediate));
     ++sc->presents;
     c.next_frame();
+    // r_low_latency: hold the next frame (and so its input) until the GPU caught up, instead of letting
+    // the CPU queue up to kFramesInFlight frames that each add a GPU frame of delay
+    const uint64_t this_frame = c.timeline_value;
+    if (c.low_latency > 0)
+    {
+        const uint64_t until = c.low_latency >= 2 ? this_frame : g_prev_frame_value;
+        if (until && c.completed_value() < until)
+        {
+            VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
+            wi.semaphoreCount = 1;
+            wi.pSemaphores = &c.timeline;
+            wi.pValues = &until;
+            const auto t0 = std::chrono::steady_clock::now();
+            XRVK_CHECK(vkWaitSemaphores(c.device, &wi, UINT64_MAX));
+            c.wait_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        }
+    }
+    g_prev_frame_value = this_frame;
+    g_frame_start = LatencyWatch::clock::now();
     return S_OK;
 }
 

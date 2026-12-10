@@ -7,6 +7,8 @@
 #include "../xrRenderDX10/dx10GpuTimeline.h"
 #ifdef USE_VK
 #include "../xrRenderPC_R4/Dlss/FrameGeneration.h"
+#include "vkCore.h"
+extern int ps_r_low_latency;
 #endif
 #endif
 
@@ -559,7 +561,10 @@ void dxRenderDeviceRender::End()
 		R_CHK(hr);
 #else
 #ifdef USE_VK
-		fg::PresentGenerated(HW.m_pSwapChain, present_interval, present_flags);
+		// With frame generation the present thread already paces frames; holding the CPU back as well cost
+		// 20 % of the frames shown for no lower latency (Bar, FSR3 + FG: 15.5 vs 15.4 ms).
+		const bool generated = fg::PresentGenerated(HW.m_pSwapChain, present_interval, present_flags);
+		xrvk::core()->low_latency = generated ? 0 : ps_r_low_latency;
 #endif
 		const HRESULT hr = HW.m_pSwapChain->Present(present_interval, present_flags);
 #endif

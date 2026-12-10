@@ -109,6 +109,10 @@ namespace xrvk
         uint32_t frame = 0; // index into frames
         bool recording = false;
 
+        // r_low_latency (set by the renderer before each Present): how far the CPU may run ahead of the GPU.
+        // 0: kFramesInFlight frame slots; 1: the next frame starts once the GPU finished the previous one
+        // (one frame queued, input read later); 2: once it finished this one (no overlap, lowest latency).
+        int low_latency = 0;
         HostHeap *heap = nullptr; // dynamic buffer versions and upload staging (vkHeap.h)
         // Called with the frame command buffer right before submit() ends it (the immediate context
         // closes its rendering scope there).

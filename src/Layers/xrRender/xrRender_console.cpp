@@ -13,6 +13,10 @@ u32 ps_r_dlss_quality = 0;
 u32 ps_r_upscaler = 1;
 u32 ps_r_fsr3_quality = 1;
 int ps_r__vrs = 0; // vrs_scope.h: mask of passes drawn with 2x2 fragments
+// Vulkan: how far the CPU may run ahead of the GPU (xrvk::Core::low_latency). 1 by default: Bar, GPU-bound,
+// input-to-GPU-done latency 48.6 -> 27.7 ms, frame time unchanged (16.6 ms; 0 gave 16.6-18.2 run to run);
+// 2 cuts 1 ms more at -45 % FPS. Frame generation turns it off (dxRenderDeviceRender.cpp).
+int ps_r_low_latency = 1;
 xr_token upscaler_token[] = {{"off", 0}, {"dlss", 1}, {"fsr3", 2}, {nullptr, 0}};
 xr_token fsr3_quality_token[] = {
     {"native_aa", 0}, {"ultra_quality", 5}, {"quality", 1}, {"balanced", 2},
@@ -1882,6 +1886,7 @@ void xrRender_initconsole()
 #endif
 	CMD3(CCC_Token, "r_fsr3_quality", &ps_r_fsr3_quality, fsr3_quality_token);
 	CMD4(CCC_Integer, "r__vrs", &ps_r__vrs, 0, 255);
+	CMD4(CCC_Integer, "r_low_latency", &ps_r_low_latency, 0, 2);
 	CMD3(CCC_Token, "r_dlss_preset", &ps_r_dlss_preset, dlss_preset_token);
 	CMD4(CCC_Float, "r_dlss_sharpness", &ps_r_dlss_sharpness, 0.0f, 1.0f);
 	// Post chain, volumetric lights and particles after the upscaler; needs vid_restart.
