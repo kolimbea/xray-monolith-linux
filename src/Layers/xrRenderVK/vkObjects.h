@@ -5,6 +5,8 @@
 #include "vkCommonTypes.h"
 
 #include <array>
+#include <atomic>
+#include <thread>
 #include <initializer_list>
 #include <memory>
 #include <mutex>
@@ -348,17 +350,60 @@ namespace xrvk
         VkSampler sampler = VK_NULL_HANDLE;
     };
 
+    // Recursive lock of the immediate context. The render thread takes it for every D3D11 call (tens of
+    // thousands per frame) and almost never finds it taken: here that path is one compare-exchange and one
+    // exchange; glibc's recursive mutex cost 4.6 % of the render thread in a CPU-bound fight (perf). A waiter
+    // sleeps on the atomic (futex), as in a plain mutex: state 0 free, 1 held, 2 held with waiters.
+    class ContextLock
+    {
+        std::atomic<uint32_t> state{0};
+        std::atomic<std::thread::id> owner{};
+        uint32_t depth = 0; // touched only by the owner
+
+    public:
+        void lock()
+        {
+            const std::thread::id me = std::this_thread::get_id();
+            if (owner.load(std::memory_order_relaxed) == me) // only this thread can have stored its own id
+            {
+                ++depth;
+                return;
+            }
+            uint32_t c = 0;
+            if (!state.compare_exchange_strong(c, 1, std::memory_order_acquire))
+            {
+                if (c != 2)
+                    c = state.exchange(2, std::memory_order_acquire);
+                while (c != 0)
+                {
+                    state.wait(2, std::memory_order_relaxed);
+                    c = state.exchange(2, std::memory_order_acquire);
+                }
+            }
+            owner.store(me, std::memory_order_relaxed);
+            depth = 1;
+        }
+        void unlock()
+        {
+            if (--depth)
+                return;
+            owner.store(std::thread::id(), std::memory_order_relaxed);
+            if (state.exchange(0, std::memory_order_release) == 2)
+                state.notify_one();
+        }
+    };
+
     struct Context final : public ID3D11DeviceContext2
     {
         // D3D11 serialises the immediate context (multithread protection; dxvk does the same): the
         // engine calls it from worker threads, e.g. texture loads in CResourceManager::DeferredUpload
         // (tbb::parallel_for_each -> UpdateSubresource / Map). Every context method holds this lock.
-        std::recursive_mutex lock;
+        ContextLock lock;
         // draws after which the command buffer is submitted at the next rendering scope (begin_rendering)
         static constexpr uint32_t kPartDraws = 512;
-        std::unique_lock<std::recursive_mutex> guard()
+        std::unique_lock<ContextLock> guard()
         {
-            return std::unique_lock<std::recursive_mutex>(lock);
+            return std::unique_lock<ContextLock>(lock);
         }
         // ---- D3D11 state ----
         InputLayout *layout = nullptr;
