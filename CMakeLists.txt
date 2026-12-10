@@ -214,7 +214,7 @@ endif()
 # USE_VK (and USE_DX11 for the R3/R4 pipeline logic). all of xrRenderDX10 is reused; the D3D11/DXGI
 # objects themselves are implemented by Layers/xrRenderVK (ADR 0001 refinement). Not linked against dxvk.
 # Upscaler backends: NGX D3D11, FidelityFX DX12, Streamline and the DX12 presentation bridge are
-# Windows-only (Dlss/UpscalerBackendsVK.cpp stands in for NGX). FSR 3 runs through the SDK's DX11
+# Windows-only (Dlss/UpscalerBackendsVK.cpp is NGX for Vulkan). FSR 3 runs through the SDK's DX11
 # backend on this renderer's D3D11 layer, with SPIR-V shaders from Dlss/Fsr3ShadersVK.cpp (ffx_fsr3 below).
 xr_module(xrRender_VK ${XR_SRC}/Layers/xrRenderPC_R4/xrRender_R4.vcxproj
     EXCLUDE ai_script_lua_debug.cpp ai_script_lua_extension.cpp
@@ -302,6 +302,15 @@ file(GLOB XR_VK_SRC CONFIGURE_DEPENDS ${XR_SRC}/Layers/xrRenderVK/*.cpp)
 list(REMOVE_ITEM XR_VK_SRC ${XR_VK_CORE_SRC} ${XR_SRC}/Layers/xrRenderVK/vkDxc.cpp ${XR_SRC}/Layers/xrRenderVK/vkHlslRewrite.cpp)
 target_sources(xrRender_VK PRIVATE ${XR_VK_SRC})
 target_link_libraries(xrRender_VK PUBLIC xrVK_core ffx_fsr3)
+# NVIDIA NGX SDK 310.4.0 for Linux (tools/fetch_deps.sh): DLSS on Vulkan (Dlss/UpscalerBackendsVK.cpp).
+# Without it the build still works and DLSS reports itself unavailable.
+set(NGX_DIR "${CMAKE_SOURCE_DIR}/../build/deps/ngx-310.4.0" CACHE PATH "NVIDIA NGX SDK libraries")
+if(EXISTS "${NGX_DIR}/libnvsdk_ngx.a")
+    target_compile_definitions(xrRender_VK PRIVATE XR_NGX)
+    target_link_libraries(xrRender_VK PRIVATE "${NGX_DIR}/libnvsdk_ngx.a" ${CMAKE_DL_LIBS})
+else()
+    message(STATUS "NGX SDK not found in ${NGX_DIR}: DLSS on Vulkan disabled")
+endif()
 # the backend's shader blobs come from the renderer (Dlss/Fsr3ShadersVK.cpp): a static-library cycle
 target_link_libraries(ffx_fsr3 INTERFACE xrRender_VK)
 target_include_directories(xrRender_VK PRIVATE ${CMAKE_BINARY_DIR}/generated)

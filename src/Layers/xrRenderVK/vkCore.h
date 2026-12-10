@@ -67,6 +67,7 @@ namespace xrvk
         VmaAllocator vma = nullptr;
         bool validation = false;
         bool memory_budget = false;
+        bool ngx = false; // the device extensions NVIDIA NGX needs are enabled (vkCore.cpp create_device)
         uint32_t max_push_descriptors = 0; // VK_KHR_push_descriptor limit per set
         // XR_VK_AB=1: an A/B switch flipped every statistics window (600 presents), so two variants alternate
         // inside one run and GPU clock drift between runs does not decide a comparison; b = the variant

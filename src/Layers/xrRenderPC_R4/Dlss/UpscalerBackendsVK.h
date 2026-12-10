@@ -1,12 +1,17 @@
 #pragma once
-// Vulkan renderer (USE_VK) stand-in for the NGX D3D11 DLSS backend, included by DlssD3D11.h. The
-// interface is the one DlssIntegration.cpp and Fsr3D3D11.h use, so the class keeps the D3D11 name.
-// NGX for Vulkan is not integrated yet: Initialize fails with a logged reason, so
-// dlss::UpscalerSupported() reports DLSS as unsupported and the video menu does not offer it.
+// DLSS of the Vulkan renderer (USE_VK): NVIDIA NGX for Vulkan (libnvsdk_ngx 310.4, linked when
+// build/deps/ngx-310.4.0 exists: XR_NGX) on the images behind this renderer's D3D11 textures. The interface
+// is the NGX D3D11 backend's (DlssD3D11.h), used by DlssIntegration.cpp, so the class keeps its name.
+// Without XR_NGX, or on a device without the NGX extensions (xrvk::Core::ngx), Initialize fails with a
+// logged reason, dlss::UpscalerSupported() reports DLSS as unsupported and the video menu does not offer it.
 #include "DlssTemporal.h"
+#include <wrl/client.h>
 
 struct ID3D11Device;
+struct ID3D11DeviceContext;
 struct ID3D11Texture2D;
+struct NVSDK_NGX_Parameter;
+struct NVSDK_NGX_Handle;
 
 namespace dlss
 {
@@ -26,40 +31,45 @@ namespace dlss
             bool cameraCut = false;
         };
 
+        D3D11Backend() = default;
+        ~D3D11Backend();
+        D3D11Backend(const D3D11Backend &) = delete;
+        D3D11Backend &operator=(const D3D11Backend &) = delete;
+
         bool Initialize(ID3D11Device *device, const wchar_t *cachePath, Log log);
-        bool OptimalSize(Quality, Size, Size &render)
-        {
-            render = {};
-            return false;
-        }
-        bool Create(Quality, Size, Size, bool, Preset = Preset::Default)
-        {
-            return false;
-        }
-        void ReleaseFeature()
-        {
-        }
-        void Shutdown()
-        {
-        }
-        bool Evaluate(const Frame &)
-        {
-            return false;
-        }
+        bool OptimalSize(Quality quality, Size display, Size &render);
+        bool Create(Quality quality, Size render, Size display, bool hdr, Preset preset = Preset::Default);
+        void ReleaseFeature();
+        void Shutdown();
+        bool Evaluate(const Frame &frame);
         void ResetHistory()
         {
+            m_history.Invalidate();
         }
         bool Ready() const
         {
-            return false;
+            return m_feature != nullptr && !m_failed;
         }
         bool Initialized() const
         {
-            return false;
+            return m_initialized && m_parameters != nullptr;
         }
         ID3D11Texture2D *Output() const
         {
-            return nullptr;
+            return m_output.Get();
         }
+
+    private:
+        bool Check(unsigned result, const char *stage);
+        bool Validate(const Frame &frame) const;
+        Microsoft::WRL::ComPtr<ID3D11Device> m_device;
+        Microsoft::WRL::ComPtr<ID3D11DeviceContext> m_context;
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> m_output;
+        NVSDK_NGX_Parameter *m_parameters = nullptr;
+        NVSDK_NGX_Handle *m_feature = nullptr;
+        Log m_log = nullptr;
+        Size m_render, m_display;
+        History m_history;
+        bool m_initialized = false, m_failed = false;
     };
 }

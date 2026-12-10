@@ -156,6 +156,16 @@ namespace xrvk
         if (!sdl_ext)
             fail("SDL_Vulkan_GetInstanceExtensions: %s", SDL_GetError());
         std::vector<const char *> ext(sdl_ext, sdl_ext + n_sdl);
+        {
+            // NVIDIA NGX (DLSS) asks for it by its extension name, though Vulkan 1.1 has the functions
+            uint32_t n = 0;
+            vkEnumerateInstanceExtensionProperties(nullptr, &n, nullptr);
+            std::vector<VkExtensionProperties> avail(n);
+            vkEnumerateInstanceExtensionProperties(nullptr, &n, avail.data());
+            for (const auto &e : avail)
+                if (!strcmp(e.extensionName, VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME))
+                    ext.push_back(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
+        }
 
         const char *v = getenv("XR_VK_VALIDATION");
         g_validation = v && *v == '1';
@@ -303,6 +313,11 @@ namespace xrvk
         const bool vrs_ext = has_extension(avail, VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME) && !getenv("XR_VK_NO_VRS");
         if (c.memory_budget)
             ext.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+        // NVIDIA NGX (DLSS, Dlss/UpscalerBackendsVK.cpp) records its passes with these device extensions
+        // (the list libnvsdk_ngx 310.4 asks for; push descriptors are required above) and buffer device
+        // addresses. Only NVIDIA drivers have the NVX ones; XR_VK_NO_NGX=1 leaves them off.
+        c.ngx = has_extension(avail, "VK_NVX_binary_import") && has_extension(avail, "VK_NVX_image_view_handle") &&
+                !getenv("XR_VK_NO_NGX");
 
         // features: query what the GPU has, then enable the subset the renderer uses
         VkPhysicalDeviceFragmentShadingRateFeaturesKHR fsr{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR};
@@ -352,6 +367,12 @@ namespace xrvk
         base.shaderStorageImageReadWithoutFormat = b.shaderStorageImageReadWithoutFormat;
         base.shaderStorageImageWriteWithoutFormat = b.shaderStorageImageWriteWithoutFormat;
         need(base.textureCompressionBC, "textureCompressionBC");
+        c.ngx = c.ngx && f12.bufferDeviceAddress; // the 1.2 set is passed on as queried (below)
+        if (c.ngx)
+        {
+            ext.push_back("VK_NVX_binary_import");
+            ext.push_back("VK_NVX_image_view_handle");
+        }
         // only the per-draw rate is used: attachment and primitive rates stay off
         c.vrs = vrs_ext && fsr.pipelineFragmentShadingRate;
         if (c.vrs)

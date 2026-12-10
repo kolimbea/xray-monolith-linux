@@ -5,6 +5,7 @@
 // rendering scope begins (render targets changed), around transfers and around dispatches. Inside one
 // rendering scope draws only write the attachments; an SRV of a current attachment is read as the null
 // resource, which is what D3D11 does (binding a resource as output unbinds it as input).
+#include "vkExternal.h"
 #include "vkObjects.h"
 
 #include <algorithm>
@@ -1829,3 +1830,33 @@ void ID3D11DeviceContext::Unmap(ID3D11Resource *pResource, UINT Subresource)
     if (Image *img = image_of(pResource))
         unmap_texture(impl(this), img, Subresource);
 }
+
+bool xrvk::external_image(ID3D11Resource *texture, xrvk::ExternalImage &out)
+{
+    Image *img = image_of(texture);
+    if (!img || img->dim != D3D11_RESOURCE_DIMENSION_TEXTURE2D || img->image == VK_NULL_HANDLE || img->layers != 1)
+        return false;
+    out.image = img->image;
+    out.format = img->format;
+    out.width = img->width;
+    out.height = img->height;
+    out.aspect = (img->copy_aspect() & VK_IMAGE_ASPECT_DEPTH_BIT) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+    return true;
+}
+
+void xrvk::record_external(ID3D11DeviceContext *context, ID3D11Resource *const *textures, uint32_t count,
+                           const std::function<void(VkCommandBuffer)> &record)
+{
+    auto *c = impl(context);
+    auto lk = c->guard();
+    VkCommandBuffer cb = c->outside_rendering();
+    for (uint32_t i = 0; i < count; ++i)
+        if (Image *img = image_of(textures[i]); img && img->image != VK_NULL_HANDLE)
+            transition(cb, img, VK_IMAGE_LAYOUT_GENERAL);
+    full_barrier(cb);
+    record(cb);
+    full_barrier(cb);
+    // as for a new command buffer (Dispatch): everything is bound and pushed again by the next draw or dispatch
+    c->state_cb = VK_NULL_HANDLE;
+}
+

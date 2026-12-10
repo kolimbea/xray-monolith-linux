@@ -244,7 +244,11 @@ void InitializeTargets()
         {
             dlssSupport = 0;
             ActivationFailed(BackendReason("NVIDIA NGX initialization failed."),
+#ifdef USE_VK
+                "Check RTX GPU/driver support and libnvidia-ngx-dlss.so beside xray_vk, then restart the game.");
+#else
                 "Check RTX GPU/driver support and nvngx_dlss.dll beside the executable, then restart the game.");
+#endif
             return;
         }
         dlssSupport = 1;
