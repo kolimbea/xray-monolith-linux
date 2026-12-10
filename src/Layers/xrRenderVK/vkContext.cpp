@@ -1817,8 +1817,11 @@ HRESULT ID3D11DeviceContext::Map(ID3D11Resource *pResource, UINT Subresource, D3
 
 void ID3D11DeviceContext::Unmap(ID3D11Resource *pResource, UINT Subresource)
 {
+    // buffers and staging memory are persistently mapped and coherent: nothing to do, and no lock (one Unmap per
+    // constant buffer update made the lock ~2 % of the render thread in a crowded scene). The dimension never changes.
+    if (!pResource || pResource->xrvk_dimension == D3D11_RESOURCE_DIMENSION_BUFFER)
+        return;
     auto lk = static_cast<Context *>(this)->guard();
     if (Image *img = image_of(pResource))
         unmap_texture(impl(this), img, Subresource);
-    // buffers and staging memory are persistently mapped and coherent
 }
