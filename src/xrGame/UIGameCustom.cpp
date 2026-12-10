@@ -26,8 +26,10 @@ EGameIDs ParseStringToGameType(const char* str);
 
 struct predicate_find_stat
 {
-	const char* id;
-	predicate_find_stat(const char* id) { this->id = id; }
+	// docked once: comparing a shared_str with a char* docks the string again for every element (scripts call
+	// GetCustomStatic every frame); two docked strings are equal exactly when their pointers are
+	shared_str id;
+	predicate_find_stat(const char* id) : id(id) {}
 
 	bool operator()(StaticDrawableWrapper* s)
 	{
