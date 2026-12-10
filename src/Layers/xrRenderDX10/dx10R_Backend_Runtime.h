@@ -583,16 +583,18 @@ IC void CBackend::set_Constants(R_constant_table* C)
 		static ref_cbuffer aComputeConstants[MaxCBuffers];
 #endif
 
+		// a[i] takes the current binding, m[i] is cleared: a swap then a clear ends in the same state as copy then
+		// clear with one atomic refcount operation instead of three (this runs at every constant table change)
 		for (int i = 0; i < MaxCBuffers; ++i)
 		{
-			aPixelConstants[i] = m_aPixelConstants[i];
-			aVertexConstants[i] = m_aVertexConstants[i];
-			aGeometryConstants[i] = m_aGeometryConstants[i];
+			aPixelConstants[i].swap(m_aPixelConstants[i]);
+			aVertexConstants[i].swap(m_aVertexConstants[i]);
+			aGeometryConstants[i].swap(m_aGeometryConstants[i]);
 
 #ifdef USE_DX11
-			aHullConstants[i] = m_aHullConstants[i];
-			aDomainConstants[i] = m_aDomainConstants[i];
-			aComputeConstants[i] = m_aComputeConstants[i];
+			aHullConstants[i].swap(m_aHullConstants[i]);
+			aDomainConstants[i].swap(m_aDomainConstants[i]);
+			aComputeConstants[i].swap(m_aComputeConstants[i]);
 #endif
 
 			m_aPixelConstants[i] = 0;
