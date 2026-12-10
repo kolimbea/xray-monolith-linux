@@ -1393,6 +1393,8 @@ void ID3D11DeviceContext::Dispatch(UINT ThreadGroupCountX, UINT ThreadGroupCount
         c->state_cb = cb;
         c->dirty = kAll;
         c->bound_program = c->bound_compute = nullptr;
+        // a new command buffer holds no descriptors: the next draw (same program or not) pushes all of them
+        c->pushed_program = nullptr;
         std::fill(std::begin(c->bound_vb), std::end(c->bound_vb), VK_NULL_HANDLE);
         c->bound_ib = VK_NULL_HANDLE;
     }
@@ -1424,6 +1426,8 @@ void ID3D11DeviceContext::DispatchIndirect(ID3D11Buffer *pBufferForArgs, UINT Al
         c->state_cb = cb;
         c->dirty = kAll;
         c->bound_program = c->bound_compute = nullptr;
+        // a new command buffer holds no descriptors: the next draw (same program or not) pushes all of them
+        c->pushed_program = nullptr;
         std::fill(std::begin(c->bound_vb), std::end(c->bound_vb), VK_NULL_HANDLE);
         c->bound_ib = VK_NULL_HANDLE;
     }
