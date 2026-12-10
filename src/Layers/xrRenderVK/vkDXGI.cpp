@@ -872,6 +872,10 @@ HRESULT IDXGIOutput::GetDisplayModeList(DXGI_FORMAT format, UINT, UINT *mode_cou
         SDL_free(modes);
         return S_OK;
     }
+    // DXGI lists modes smallest first; SDL largest first. The engine takes the first entry as the safe mode
+    // when vid_mode is not in the list (CHW::selectResolution): with SDL's order an unknown 640x360 became
+    // 5120x2880 on a display that offers it (4 fps). Same order as on Windows, also in the options menu.
+    std::reverse(modes, modes + n);
     const UINT k = *mode_count < UINT(n) ? *mode_count : UINT(n);
     for (UINT i = 0; i < k; ++i)
     {
