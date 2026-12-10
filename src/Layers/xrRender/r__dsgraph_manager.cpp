@@ -40,7 +40,13 @@ const PortalTraverseDebugStats& PortalTraverseDbg_Peek()
 
 void CDSGraphManager::traverse(CSector* start, CFrustum& F, Fvector& vBase, Fmatrix& mXFORM)
 {
+	traverse(start, F, vBase, mXFORM, RImplementation.phase);
+}
+
+void CDSGraphManager::traverse(CSector* start, CFrustum& F, Fvector& vBase, Fmatrix& mXFORM, u32 phase)
+{
 	if (!start) return;
+	i_phase = phase;
 	PROF_EVENT("CDSGraphManager::traverse", PROF_CAT(Visibility))
 
 	if (i_options & VQ_FADE)

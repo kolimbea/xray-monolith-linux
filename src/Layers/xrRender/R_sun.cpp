@@ -4,6 +4,7 @@
 #include "FBasicVisual.h"
 
 #include "R_sun_support.h"
+#include "vkCore.h"
 
 constexpr float tweak_COP_initial_offs = 1200.f;
 
@@ -56,13 +57,13 @@ namespace
 		ID3DTexture2D* saved_in = nullptr; // a new copy target (device reset, smap size) holds nothing yet
 	} s_sun_far;
 
-	bool sun_far_cache_fresh(const light* sun, const ref_rt& copy)
+	bool sun_far_cache_fresh(const light* sun, const ref_rt& copy, const sun::view& view)
 	{
 		const SunFarCache& c = s_sun_far;
 		return ps_r4_sun_cascade_cache > 0 && copy && c.valid && c.saved_in == copy->pSurface &&
 			Device.dwFrame - c.frame < u32(ps_r4_sun_cascade_cache) &&
-			Device.vCameraPosition.distance_to_sqr(c.cam_pos) < 4.f * 4.f &&
-			Device.vCameraDirection.dotproduct(c.cam_dir) > 0.996f && // ~5 degrees
+			view.position.distance_to_sqr(c.cam_pos) < 4.f * 4.f &&
+			view.direction.dotproduct(c.cam_dir) > 0.996f && // ~5 degrees
 			sun->direction.dotproduct(c.sun_dir) > 0.99999f;
 	}
 }
@@ -93,21 +94,66 @@ void CRender::init_cacades()
 	/// 	m_sun_cascades[m_sun_cascades.size()-1].size = 80;
 }
 
-void CRender::render_sun_cascades()
+// r4_sun_parallel_cull: the cascades' culling (frustum fit, sector walk, static geometry) needs only the camera and
+// the sun of this frame and writes only the cascades' own graphs, so it runs on a worker while the main thread
+// culls and draws the scene; the sun pass then only captures dynamic objects and draws. With XR_VK_AB only
+// variant B culls on the worker, so one run compares both.
+extern int ps_r4_sun_parallel_cull;
+static bool sun_parallel_cull()
 {
-	bool b_need_to_render_sunshafts = Target->need_to_render_sunshafts();
-	bool last_cascade_chain_mode = m_sun_cascades.back().reset_chain;
-	if (b_need_to_render_sunshafts)
-		m_sun_cascades[m_sun_cascades.size() - 1].reset_chain = true;
-
-	for (u32 i = 0; i < m_sun_cascades.size(); ++i)
-		render_sun_cascade(i);
-
-	if (b_need_to_render_sunshafts)
-		m_sun_cascades[m_sun_cascades.size() - 1].reset_chain = last_cascade_chain_mode;
+	static const bool ab = getenv("XR_VK_AB") != nullptr;
+	if (ab && !xrvk::core()->ab_b)
+		return false;
+	return ps_r4_sun_parallel_cull != 0;
 }
 
-void CRender::render_sun_cascade(u32 cascade_ind)
+void CRender::render_sun_cascades_begin()
+{
+	render_sun_cascades_wait(); // a frame that never reached the sun pass
+	sun_cull_started = sun_parallel_cull();
+	if (!sun_cull_started)
+		return;
+	sun_view.take(); // the HUD and 3D icons swap Device's matrices while the worker runs
+	sun_chain_saved = m_sun_cascades.back().reset_chain;
+	if (Target->need_to_render_sunshafts())
+		m_sun_cascades.back().reset_chain = true;
+	sun_cascades_task.run([this]()
+	{
+		for (u32 i = 0; i < m_sun_cascades.size(); ++i)
+			render_sun_cascade(i, 1);
+	});
+}
+
+void CRender::render_sun_cascades_wait()
+{
+	if (!sun_cull_started)
+		return;
+	sun_cascades_task.wait();
+	sun_cull_started = false;
+	m_sun_cascades.back().reset_chain = sun_chain_saved;
+}
+
+void CRender::render_sun_cascades()
+{
+	const bool culled = sun_cull_started;
+	if (culled)
+		sun_cascades_task.wait();
+	else
+	{
+		sun_view.take();
+		sun_chain_saved = m_sun_cascades.back().reset_chain;
+		if (Target->need_to_render_sunshafts())
+			m_sun_cascades.back().reset_chain = true;
+	}
+	sun_cull_started = false;
+
+	for (u32 i = 0; i < m_sun_cascades.size(); ++i)
+		render_sun_cascade(i, culled ? 2 : 3);
+
+	m_sun_cascades.back().reset_chain = sun_chain_saved;
+}
+
+void CRender::render_sun_cascade(u32 cascade_ind, u32 parts)
 {
 	PROF_EVENT("Render Cascade", PROF_CAT(Rendering));
 	light* fuckingsun = (light*)Lights.sun_adapted._get();
@@ -120,8 +166,10 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 
 #if RENDER == R_R4
 	const bool far_cascade = cascade_ind == m_sun_cascades.size() - 1;
-	const bool far_cached = far_cascade && sun_far_cache_fresh(fuckingsun, Target->rt_smap_depth_far);
-	if (far_cached)
+	if (parts & 1)
+		cascade.far_cached = far_cascade && sun_far_cache_fresh(fuckingsun, Target->rt_smap_depth_far, sun_view);
+	const bool far_cached = cascade.far_cached;
+	if (far_cached && (parts & 2))
 	{
 		PROF_EVENT("Render Cascade: cached far map", PROF_CAT(Rendering));
 		cascade.xform = s_sun_far.xform;
@@ -131,7 +179,7 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 #else
 	const bool far_cached = false;
 #endif
-	if (!far_cached)
+	if (!far_cached && (parts & 1))
 	{
 		{
 			PROF_EVENT("Render Cascade: Prepass", PROF_CAT(Rendering));
@@ -139,8 +187,8 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 			// calculate view-frustum bounds in world space
 			Fmatrix ex_project, ex_full, ex_full_inverse;
 			{
-				ex_project = Device.mProject;
-				ex_full.mul(ex_project, Device.mView);
+				ex_project = sun_view.project;
+				ex_full.mul(ex_project, sun_view.view);
 				D3DXMatrixInverse((D3DXMATRIX*)&ex_full_inverse, 0, (D3DXMATRIX*)&ex_full);
 			}
 
@@ -153,7 +201,7 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 				//******************************* Need to be placed after cuboid built **************************
 
 				// COP - 100 km away
-				cull_COP.mad(Device.vCameraPosition, fuckingsun->direction, -tweak_COP_initial_offs);			
+				cull_COP.mad(sun_view.position, fuckingsun->direction, -tweak_COP_initial_offs);			
 
 				// Create approximate ortho-xform
 				// view: auto find 'up' and 'right' vectors
@@ -184,10 +232,10 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 						Fvector3 near_p, edge_vec;
 						for (int p = 0; p < 4; p++)
 						{
-							// 					Fvector asd = Device.vCameraDirection;
+							// 					Fvector asd = sun_view.direction;
 							// 					asd.mul(-2);
-							// 					asd.add(Device.vCameraPosition);
-							// 					near_p		= Device.vCameraPosition;//wform		(fullxform_inv,asd); //
+							// 					asd.add(sun_view.position);
+							// 					near_p		= sun_view.position;//wform		(fullxform_inv,asd); //
 							near_p = wform(fullxform_inv, corners[facetable[4][p]]);
 
 							edge_vec = wform(fullxform_inv, corners[facetable[5][p]]);
@@ -200,8 +248,8 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 					else
 						light_cuboid.view_frustum_rays = cascade.rays;
 
-					light_cuboid.view_ray.P = Device.vCameraPosition;
-					light_cuboid.view_ray.D = Device.vCameraDirection;
+					light_cuboid.view_ray.P = sun_view.position;
+					light_cuboid.view_ray.D = sun_view.direction;
 					light_cuboid.light_ray.P = L_pos;
 					light_cuboid.light_ray.D = L_dir;
 				}
@@ -209,7 +257,7 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 				// THIS NEED TO BE A CONSTATNT
 				Fplane light_top_plane;
 				light_top_plane.build_unit_normal(L_pos, L_dir);
-				float dist = light_top_plane.classify(Device.vCameraPosition);
+				float dist = light_top_plane.classify(sun_view.position);
 
 				float map_size = cascade.size;
 				D3DXMatrixOrthoOffCenterLH((D3DXMATRIX*)&mdir_Project, -map_size * 0.5f, map_size * 0.5f, -map_size * 0.5f,
@@ -246,7 +294,7 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 
 				Fvector lightXZshift;
 				light_cuboid.compute_caster_model_fixed(cull_planes, lightXZshift, cascade.size, cascade.reset_chain);
-				Fvector proj_view = Device.vCameraDirection;
+				Fvector proj_view = sun_view.direction;
 				proj_view.y = 0;
 				proj_view.normalize();
 				//			lightXZshift.mad(proj_view, 20);
@@ -279,7 +327,7 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 					cull_frustum._add(cull_planes[p]);
 
 				{
-					Fvector cam_proj = Device.vCameraPosition;
+					Fvector cam_proj = sun_view.position;
 					const float align_aim_step_coef = 4.f;
 					cam_proj.set(floorf(cam_proj.x / align_aim_step_coef) + align_aim_step_coef / 2,
 											floorf(cam_proj.y / align_aim_step_coef) + align_aim_step_coef / 2,
@@ -330,9 +378,16 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 		// Begin SMAP-render
 	    {
 	        PROF_EVENT("Render Cascade: SMAP traverse", PROF_CAT(Rendering));
+	        cascade.GMCascade.traverse(pOutdoorSector, cascade.cull_frustum, cascade.cull_COP, cascade.cull_xform, PHASE_SMAP);
+	        cascade.GMCascade.r_dsgraph_capture_static();
+	    }
+	}
+	if (!far_cached && (parts & 2))
+	{
+	    {
+	        PROF_EVENT("Render Cascade: SMAP dynamic", PROF_CAT(Rendering));
 	        phase = PHASE_SMAP;
-	        cascade.GMCascade.traverse(pOutdoorSector, cascade.cull_frustum, cascade.cull_COP, cascade.cull_xform);
-	        cascade.GMCascade.r_dsgraph_capture(false, true);
+	        cascade.GMCascade.r_dsgraph_capture_dynamic();
 	    }
 
 	    // Finalize & Cleanup
@@ -389,8 +444,8 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 			{
 				HW.pContext->CopyResource(Target->rt_smap_depth_far->pSurface, Target->rt_smap_depth->pSurface);
 				c.frame = Device.dwFrame;
-				c.cam_pos = Device.vCameraPosition;
-				c.cam_dir = Device.vCameraDirection;
+				c.cam_pos = sun_view.position;
+				c.cam_dir = sun_view.direction;
 				c.sun_dir = fuckingsun->direction;
 				c.xform = cascade.xform;
 				c.saved_in = Target->rt_smap_depth_far->pSurface;
@@ -398,6 +453,9 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 		}
 #endif
 	}
+
+	if (!(parts & 2))
+		return;
 
 	// Accumulate
 	PROF_EVENT("Render Cascade: Accumulate", PROF_CAT(Rendering));
@@ -429,6 +487,6 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 
 	// Restore XForms
 	RCache.set_xform_world(Fidentity);
-	RCache.set_xform_view(Device.mView);
-	RCache.set_xform_project(Device.mProject);
+	RCache.set_xform_view(sun_view.view);
+	RCache.set_xform_project(sun_view.project);
 }

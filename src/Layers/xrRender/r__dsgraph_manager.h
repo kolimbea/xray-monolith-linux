@@ -37,6 +37,7 @@ public:
 	void r_dsgraph_render_ui();
 	void r_dsgraph_render_ui_3d();
 	u32										i_options;		// input:	culling options
+	u32										i_phase = 0;	// input:	render phase of the traversal
 	u32										i_doptions;
 	Fvector									i_vBase;		// input:	"view" point
 	CFrustum								i_frustum;		// input:	"view" frustum
@@ -84,6 +85,9 @@ public:
 	void initialize();
 	void destroy();
 	void traverse(CSector* start, CFrustum& F, Fvector& vBase, Fmatrix& mXFORM);
+	// phase: the render phase the captured static geometry is for (shader selection). A traversal on a worker
+	// thread passes it, as RImplementation.phase belongs to the main thread.
+	void traverse(CSector* start, CFrustum& F, Fvector& vBase, Fmatrix& mXFORM, u32 phase);
 	IC bool is_sector_visible(CSector* sector)
 	{
 		if (sector == i_start) return true;

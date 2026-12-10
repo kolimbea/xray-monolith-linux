@@ -229,12 +229,19 @@ public:
 	void render_menu();
 	void render_rain();
 
-	void render_sun_cascade(u32 cascade_ind);
+	// parts: 1 = culling (no GPU work: may run on a worker thread), 2 = capture of dynamic objects and drawing
+	void render_sun_cascade(u32 cascade_ind, u32 parts = 3);
 	void init_cacades();
 	void render_sun_cascades();
+	// starts the culling of the sun cascades on a worker (r4_sun_parallel_cull); render_sun_cascades waits for it
+	void render_sun_cascades_begin();
+	void render_sun_cascades_wait(); // a frame that started the culling and skipped the sun pass
+	sun::view sun_view;
+	bool sun_cull_started = false;
+	bool sun_chain_saved = false;
 
 public:
-	ShaderElement* rimp_select_sh_static(dxRender_Visual* pVisual, float cdist_sq);
+	ShaderElement* rimp_select_sh_static(dxRender_Visual* pVisual, float cdist_sq, u32 phase_);
 	ShaderElement* rimp_select_sh_dynamic(dxRender_Visual* pVisual, float cdist_sq);
 	D3DVERTEXELEMENT9* getVB_Format(int id, BOOL _alt = FALSE);
 	ID3DVertexBuffer* getVB(int id, BOOL _alt = FALSE);

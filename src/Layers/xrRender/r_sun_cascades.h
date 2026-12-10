@@ -16,6 +16,20 @@ namespace sun
 		Fvector3 P;
 	};
 
+	// The camera the cascades are fitted to, taken on the main thread before their culling starts
+	struct view
+	{
+		Fmatrix project, view;
+		Fvector position, direction;
+		void take()
+		{
+			project = Device.mProject;
+			view = Device.mView;
+			position = Device.vCameraPosition;
+			direction = Device.vCameraDirection;
+		}
+	};
+
 	struct cascade
 	{
 		cascade() : size(0.0f), bias(0.0f), reset_chain(false)
@@ -30,6 +44,7 @@ namespace sun
 		float size;
 		float bias;
 		bool reset_chain;
+		bool far_cached = false; // set by the culling part of render_sun_cascade, read by its draw part
 
 		CFrustum cull_frustum;
 		Fvector3 cull_COP;

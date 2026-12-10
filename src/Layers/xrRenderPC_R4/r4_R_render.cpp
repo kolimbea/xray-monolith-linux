@@ -165,6 +165,8 @@ void CRender::Render()
 		HW.pContext->ClearDepthStencilView(dlss::SceneDepth(), D3D_CLEAR_DEPTH, 1.0f, 0);
 	}*/
 
+    if (bSUN)
+        render_sun_cascades_begin();
     GMBase.traverse(RImplementation.pLastSector, ViewBase, Device.vCameraPosition, Device.mFullTransform);
     GMBase.r_dsgraph_capture_static();
     GMBase.r_dsgraph_capture_dynamic();
@@ -391,6 +393,7 @@ void CRender::Render()
 	// Postprocess
 	{
 		PIX_EVENT_C(DEFER_LIGHT_COMBINE, dx10_marker_lights);
+		render_sun_cascades_wait();
 		Target->phase_combine();
 	}
 
