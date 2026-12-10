@@ -17,6 +17,7 @@
 //#include "gameobject.h"
 #include "IPhysicsShellHolder.h"
 #include "../Include/xrRender/Kinematics.h"
+#include "ph_ref_registry.h"
 #include "PHSimpleCharacterInline.h"
 #include "DamageSource.h"
 #include "PHCollideValidator.h"

@@ -1,6 +1,10 @@
 #include "stdafx.h"
 #pragma hdrstop
 #include "PhysicsShell.h"
+#include "ph_ref_registry.h"
+
+#include <shared_mutex>
+#include <unordered_set>
 #include "PHDynamicData.h"
 #include "Physics.h"
 #include "PHJoint.h"
@@ -385,4 +389,28 @@ void StaticEnvironmentCB(bool& do_colide, bool bo1, dContact& c, SGameMtl* mater
 		dJointAttach(contact_joint, 0, dGeomGetBody(c.geom.g2));
 	}
 	do_colide = false;
+}
+
+namespace
+{
+std::shared_mutex g_ph_ref_lock;
+std::unordered_set<IPhysicsShellHolder*> g_ph_ref_alive;
+} // namespace
+
+void ph_ref_object_register(IPhysicsShellHolder* o)
+{
+	std::unique_lock<std::shared_mutex> g(g_ph_ref_lock);
+	g_ph_ref_alive.insert(o);
+}
+
+void ph_ref_object_unregister(IPhysicsShellHolder* o)
+{
+	std::unique_lock<std::shared_mutex> g(g_ph_ref_lock);
+	g_ph_ref_alive.erase(o);
+}
+
+bool ph_ref_object_alive(IPhysicsShellHolder* o)
+{
+	std::shared_lock<std::shared_mutex> g(g_ph_ref_lock);
+	return g_ph_ref_alive.count(o) != 0;
 }

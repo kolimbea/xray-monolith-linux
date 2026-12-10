@@ -490,6 +490,7 @@
     <ClInclude Include="PHShellSplitter.h" />
     <ClInclude Include="PHSimpleCharacter.h" />
     <ClInclude Include="PHSimpleCharacterInline.h" />
+    <ClInclude Include="ph_ref_registry.h" />
     <ClInclude Include="PHSplitedShell.h" />
     <ClInclude Include="PHStaticGeomShell.h" />
     <ClInclude Include="PHUpdateObject.h" />

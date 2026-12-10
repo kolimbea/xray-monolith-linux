@@ -1,6 +1,7 @@
 #include "pch_script.h"
 #include "PhysicsShellHolder.h"
 #include "../xrPhysics/PhysicsShell.h"
+#include "../xrPhysics/ph_ref_registry.h"
 #include "xrMessages.h"
 #include "ph_shell_interface.h"
 #include "../Include/xrRender/Kinematics.h"
@@ -27,10 +28,12 @@
 CPhysicsShellHolder::CPhysicsShellHolder()
 {
 	init();
+	ph_ref_object_register(this);
 }
 
 CPhysicsShellHolder::~CPhysicsShellHolder()
 {
+	ph_ref_object_unregister(this); // first: the physics thread may meet a stale pointer to it from now on
 	VERIFY(!m_pPhysicsShell);
 	//#ifndef MASTER_GOLD
 	//R_ASSERT( !m_pPhysicsShell );

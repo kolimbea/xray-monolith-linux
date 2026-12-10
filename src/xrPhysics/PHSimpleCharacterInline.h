@@ -136,6 +136,10 @@ void CPHSimpleCharacter::UpdateDynamicDamage(dContact* c, u16 obj_material_idx, 
         __try
         {
 #endif
+#ifndef _MSC_VER
+            if (obj && !ph_ref_object_alive(obj))
+                obj = nullptr; // stale geometry owner pointer (what the __try below catches on Windows)
+#endif
             if (obj && !obj->ObjectGetDestroy())
             {
                 m_collision_damage_info.m_contact_velocity = c_vel;
