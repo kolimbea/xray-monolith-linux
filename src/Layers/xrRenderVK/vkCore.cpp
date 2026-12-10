@@ -418,6 +418,20 @@ namespace xrvk
         ai.vulkanApiVersion = VK_API_VERSION_1_3;
         if (c.memory_budget)
             ai.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
+        // XR_VK_VRAM_LIMIT_MB=<n> (tests): the device-local heaps act as if they held n MB (VMA heap size
+        // limit; the budget shrinks with it), so a large card shows what a small one runs into
+        VkDeviceSize heap_limits[VK_MAX_MEMORY_HEAPS];
+        if (const char *lim = getenv("XR_VK_VRAM_LIMIT_MB"))
+        {
+            VkPhysicalDeviceMemoryProperties mp;
+            vkGetPhysicalDeviceMemoryProperties(phys, &mp);
+            const VkDeviceSize bytes = VkDeviceSize(strtoull(lim, nullptr, 10)) << 20;
+            for (uint32_t h = 0; h < mp.memoryHeapCount; ++h)
+                heap_limits[h] = (mp.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && bytes && mp.memoryHeaps[h].size > (VkDeviceSize(512) << 20)
+                                     ? bytes : VK_WHOLE_SIZE;
+            ai.pHeapSizeLimit = heap_limits;
+            log("* vk: device-local heaps limited to %s MB (XR_VK_VRAM_LIMIT_MB)", lim);
+        }
         XRVK_CHECK(vmaCreateAllocator(&ai, &c.vma));
         c.heap = new HostHeap();
         c.heap->init(c.vma);
