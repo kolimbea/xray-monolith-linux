@@ -3,6 +3,14 @@
 #include "MMSound.h"
 #include "xrUIXmlParser.h"
 
+CMMSound* CMMSound::s_playing = nullptr;
+
+void CMMSound::StopMenuMusic()
+{
+	if (s_playing)
+		s_playing->music_Stop();
+}
+
 CMMSound::CMMSound()
 {
 	// Ncenka - fix for not playing random Main Menu music
@@ -12,6 +20,8 @@ CMMSound::CMMSound()
 CMMSound::~CMMSound()
 {
 	all_Stop();
+	if (s_playing == this)
+		s_playing = nullptr;
 }
 
 void CMMSound::Init(CUIXml& xml_doc, LPCSTR path)
@@ -81,6 +91,7 @@ void CMMSound::music_Play()
 
 	m_music_stereo.create(_path, st_Music, sg_SourceType);
 	m_music_stereo.play(NULL, sm_Intro);
+	s_playing = this;
 }
 
 void CMMSound::music_Update()

@@ -177,6 +177,7 @@ extern ENGINE_API BOOL bShowPauseString;
 extern bool IsGameTypeSingle();
 
 #include "../../xrEngine/x_ray.h"
+#include "ui/MMSound.h"
 
 void CMainMenu::Activate(bool bActivate)
 {
@@ -260,6 +261,7 @@ void CMainMenu::Activate(bool bActivate)
 
 		if (m_startDialog->IsShown())
 			m_startDialog->HideDialog();
+		CMMSound::StopMenuMusic();
 
 		CleanInternals();
 		if (g_pGameLevel)

@@ -46,6 +46,20 @@ void CSoundRender_Core::update(const Fvector& P, const Fvector& D, const Fvector
 
 	s_emitters_u ++;
 
+	// XR_SND_DEBUG=1: every 2 s, the 2D emitters that are playing (menu/script music checks)
+	static const bool snd_debug = getenv("XR_SND_DEBUG") != nullptr;
+	static float snd_debug_next = 0.f;
+	if (snd_debug && fTimer_Value >= snd_debug_next)
+	{
+		snd_debug_next = fTimer_Value + 2.f;
+		for (u32 e = 0; e < s_emitters.size(); e++)
+		{
+			CSoundRender_Emitter* em = s_emitters[e];
+			if (em->isPlaying() && em->is_2D() && em->source())
+				Msg("* [snd debug] playing: %s", em->source()->file_name());
+		}
+	}
+
 	// Firstly update emitters, which are now being rendered
 	//Msg	("! update: r-emitters");
 	for (it = 0; it < s_targets.size(); it++)

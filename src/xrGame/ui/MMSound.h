@@ -18,7 +18,13 @@ public:
 	void music_Update();
 
 	void all_Stop();
+
+	// Stops the main menu's music wherever its window is: the start menu's window can outlive the
+	// menu (it is a Lua object, freed by the garbage collector), and its theme then went on playing
+	// over the level that was loaded from it.
+	static void StopMenuMusic();
 protected:
+	static CMMSound* s_playing;
 
 	IC bool check_file(LPCSTR fname);
 
