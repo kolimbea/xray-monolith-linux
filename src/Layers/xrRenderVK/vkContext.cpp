@@ -366,6 +366,18 @@ namespace xrvk
         dirty |= kViewport | kSamples | kBlend;
     }
 
+    // A dropped program is freed only after the GPU finished the frames recorded when it was dropped,
+    // and every draw or dispatch in a later command buffer passes here first.
+    void Context::new_command_buffer_programs()
+    {
+        const uint64_t g = static_cast<Device *>(xrvk_device)->program_generation.load(std::memory_order_acquire);
+        if (g != program_generation)
+        {
+            program_cache.clear();
+            program_generation = g;
+        }
+    }
+
     // The program of the bound graphics stages, bound to the command buffer; null if unusable.
     const Program *Context::bind_program(VkCommandBuffer cb, bool compute)
     {
@@ -790,6 +802,7 @@ namespace xrvk
             dirty = kAll;
             bound_program = bound_compute = nullptr;
             pushed_program = nullptr;
+            new_command_buffer_programs();
             std::fill(std::begin(bound_vb), std::end(bound_vb), VK_NULL_HANDLE);
             bound_ib = VK_NULL_HANDLE;
         }
@@ -1394,6 +1407,7 @@ void ID3D11DeviceContext::Dispatch(UINT ThreadGroupCountX, UINT ThreadGroupCount
         c->state_cb = cb;
         c->dirty = kAll;
         c->bound_program = c->bound_compute = nullptr;
+        c->new_command_buffer_programs();
         // a new command buffer holds no descriptors: the next draw (same program or not) pushes all of them
         c->pushed_program = nullptr;
         std::fill(std::begin(c->bound_vb), std::end(c->bound_vb), VK_NULL_HANDLE);
@@ -1427,6 +1441,7 @@ void ID3D11DeviceContext::DispatchIndirect(ID3D11Buffer *pBufferForArgs, UINT Al
         c->state_cb = cb;
         c->dirty = kAll;
         c->bound_program = c->bound_compute = nullptr;
+        c->new_command_buffer_programs();
         // a new command buffer holds no descriptors: the next draw (same program or not) pushes all of them
         c->pushed_program = nullptr;
         std::fill(std::begin(c->bound_vb), std::end(c->bound_vb), VK_NULL_HANDLE);

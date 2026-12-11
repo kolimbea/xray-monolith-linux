@@ -426,6 +426,37 @@ namespace xrvk
         }
     } // namespace
 
+    void forget_shader_module(ID3D11Device *device, uint64_t module_id)
+    {
+        auto *dev = static_cast<Device *>(device);
+        if (!dev || !dev->programs || !module_id)
+            return;
+        // the programs leave the cache now (no context binds a released shader); their Vulkan objects and
+        // memory go once the GPU finished the recorded frames, after which every context's state_cb has
+        // changed, so a stale bound_program pointer is never compared with a new program at its address
+        auto dead = std::make_shared<std::vector<std::unique_ptr<Program>>>();
+        {
+            std::lock_guard<std::mutex> g(dev->programs->lock);
+            auto &m = dev->programs->programs;
+            for (auto it = m.begin(); it != m.end();)
+            {
+                if (std::find(it->first.begin(), it->first.end(), module_id) != it->first.end())
+                {
+                    dead->push_back(std::move(it->second));
+                    it = m.erase(it);
+                }
+                else
+                    ++it;
+            }
+        }
+        if (dead->empty())
+            return;
+        dev->program_generation.fetch_add(1, std::memory_order_release);
+        if (Core *c = core())
+            c->defer([dead] { dead->clear(); });
+        // without a core the programs hold no Vulkan objects (Program::~Program returns early)
+    }
+
     const Program *Device::program(const std::shared_ptr<const ShaderModule> (&stages)[size_t(Stage::Count)])
     {
         std::array<uint64_t, size_t(Stage::Count)> key{};

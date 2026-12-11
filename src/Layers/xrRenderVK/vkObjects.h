@@ -271,9 +271,18 @@ namespace xrvk
         uint64_t id = 0;            // unique per module; program cache key
     };
 
+    // Drops the linked programs that use the module (vkShaderObjects.cpp): called when the shader object
+    // that owned it is released, so a device reset (vid_restart) does not keep every old program.
+    void forget_shader_module(ID3D11Device *device, uint64_t module_id);
+
     template <class I> struct Shader final : public I
     {
         std::shared_ptr<const ShaderModule> module;
+        ~Shader() override
+        {
+            if (module)
+                forget_shader_module(this->xrvk_device, module->id);
+        }
         bool has_interface(REFIID r) const override
         {
             return iid_in(r, {__uuidof(ID3D11DeviceChild), __uuidof(I)});
@@ -318,6 +327,9 @@ namespace xrvk
     {
         ID3D11DeviceContext *immediate = nullptr;
         std::unique_ptr<ProgramCache> programs;
+        // bumped when programs leave the cache (forget_shader_module): each context then drops its own
+        // program pointers before its next draw in a new command buffer
+        std::atomic<uint64_t> program_generation{0};
         DXGIDevice *dxgi = nullptr;
         bool has_interface(REFIID riid) const override;
         HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **out) override;
@@ -470,6 +482,8 @@ namespace xrvk
             }
         };
         std::unordered_map<std::array<uint64_t, size_t(Stage::Count)>, const Program *, ProgramKeyHash> program_cache;
+        uint64_t program_generation = 0; // Device::program_generation program_cache was filled under
+        void new_command_buffer_programs(); // clears program_cache if the device dropped programs
 
         std::vector<Query *> active_queries; // occlusion queries between Begin and End (no references)
 
