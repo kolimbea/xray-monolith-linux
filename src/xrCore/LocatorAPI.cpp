@@ -17,6 +17,16 @@
 #include "stream_reader.h"
 #include "file_stream_reader.h"
 
+// The file list keeps Windows-style names ("...\\savedgames\\x.scop"); libc unlink()/rename() cannot find those
+// on Linux, so deleting a save from the menu only dropped it from the list until the next scan.
+#ifdef __linux__
+static int fs_unlink(const char* path) { return xr_linux_unlink(path); }
+static int fs_rename(const char* from, const char* to) { return xr_linux_rename(from, to); }
+#else
+static int fs_unlink(const char* path) { return unlink(path); }
+static int fs_rename(const char* from, const char* to) { return rename(from, to); }
+#endif
+
 const u32 BIG_FILE_READER_WINDOW_SIZE = 1024 * 1024;
 
 //typedef void DUMMY_STUFF (const void*,const u32&,void*);
@@ -1644,7 +1654,7 @@ BOOL CLocatorAPI::dir_delete(LPCSTR path, LPCSTR nm, BOOL remove_files)
 			{
 				// const char* entry_begin = entry.name+base_len;
 				if (!remove_files) return FALSE;
-				unlink(entry.name);
+				fs_unlink(entry.name);
 				m_files.erase(cur_item);
 			}
 			else
@@ -1679,7 +1689,7 @@ void CLocatorAPI::file_delete(LPCSTR path, LPCSTR nm)
 	if (I != m_files.end())
 	{
 		// remove file
-		unlink(I->name);
+		fs_unlink(I->name);
 		char* str = LPSTR(I->name);
 		m_files.erase(I);
 		xr_free(str);
@@ -1717,7 +1727,7 @@ void CLocatorAPI::file_rename(LPCSTR src, LPCSTR dest, bool bOwerwrite)
 			if (D != m_files.end())
 			{
 				if (!bOwerwrite) return;
-				unlink(D->name);
+				fs_unlink(D->name);
 				char* str = LPSTR(D->name);
 				m_files.erase(D);
 				xr_free(str);
@@ -1739,7 +1749,7 @@ void CLocatorAPI::file_rename(LPCSTR src, LPCSTR dest, bool bOwerwrite)
 	{
 		// physically rename file
 		VerifyPath(dest);
-		rename(src, dest);
+		fs_rename(src, dest);
 	}
 }
 
@@ -1972,7 +1982,7 @@ BOOL CLocatorAPI::can_write_to_folder(LPCSTR path)
 		else
 		{
 			fclose(hf);
-			unlink(temp);
+			fs_unlink(temp);
 			return TRUE;
 		}
 	}
