@@ -174,6 +174,10 @@ namespace xrvk
         void next_frame();
         // Submits pending work and waits for the GPU to finish everything (readbacks, teardown).
         void flush_and_wait();
+        // Runs the deferred releases the GPU is done with and frees finished upload memory (each frame does it
+        // for its slot; a device reset calls it after flush_and_wait, before the new render targets are made).
+        // idle: the caller waited for the queue (flush_and_wait), so with nothing recorded every release runs.
+        void collect_completed(bool idle = false);
         // Submits the work recorded so far without waiting and stays in the frame slot (D3D11's implicit
         // flush in GetData; a driver submitting large frames in parts).
         void flush();

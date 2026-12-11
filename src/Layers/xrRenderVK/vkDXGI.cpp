@@ -1110,6 +1110,11 @@ HRESULT IDXGISwapChain::ResizeBuffers(UINT buffer_count, UINT width, UINT height
     sc->desc.Width = width;
     sc->desc.Height = height;
     core()->flush_and_wait();
+    // The engine released its render targets just before (reset_begin) and creates them right after this
+    // (reset_end); their memory is freed only once the GPU is done with them, so free it now: else the new
+    // targets are allocated while the old ones still fill VRAM, and on a full card some land in system memory
+    // (GPU time +30..150 % until the next restart, tester: "fps drops after changing an upscaler setting").
+    core()->collect_completed(true);
     // a resolution change releases and recreates every render target: show where the memory went
     log_memory(" before resize");
     g_frames_to_memory_log = 60;

@@ -675,12 +675,23 @@ namespace xrvk
         }
         XRVK_CHECK(vkResetCommandPool(device, f.pool, 0));
         f.used = 0;
+        collect_completed();
+    }
+
+    void Core::collect_completed(bool idle)
+    {
         const uint64_t done = completed_value();
         heap->collect(done);
+        if (idle)
+        {
+            // the queue is idle and nothing is recorded: releases tagged with the next submission are free too
+            std::lock_guard<std::mutex> g(upload_lock);
+            idle = !recording && upload_open == VK_NULL_HANDLE;
+        }
         std::deque<std::function<void()>> run;
         {
             std::lock_guard<std::mutex> d(deferred_lock);
-            while (!deferred.empty() && deferred.front().first <= done)
+            while (!deferred.empty() && (idle || deferred.front().first <= done))
             {
                 run.push_back(std::move(deferred.front().second));
                 deferred.pop_front();
