@@ -11,6 +11,7 @@
 #include "PHCommander.h"
 #include "../xrPhysics/MathUtils.h"
 #include "../xrPhysics/IPHWorld.h"
+#include "../xrPhysics/ph_ref_registry.h"
 //#include "../xrphysics/physicsshell.h"
 
 #include "PHReqComparer.h"
@@ -178,7 +179,12 @@ static void play_object(dxGeomUserData* data, SGameMtlPair* mtl_pair, const dCon
 
 	try
 	{
+#ifndef _MSC_VER
+		// stale owner pointer of an object destroyed during this step (the catch below is SEH on Windows)
+		if (data->ph_ref_object && ph_ref_object_alive(data->ph_ref_object))
+#else
         if (data->ph_ref_object)
+#endif
 		    sp = data->ph_ref_object->ObjectPhSoundPlayer();
 	}
 	catch (...)
