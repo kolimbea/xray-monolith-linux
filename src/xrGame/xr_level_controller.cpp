@@ -118,6 +118,8 @@ _action actions[] = {
 	{"freelook", kFREELOOK, _both},
 	{"cam_autoaim", kCAM_AUTOAIM, _sp},
 	{"editor", kEDITOR, _both},
+	{"drag_body", kDRAG_BODY, _sp},
+	{"stack_move", kSTACK_MOVE, _sp},
 	{NULL, kLASTACTION, _both}
 };
 
@@ -462,6 +464,14 @@ int get_action_dik(EGameActions _action_id, int idx)
 			return pbinding->m_keyboard[idx]->dik;
 	}
 	return 0;
+}
+
+bool action_held(EGameActions action_id, int default_dik)
+{
+	const int d0 = get_action_dik(action_id, 0), d1 = get_action_dik(action_id, 1);
+	if (!d0 && !d1)
+		return !!pInput->iGetAsyncKeyState(default_dik);
+	return (d0 && pInput->iGetAsyncKeyState(d0)) || (d1 && pInput->iGetAsyncKeyState(d1));
 }
 
 EGameActions get_binded_action(int _dik)

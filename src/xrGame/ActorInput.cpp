@@ -569,7 +569,7 @@ void CActor::ActorUse()
 		if (object)
 			element = (u16)RQ.element;
 
-		if (object && Level().IR_GetKeyState(DIK_LSHIFT))
+		if (object && action_held(kDRAG_BODY, DIK_LSHIFT))
 		{
 			bool b_allow = !!pSettings->line_exist("ph_capture_visuals", object->cNameVisual());
 			::luabind::functor<bool> funct;

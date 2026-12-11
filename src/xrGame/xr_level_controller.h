@@ -111,6 +111,10 @@ enum EGameActions
 
 	kCAM_AUTOAIM,
 	kEDITOR,
+	// Linux port: the modifiers the engine had hard-coded, bindable from the console ("bind drag_body kLMENU");
+	// unbound, the old key holds (Left Shift / Left Ctrl)
+	kDRAG_BODY,  // hold while pressing use: drag a body or object
+	kSTACK_MOVE, // hold while double-clicking an inventory item: move the whole stack
 
 	kLASTACTION,
 	kNOTBINDED,
@@ -167,6 +171,8 @@ extern _binding g_key_bindings[];
 
 bool is_binded(EGameActions action_id, int dik);
 int get_action_dik(EGameActions action_id, int idx = -1);
+// Whether a key bound to the action is held; with no key bound, whether default_dik is.
+bool action_held(EGameActions action_id, int default_dik);
 EGameActions get_binded_action(int dik);
 
 extern void CCC_RegisterInput();
