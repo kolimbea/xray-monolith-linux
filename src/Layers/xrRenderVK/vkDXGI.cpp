@@ -974,6 +974,16 @@ HRESULT IDXGISwapChain::Present(UINT sync_interval, UINT flags)
         sc->recreate_surface(); // shown again from the next frame, if a surface could be made
         return unshown();
     }
+    if (r == VK_NOT_READY || r == VK_TIMEOUT)
+    {
+        // No image although the wait is unbounded: NVIDIA returned VK_NOT_READY with DLSS frame generation
+        // (tester crash, v0.2.2). The acquire semaphore is not signalled then, so drop this present and
+        // try again next frame instead of aborting the game.
+        static unsigned skipped = 0;
+        if (++skipped <= 5)
+            log("! vk: vkAcquireNextImageKHR returned %s, frame not shown (%u)", result_name(r), skipped);
+        return unshown();
+    }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR)
         fail("vkAcquireNextImageKHR: %s (%d)%s", result_name(r), int(r), result_hint(r));
 
