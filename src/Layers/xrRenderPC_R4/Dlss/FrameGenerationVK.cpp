@@ -551,9 +551,10 @@ m_timing.Stamp(m_device.Get(), m_context.Get(), Timing::InterpolationEnd);
             // waits for that, not the render thread. Capped, so one long frame does not hold the next one back.
             // XR_VK_FG_HOLD: another fraction of the interval (pacing experiments).
             static const float hold = getenv("XR_VK_FG_HOLD") ? float(atof(getenv("XR_VK_FG_HOLD"))) : .5f;
-            // With vsync (FIFO) every present takes its own refresh: no hold, which would only feed back into the
-            // measured interval.
-            xrvk_present_after(swapChain, interval ? 0.f : std::min(m_interval * hold, .05f));
+            // Also with vsync: FIFO with several swapchain images does not block each present, so without the hold
+            // the generated and the real frame went out back to back (vk pacing p10 0.04 ms, p50 13 ms at 144 Hz).
+            // The hold runs on the present thread and does not slow the render thread.
+            xrvk_present_after(swapChain, std::min(m_interval * hold, .05f));
             return true;
         }
         catch (...)
@@ -916,9 +917,8 @@ m_timing.Stamp(m_device.Get(), m_context.Get(), Timing::InterpolationEnd);
             if (m_reported++ == 0)
                 Msg("* [FG] first DLSS generated frame presented (engine frame %u, %u per real frame)", Device.dwFrame, frames);
             // Evenly between real frames: the generated ones a share of the real interval apart, the real one after
-            // the last (the present thread waits, vkDXGI.cpp PresentPacer). With vsync every present takes its own
-            // refresh: no waits.
-            const float step = interval ? 0.f : std::min(m_interval / float(frames + 1), .05f);
+            // the last (the present thread waits, vkDXGI.cpp PresentPacer), with vsync too (see the FSR generator).
+            const float step = std::min(m_interval / float(frames + 1), .05f);
             for (unsigned i = 0; i < frames; ++i)
             {
                 xrvk_present_source(swapChain, m_outputs[i].Get());
