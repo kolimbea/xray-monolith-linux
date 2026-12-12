@@ -90,6 +90,7 @@ MotionID CStalkerAnimationManager::no_object_animation(const EBodyState& body_st
 	const CAI_Stalker& stalker = object();
 	const stalker_movement_manager_smart_cover& movement = stalker.movement();
 	const xr_vector<CAniVector>& animation = m_data_storage->m_part_animations.A[body_state].m_torso.A[0].A;
+	const xr_vector<CAniVector>& free_stand = m_data_storage->m_part_animations.A[eBodyStateStand].m_torso.A[0].A;
 
 	if (eMentalStateFree == movement.mental_state())
 	{
@@ -102,7 +103,14 @@ MotionID CStalkerAnimationManager::no_object_animation(const EBodyState& body_st
 		if (standing())
 			return (animation[9].A[relaxed_idle_index(object().ID(), (u32)animation[9].A.size())]);
 
-		return (animation[7 + movement.movement_type()].A[1]);
+		// Free walk/run torso motions exist only for the stand body state. A crouched stalker in the
+		// free mental state has none: indexing the empty set crashed the game (tester, v0.2.2,
+		// address 0x4). Use the stand set, else fall through to the aim motions below.
+		const u32 free_move = 7 + movement.movement_type();
+		if (animation[free_move].A.size() > 1)
+			return (animation[free_move].A[1]);
+		if (free_stand[free_move].A.size() > 1)
+			return (free_stand[free_move].A[1]);
 	}
 
 	if (standing())
@@ -178,7 +186,14 @@ MotionID CStalkerAnimationManager::unknown_object_animation(u32 slot, const EBod
 		if (standing())
 			return (animation[9].A[relaxed_idle_index(object().ID(), (u32)animation[9].A.size())]);
 
-		return (animation[7 + movement.movement_type()].A[1]);
+		// Free walk/run torso motions exist only for the stand body state. A crouched stalker in the
+		// free mental state has none: indexing the empty set crashed the game (tester, v0.2.2,
+		// address 0x4). Use the stand set, else fall through to the aim motions below.
+		const u32 free_move = 7 + movement.movement_type();
+		if (animation[free_move].A.size() > 1)
+			return (animation[free_move].A[1]);
+		if (animation_stand[free_move].A.size() > 1)
+			return (animation_stand[free_move].A[1]);
 	}
 
 	if (standing())
