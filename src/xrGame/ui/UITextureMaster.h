@@ -30,10 +30,12 @@ struct sh_pair
 
 	bool operator <(const sh_pair& other) const
 	{
-		if (texture_name < other.texture_name)
-			return true;
-		else
-			return shader_name < other.shader_name;
+		// strict weak ordering: the old form also returned true for a larger texture with a smaller shader,
+		// so the map lost its keys depending on string addresses, and HUD device digits (RF receiver)
+		// drew with an empty shader in some sessions and flickered when the map was cleared
+		if (texture_name != other.texture_name)
+			return texture_name < other.texture_name;
+		return shader_name < other.shader_name;
 	}
 };
 
