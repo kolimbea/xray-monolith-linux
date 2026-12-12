@@ -18,6 +18,43 @@
 #include "Inventory.h"
 #include "stalker_animation_manager_impl.h"
 
+// Leg motions by fixed body state / movement type / direction / variant; a mod's visual can lack one (the
+// sprint fix asks for direction 4). Out of range: the forward variant 0 of the same movement, else any leg
+// motion of the stand body state, instead of reading past an empty vector.
+static MotionID legs_pick(const xr_vector<CStalkerAnimationState>& states, u32 body, u32 type, u32 dir, u32 index, LPCSTR visual)
+{
+	auto at = [&](u32 b, u32 t, u32 d, u32 i, MotionID& out) {
+		if (b >= states.size() || t >= states[b].m_movement.A.size() || d >= states[b].m_movement.A[t].A.size() ||
+			i >= states[b].m_movement.A[t].A[d].A.size())
+			return false;
+		out = states[b].m_movement.A[t].A[d].A[i];
+		return true;
+	};
+	MotionID m;
+	if (at(body, type, dir, index, m))
+		return m;
+	static std::atomic<u32> reported{0};
+	if (reported.fetch_add(1, std::memory_order_relaxed) < 16)
+		Msg("! stalker animation: visual [%s] has no leg motion %u/%u/%u/%u, using another", visual, body, type, dir, index);
+	if (at(body, type, eMovementDirectionForward, 0, m) || at(eBodyStateStand, type, eMovementDirectionForward, 0, m))
+		return m;
+	for (u32 t = 0; t < 4; ++t)
+		if (at(eBodyStateStand, t, eMovementDirectionForward, 0, m))
+			return m;
+	return MotionID();
+}
+
+// in-place leg motions (turns, idle) by index
+static MotionID in_place_pick(const xr_vector<MotionID>& animation, u32 index, LPCSTR visual)
+{
+	if (index < animation.size())
+		return animation[index];
+	static std::atomic<u32> reported{0};
+	if (reported.fetch_add(1, std::memory_order_relaxed) < 16)
+		Msg("! stalker animation: visual [%s] has no in-place leg motion %u, using another", visual, index);
+	return animation.empty() ? MotionID() : animation[0];
+}
+
 const float right_forward_angle = PI_DIV_4;
 const float left_forward_angle = PI_DIV_4;
 //const float standing_turn_angle			= PI_DIV_6;
@@ -160,11 +197,10 @@ MotionID CStalkerAnimationManager::legs_move_animation()
 
 		//Alun: Sprint stalker fix
 		if (movement.movement_type() == eMovementTypeRun && movement.mental_state() == eMentalStatePanic)
-			return (m_data_storage->m_part_animations.A[eBodyStateStand].m_movement.A[2].A[4].A[0]);
+			return (legs_pick(m_data_storage->m_part_animations.A, eBodyStateStand, 2, 4, 0, object().cNameVisual().c_str()));
 
-		return (m_data_storage->m_part_animations.A[body_state()].m_movement.A[movement.movement_type()].A[
-				eMovementDirectionForward].A[1]
-		);
+		return (legs_pick(m_data_storage->m_part_animations.A, body_state(), movement.movement_type(),
+				eMovementDirectionForward, 1, object().cNameVisual().c_str()));
 	}
 
 	float yaw, pitch;
@@ -219,17 +255,8 @@ MotionID CStalkerAnimationManager::legs_move_animation()
 	m_target_speed = movement.speed(speed_direction);
 	m_last_non_zero_speed = m_target_speed;
 
-	return (
-		m_data_storage->m_part_animations.A[
-			body_state()
-		].m_movement.A[
-			movement.movement_type()
-		].A[
-			speed_direction
-		].A[
-			0
-		]
-	);
+	return (legs_pick(m_data_storage->m_part_animations.A, body_state(), movement.movement_type(), speed_direction, 0,
+		object().cNameVisual().c_str()));
 }
 
 MotionID CStalkerAnimationManager::legs_no_move_animation()
@@ -261,12 +288,12 @@ MotionID CStalkerAnimationManager::legs_no_move_animation()
 		if ((movement.mental_state() != eMentalStateFree) || !object().sight().turning_in_place())
 		{
 			if (movement.mental_state() == eMentalStateFree)
-				return (animation[1]);
+				return (in_place_pick(animation, u32(1), object().cNameVisual().c_str()));
 
 			if (body_state == eBodyStateCrouch)
-				return (animation[m_crouch_state]);
+				return (in_place_pick(animation, u32(m_crouch_state), object().cNameVisual().c_str()));
 
-			return (animation[0]);
+			return (in_place_pick(animation, u32(0), object().cNameVisual().c_str()));
 		}
 
 		movement.m_body.target.yaw = movement.head_orientation().target.yaw;
@@ -276,15 +303,15 @@ MotionID CStalkerAnimationManager::legs_no_move_animation()
 	if (left_angle(current, target))
 	{
 		if (movement.mental_state() == eMentalStateFree)
-			return (animation[4]);
+			return (in_place_pick(animation, u32(4), object().cNameVisual().c_str()));
 
-		return (animation[2]);
+		return (in_place_pick(animation, u32(2), object().cNameVisual().c_str()));
 	}
 
 	if (movement.mental_state() == eMentalStateFree)
-		return (animation[5]);
+		return (in_place_pick(animation, u32(5), object().cNameVisual().c_str()));
 
-	return (animation[3]);
+	return (in_place_pick(animation, u32(3), object().cNameVisual().c_str()));
 }
 
 MotionID CStalkerAnimationManager::assign_legs_animation()

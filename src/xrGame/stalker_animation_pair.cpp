@@ -260,6 +260,10 @@ void CStalkerAnimationPair::select_animation(const ANIM_VECTOR& array, const ANI
 MotionID CStalkerAnimationPair::select(const ANIM_VECTOR& array, const ANIMATION_WEIGHTS* weights)
 {
 	VERIFY(!array.empty());
+	// a model without this set (a mod's visual): no motion, as the callers return for "no global animation",
+	// instead of choosing from nothing
+	if (array.empty())
+		return (MotionID());
 
 	if (m_array == &array)
 	{
