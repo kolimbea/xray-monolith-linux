@@ -553,6 +553,7 @@ void CRenderDevice::on_idle()
 	Device.LuaGCDone = false;
 	Device.LuaGCCount = 0;
 
+	XRay::Engine::GameThreadStarting(dwFrame);
 	secondary_tasks.run(&XRay::Engine::GameThread);
 	
 	if (record)

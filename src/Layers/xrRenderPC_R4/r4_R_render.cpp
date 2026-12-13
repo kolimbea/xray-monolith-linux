@@ -3,6 +3,7 @@
 #include "../../Common/linux/matrix_inverse.h"
 #endif
 #include "../../xrEngine/IGame_Persistent.h"
+#include "../../xrEngine/EngineThreading.h"
 #include "../xrRender/FBasicVisual.h"
 #include "../../xrEngine/CustomHUD.h"
 #include "../../xrEngine/xr_object.h"
@@ -515,7 +516,9 @@ bool CRender::RenderScopePass()
 	Device.mInvFullTransform = inv_full;
 	RCache.set_xform_project(Device.mProject);
 	// once-per-frame caches (light visibility, details, bones) keyed on dwFrame hold the scope view now: the
-	// main view takes the next number, as after a stock scope frame (scope N, main N + 1)
+	// main view takes the next number, as after a stock scope frame (scope N, main N + 1). The game thread runs
+	// beside the render: it finishes its frame on N first (its once-per-frame guards would otherwise see two numbers)
+	XRay::Engine::WaitGameThreadBody();
 	++Device.dwFrame;
 	return true;
 }

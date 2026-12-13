@@ -9,6 +9,38 @@
 #include "Render.h"
 #include "IRenderable.h"
 #include "../../Include/xrRender/Kinematics.h"
+#include <atomic>
+#include <chrono>
+#include <thread>
+
+namespace
+{
+std::atomic<u32> g_game_frame_started{u32(-1)}, g_game_frame_done{u32(-1)};
+}
+
+void XRay::Engine::GameThreadStarting(u32 frame) { g_game_frame_started.store(frame, std::memory_order_release); }
+
+void XRay::Engine::WaitGameThreadBody()
+{
+	const u32 frame = g_game_frame_started.load(std::memory_order_acquire);
+	if (frame == u32(-1) || g_game_frame_done.load(std::memory_order_acquire) == frame)
+		return;
+	PROF_EVENT("WaitGameThreadBody", PROF_CAT(Wait));
+	// bounded: should the game thread ever wait for this thread, the frame goes on as before instead of hanging
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+	while (g_game_frame_done.load(std::memory_order_acquire) != frame)
+	{
+		if (std::chrono::steady_clock::now() > deadline)
+		{
+			static bool logged = false;
+			if (!logged)
+				Msg("! [SVP] the game thread took over 100 ms: the scope pass went on without it");
+			logged = true;
+			return;
+		}
+		std::this_thread::yield();
+	}
+}
 
 BOOL mt_Scheduler = TRUE;
 BOOL mt_SchedulerRT = FALSE;
@@ -149,6 +181,7 @@ void XRay::Engine::GameThread()
 {
 	PROF_THREAD("Secondary Task 2")
 	task_stamp stamp(CRenderDevice::FrameRecord::task_game);
+	const u32 started_for = g_game_frame_started.load(std::memory_order_acquire);
 		
 	// we has granted permission to execute
 	if (g_hud)
@@ -211,6 +244,7 @@ void XRay::Engine::GameThread()
 
         } while (Device.isRendering && Device.LuaGCCount < psLua_ParallelGC_CallAmount);
     };
+    g_game_frame_done.store(started_for, std::memory_order_release);
     if (psLua_ParallelGC && Device.LuaGC)
         Device.secondary_tasks.run(LuaGC);
 }
