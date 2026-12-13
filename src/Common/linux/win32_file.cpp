@@ -56,6 +56,8 @@ HANDLE CreateFile(const char* path, uint32_t access, uint32_t, _SECURITY_ATTRIBU
     if (disposition == CREATE_ALWAYS)
         flags |= O_CREAT | O_TRUNC;
     const std::string real = xr_resolve_path(path);
+    if (access & GENERIC_WRITE) // a file of the overlay is a link into a mod: writes go to the game's own copy
+        xr_detach_for_write(real, disposition != CREATE_ALWAYS);
     const int fd = open(real.c_str(), flags | O_CLOEXEC, 0644);
     if (fd >= 0 && (flags & O_CREAT))
         xr_resolve_invalidate(real.c_str());
