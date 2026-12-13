@@ -18,6 +18,16 @@
 #include <mutex>
 #include <vector>
 #include <string>
+
+namespace
+{
+unsigned acquire_failures = 0; // consecutive acquires without an image
+std::chrono::steady_clock::time_point acquire_failed_since;
+long long ms_since(std::chrono::steady_clock::time_point t)
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t).count();
+}
+} // namespace
 #include <thread>
 
 #include "vkFormat.h"
@@ -952,19 +962,26 @@ HRESULT IDXGISwapChain::Present(UINT sync_interval, UINT flags)
     }
     uint32_t idx = 0;
     VkSemaphore acquire = sc->acquired[c.frame];
-    // XR_VK_TEST_ACQUIRE_NOT_READY=<present>: at that present the acquire answers VK_NOT_READY (the
-    // tester's NVIDIA state below) until the swapchain is recreated, to test the recovery
-    static long fake_not_ready_at = [] {
-        const char *e = getenv("XR_VK_TEST_ACQUIRE_NOT_READY");
-        return e ? atol(e) : -1L;
+    // XR_VK_TEST_ACQUIRE_NOT_READY=<present>[:<frames>]: from that present the acquire answers VK_NOT_READY (the
+    // tester's NVIDIA state below) for that many frames (default 1), to test the recovery and its log
+    static long fake_not_ready_at = -1, fake_not_ready_frames = 0;
+    static const bool fake_parsed = [] {
+        if (const char *e = getenv("XR_VK_TEST_ACQUIRE_NOT_READY"))
+        {
+            fake_not_ready_at = atol(e);
+            const char *colon = strchr(e, ':');
+            fake_not_ready_frames = colon ? std::max(1L, atol(colon + 1)) : 1L;
+        }
+        return true;
     }();
-    static bool fake_not_ready = false;
+    (void)fake_parsed;
+    static long fake_not_ready = 0;
     if (fake_not_ready_at >= 0 && long(sc->presents) >= fake_not_ready_at)
     {
-        fake_not_ready = true;
+        fake_not_ready = fake_not_ready_frames;
         fake_not_ready_at = -1;
     }
-    VkResult r = fake_not_ready ? VK_NOT_READY : vkAcquireNextImageKHR(c.device, sc->swapchain, UINT64_MAX, acquire, VK_NULL_HANDLE, &idx);
+    VkResult r = fake_not_ready > 0 ? (--fake_not_ready, VK_NOT_READY) : vkAcquireNextImageKHR(c.device, sc->swapchain, UINT64_MAX, acquire, VK_NULL_HANDLE, &idx);
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR)
     {
         if (r == VK_ERROR_SURFACE_LOST_KHR)
@@ -992,16 +1009,26 @@ HRESULT IDXGISwapChain::Present(UINT sync_interval, UINT flags)
         // (tester crash, v0.2.2) and then for every later acquire (tester, v0.2.4: frozen picture after
         // pausing). The acquire semaphore is not signalled, so this frame is dropped; a new swapchain
         // gives the images back, and the next frame acquires from it.
-        static unsigned failed = 0;
-        if (++failed <= 5)
-            log("! vk: vkAcquireNextImageKHR returned %s, frame not shown, swapchain recreated (%u)", result_name(r), failed);
-        fake_not_ready = false;
+        // Consecutive failures, so a tester log shows whether an episode ended or the picture stayed frozen.
+        if (++acquire_failures == 1)
+            acquire_failed_since = std::chrono::steady_clock::now();
+        const unsigned n = acquire_failures;
+        if (n <= 5 || n == 10 || n == 100 || n == 1000 || n % 10000 == 0)
+            log("! vk: vkAcquireNextImageKHR returned %s, frame not shown, swapchain recreated (%u in a row, %lld ms, "
+                "after %llu presents, frame pacer %s)", result_name(r), n, (long long)ms_since(acquire_failed_since),
+                (unsigned long long)sc->presents, sc->pacer ? "on" : "off");
         c.wait_idle();
         sc->create_swapchain(sc->desc.Width, sc->desc.Height);
         return unshown();
     }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR)
         fail("vkAcquireNextImageKHR: %s (%d)%s", result_name(r), int(r), result_hint(r));
+    if (acquire_failures)
+    {
+        log("* vk: acquire recovered after %u frames not shown, %lld ms", acquire_failures,
+            (long long)ms_since(acquire_failed_since));
+        acquire_failures = 0;
+    }
 
     // end the engine's last rendering scope; the back buffer stays in GENERAL like every engine image
     VkCommandBuffer cb = impl(static_cast<Device *>(sc->device)->immediate)->outside_rendering();
