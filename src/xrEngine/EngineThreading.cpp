@@ -32,10 +32,10 @@ void XRay::Engine::WaitGameThreadBody()
 	{
 		if (std::chrono::steady_clock::now() > deadline)
 		{
-			static bool logged = false;
-			if (!logged)
-				Msg("! [SVP] the game thread took over 100 ms: the scope pass went on without it");
-			logged = true;
+			// counted, so that a machine where it happens every aimed frame shows it in its log
+			static u32 timeouts = 0;
+			if (timeouts++ % 100 == 0)
+				Msg("! [SVP] the game thread took over 100 ms: the scope pass went on without it (%u times)", timeouts);
 			return;
 		}
 		std::this_thread::yield();
