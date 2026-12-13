@@ -19,6 +19,11 @@
 #include <vector>
 #include <string>
 
+#include <thread>
+
+#include "vkFormat.h"
+#include "../../Common/linux/dds_codec.h"
+
 namespace
 {
 unsigned acquire_failures = 0; // consecutive acquires without an image
@@ -28,10 +33,6 @@ long long ms_since(std::chrono::steady_clock::time_point t)
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t).count();
 }
 } // namespace
-#include <thread>
-
-#include "vkFormat.h"
-#include "../../Common/linux/dds_codec.h"
 
 namespace xrvk
 {
@@ -1015,7 +1016,7 @@ HRESULT IDXGISwapChain::Present(UINT sync_interval, UINT flags)
         const unsigned n = acquire_failures;
         if (n <= 5 || n == 10 || n == 100 || n == 1000 || n % 10000 == 0)
             log("! vk: vkAcquireNextImageKHR returned %s, frame not shown, swapchain recreated (%u in a row, %lld ms, "
-                "after %llu presents, frame pacer %s)", result_name(r), n, (long long)ms_since(acquire_failed_since),
+                "after %llu presents, frame generation pacing %s)", result_name(r), n, (long long)ms_since(acquire_failed_since),
                 (unsigned long long)sc->presents, sc->pacer ? "on" : "off");
         c.wait_idle();
         sc->create_swapchain(sc->desc.Width, sc->desc.Height);
