@@ -124,7 +124,7 @@ namespace xrvk
         }
     }
 
-    HRESULT map_buffer(Context *ctx, Buffer *b, D3D11_MAP type, D3D11_MAPPED_SUBRESOURCE *out)
+    HRESULT map_buffer(Context *ctx, Buffer *b, D3D11_MAP type, UINT flags, D3D11_MAPPED_SUBRESOURCE *out)
     {
         Core *c = core();
         switch (type)
@@ -145,8 +145,13 @@ namespace xrvk
         default: // READ / WRITE / READ_WRITE: staging buffers only
             if (!b->mapped)
                 return E_INVALIDARG;
-            if (type != D3D11_MAP_WRITE)
-                c->flush_and_wait(); // D3D11 Map blocks until the GPU wrote the data
+            if (type != D3D11_MAP_WRITE && b->copied > c->completed_value())
+            {
+                // D3D11 Map blocks until the GPU wrote the data, or answers "still drawing" when told not to wait
+                if (flags & D3D11_MAP_FLAG_DO_NOT_WAIT)
+                    return DXGI_ERROR_WAS_STILL_DRAWING;
+                c->flush_and_wait();
+            }
             out->pData = b->mapped;
             break;
         }

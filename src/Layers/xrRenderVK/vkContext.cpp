@@ -1626,6 +1626,8 @@ namespace
     void copy_image_region(VkCommandBuffer cb, Image *dst, UINT dst_sub, int32_t dx, int32_t dy, int32_t dz, Image *src, UINT src_sub,
                            const D3D11_BOX *box)
     {
+        if (dst->mapped)
+            dst->copied = core()->recording_value();
         const uint32_t sm = src_sub % src->mips, sl = src_sub / src->mips, dm = dst_sub % dst->mips, dl = dst_sub / dst->mips;
         VkOffset3D so{0, 0, 0};
         VkExtent3D ext{src->mip_width(sm), src->mip_height(sm), src->mip_depth(sm)};
@@ -1704,6 +1706,8 @@ namespace
         const UINT begin = box ? box->left : 0, end = box ? box->right : src->desc.ByteWidth;
         if (end <= begin || dx + (end - begin) > dst->desc.ByteWidth)
             return;
+        if (dst->mapped)
+            dst->copied = core()->recording_value();
         const VkBuffer sb = src->dynamic() ? src->slice.buffer : src->buffer, db = dst->buffer;
         if (!db)
         {
@@ -1823,16 +1827,16 @@ void ID3D11DeviceContext::UpdateSubresource(ID3D11Resource *pDstResource, UINT D
         update_texture(c, img, DstSubresource, pDstBox, pSrcData, SrcRowPitch, SrcDepthPitch);
 }
 
-HRESULT ID3D11DeviceContext::Map(ID3D11Resource *pResource, UINT Subresource, D3D11_MAP MapType, UINT, D3D11_MAPPED_SUBRESOURCE *pMappedResource)
+HRESULT ID3D11DeviceContext::Map(ID3D11Resource *pResource, UINT Subresource, D3D11_MAP MapType, UINT MapFlags, D3D11_MAPPED_SUBRESOURCE *pMappedResource)
 {
     auto lk = static_cast<Context *>(this)->guard();
     auto *c = impl(this);
     if (!pResource || !pMappedResource)
         return E_INVALIDARG;
     if (pResource->xrvk_dimension == D3D11_RESOURCE_DIMENSION_BUFFER)
-        return Subresource == 0 ? map_buffer(c, static_cast<Buffer *>(pResource), MapType, pMappedResource) : E_INVALIDARG;
+        return Subresource == 0 ? map_buffer(c, static_cast<Buffer *>(pResource), MapType, MapFlags, pMappedResource) : E_INVALIDARG;
     Image *img = image_of(pResource);
-    return img ? map_texture(c, img, Subresource, MapType, pMappedResource) : E_INVALIDARG;
+    return img ? map_texture(c, img, Subresource, MapType, MapFlags, pMappedResource) : E_INVALIDARG;
 }
 
 void ID3D11DeviceContext::Unmap(ID3D11Resource *pResource, UINT Subresource)

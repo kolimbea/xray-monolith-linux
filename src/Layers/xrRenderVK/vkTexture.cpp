@@ -403,7 +403,7 @@ namespace xrvk
 
     // ---- Map / Unmap / UpdateSubresource of textures --------------------------------------------------
 
-    HRESULT map_texture(Context *, Image *img, UINT sub, D3D11_MAP type, D3D11_MAPPED_SUBRESOURCE *out)
+    HRESULT map_texture(Context *, Image *img, UINT sub, D3D11_MAP type, UINT flags, D3D11_MAPPED_SUBRESOURCE *out)
     {
         Core *c = core();
         if (sub >= img->subresources())
@@ -411,8 +411,13 @@ namespace xrvk
         const uint32_t m = sub % img->mips;
         if (img->mapped) // staging
         {
-            if (type == D3D11_MAP_READ || type == D3D11_MAP_READ_WRITE)
-                c->flush_and_wait(); // D3D11 Map blocks until the GPU wrote the data
+            if ((type == D3D11_MAP_READ || type == D3D11_MAP_READ_WRITE) && img->copied > c->completed_value())
+            {
+                // D3D11 Map blocks until the GPU wrote the data, or answers "still drawing" when told not to wait
+                if (flags & D3D11_MAP_FLAG_DO_NOT_WAIT)
+                    return DXGI_ERROR_WAS_STILL_DRAWING;
+                c->flush_and_wait();
+            }
             out->pData = img->mapped + img->sub_offset[sub];
         }
         else if (img->usage == D3D11_USAGE_DYNAMIC && type == D3D11_MAP_WRITE_DISCARD)

@@ -78,6 +78,7 @@ namespace xrvk
         uint32_t dynamic_sub = UINT32_MAX; // its subresource
         uint64_t written = 0, read = 0;    // context hazard epochs (vkContext.cpp)
         uint64_t created = 0;              // recording value of the frame the image was created in
+        uint64_t copied = 0;               // STAGING: recording value of the last GPU copy into it (Map waits on it)
 
         uint32_t subresources() const
         {
@@ -129,6 +130,7 @@ namespace xrvk
         VmaAllocation alloc = nullptr;
         int mem_kind = 0; // Core::MemKind of alloc
         uint8_t *mapped = nullptr; // STAGING
+        uint64_t copied = 0;       // STAGING: recording value of the last GPU copy into it (Map waits on it)
         Slice slice;               // DYNAMIC
         uint64_t version = 0;      // bumped when `slice` changes (contexts re-bind)
 
@@ -558,10 +560,10 @@ namespace xrvk
     Texture2D *create_texture2d(Device *dev, const D3D11_TEXTURE2D_DESC &desc, const D3D11_SUBRESOURCE_DATA *init);
     Texture3D *create_texture3d(Device *dev, const D3D11_TEXTURE3D_DESC &desc, const D3D11_SUBRESOURCE_DATA *init);
 
-    HRESULT map_texture(Context *ctx, Image *img, UINT sub, D3D11_MAP type, D3D11_MAPPED_SUBRESOURCE *out);
+    HRESULT map_texture(Context *ctx, Image *img, UINT sub, D3D11_MAP type, UINT flags, D3D11_MAPPED_SUBRESOURCE *out);
     void unmap_texture(Context *ctx, Image *img, UINT sub);
     void update_texture(Context *ctx, Image *img, UINT sub, const D3D11_BOX *box, const void *data, UINT row_pitch, UINT depth_pitch);
-    HRESULT map_buffer(Context *ctx, Buffer *b, D3D11_MAP type, D3D11_MAPPED_SUBRESOURCE *out);
+    HRESULT map_buffer(Context *ctx, Buffer *b, D3D11_MAP type, UINT flags, D3D11_MAPPED_SUBRESOURCE *out);
     void update_buffer(Context *ctx, Buffer *b, const D3D11_BOX *box, const void *data);
 
     inline Device *impl(ID3D11Device *p)
