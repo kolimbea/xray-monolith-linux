@@ -157,6 +157,8 @@ namespace xrvk
         };
         std::atomic<int64_t> mem_bytes[kMemKinds] = {};
         std::atomic<int32_t> mem_count[kMemKinds] = {};
+        // bytes of each kind the driver placed outside device-local memory (VRAM full): the GPU reaches them over PCIe
+        std::atomic<int64_t> mem_bytes_sysmem[kMemKinds] = {};
         // adds (sign 1) or removes (-1) a live allocation of `kind`
         void track(int kind, VmaAllocation a, int sign);
         // performance counters, accumulated until read (frame statistics)

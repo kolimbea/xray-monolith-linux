@@ -643,6 +643,11 @@ namespace xrvk
             when, heaps.c_str(), mb(Core::kMemTexture), n_(Core::kMemTexture), mb(Core::kMemTarget), n_(Core::kMemTarget),
             mb(Core::kMemStagingTexture), n_(Core::kMemStagingTexture), mb(Core::kMemBuffer), n_(Core::kMemBuffer),
             mb(Core::kMemStagingBuffer), n_(Core::kMemStagingBuffer));
+        // only the kinds meant for VRAM: staging lives in system memory by design
+        auto sys = [&c](int k) { return (long long)(c.mem_bytes_sysmem[k].load() >> 20); };
+        if (sys(Core::kMemTexture) || sys(Core::kMemTarget) || sys(Core::kMemBuffer))
+            log("! vk memory outside VRAM (VRAM full, the GPU reads it over PCIe): textures %lld MB, targets %lld MB, buffers %lld MB",
+                sys(Core::kMemTexture), sys(Core::kMemTarget), sys(Core::kMemBuffer));
     }
 
     void frame_stats(SwapChain *, Context *ctx)

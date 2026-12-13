@@ -709,6 +709,10 @@ namespace xrvk
         vmaGetAllocationInfo(vma, a, &info);
         mem_bytes[kind] += sign * int64_t(info.size);
         mem_count[kind] += sign;
+        VkMemoryPropertyFlags props = 0;
+        vmaGetAllocationMemoryProperties(vma, a, &props);
+        if (!(props & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT))
+            mem_bytes_sysmem[kind] += sign * int64_t(info.size);
     }
 
     void Core::flush()
