@@ -2,6 +2,8 @@
 #include <cstdio>
 #include <unistd.h>
 
+#include <cerrno>
+#include <cstring>
 #include <cctype>
 #include <dirent.h>
 #include <mutex>
@@ -141,20 +143,30 @@ void xr_detach_for_write(const std::string& real, bool keep_content)
     struct stat sb;
     if (lstat(real.c_str(), &sb) != 0 || !S_ISLNK(sb.st_mode))
         return;
-    std::string content;
-    if (keep_content)
-        if (FILE* in = ::fopen(real.c_str(), "rb"))
-        {
-            char buf[65536];
-            for (size_t n; (n = fread(buf, 1, sizeof(buf), in)) > 0;)
-                content.append(buf, n);
-            fclose(in);
-        }
-    if (unlink(real.c_str()) != 0)
-        return;
-    if (FILE* out = ::fopen(real.c_str(), "wb"))
+    // The copy is written next to the link and renamed over it, so the game's path is never left without
+    // the content it had. Whatever fails, the link goes: a write through it would change the mod's file.
+    const std::string tmp = real + ".xr_detach";
+    bool ok = true;
+    if (FILE* out = ::fopen(tmp.c_str(), "wb"))
     {
-        fwrite(content.data(), 1, content.size(), out);
-        fclose(out);
+        if (keep_content)
+        {
+            if (FILE* in = ::fopen(real.c_str(), "rb"))
+            {
+                char buf[65536];
+                for (size_t n; ok && (n = fread(buf, 1, sizeof(buf), in)) > 0;)
+                    ok = fwrite(buf, 1, n, out) == n;
+                ok = ok && !ferror(in);
+                fclose(in);
+            }
+            else
+                ok = false;
+        }
+        ok = fclose(out) == 0 && ok;
+        if (ok && rename(tmp.c_str(), real.c_str()) == 0)
+            return;
+        unlink(tmp.c_str());
     }
+    fprintf(stderr, "! xr_detach_for_write: could not copy %s (%s), the game's copy starts empty\n", real.c_str(), strerror(errno));
+    unlink(real.c_str());
 }
