@@ -1,4 +1,6 @@
 ImGui.Groups.Widget("Debug", function()
+    -- the debugger functions exist only with lua_debug 1 (global.lua); calling them without it stopped the game
+    if not debugger_attach then return end
     if ImGui.BeginMenu("LuaDebug", true) then
         if DebuggerMode then
             if ImGui.MenuItem("Stop", nil, false, true) then
