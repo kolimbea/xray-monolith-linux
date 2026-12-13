@@ -279,6 +279,9 @@ void CRender::RenderScene()
 #ifdef XR_DX12_BRIDGE
 		if (Target->FgMaskWanted()) GMBase.r_dsgraph_extract_fg_reticles();
 #endif
+		// SSS24: accum holds the depth without HUD for ssfx_special_pos (its engine copies it here)
+		if (o.ssfx_special_pos)
+			HW.pContext->CopyResource(Target->rt_Accumulator->pTexture->surface_peek(), Target->rt_Position->pTexture->surface_peek());
 		GMBase.r_dsgraph_render_hud();
 		GMBase.r_dsgraph_render_lods(true,true);
 		if (Details) Details->Render();
@@ -300,6 +303,12 @@ void CRender::RenderScene()
 	{
 		PIX_EVENT(MARK_MSAA_EDGES);
 		Target->mark_msaa_edges();
+	}
+
+	if (o.ssfx_special_pos)
+	{
+		PIX_EVENT(phase_ssfx_special_pos);
+		Target->phase_ssfx_special_pos();
 	}
 
 	//	TODO: DX10: Implement DX10 rain.

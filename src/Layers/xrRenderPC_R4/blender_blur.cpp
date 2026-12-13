@@ -259,6 +259,7 @@ void CBlender_ssfx_ao::Compile(CBlender_Compile& C)
 		C.r_Pass("stub_screen_space", "ssfx_ao", FALSE, FALSE, FALSE);
 
 		C.r_dx10Texture("s_position", r2_RT_P);
+		if (RImplementation.o.ssfx_special_pos) C.r_dx10Texture("s_pos_special", r2_RT_ssfx_pos_special);
 		C.r_dx10Texture("s_motion_vectors", r2_RT_ssfx_motion_vectors);
 		C.r_dx10Texture("ssfx_ao", r2_RT_ssfx_ao);
 
@@ -366,6 +367,7 @@ void CBlender_ssfx_sss::Compile(CBlender_Compile& C)
 		C.r_Pass("stub_screen_space", "ssfx_sss", FALSE, FALSE, FALSE);
 
 		C.r_dx10Texture("s_position", r2_RT_P);
+		if (RImplementation.o.ssfx_special_pos) C.r_dx10Texture("s_pos_special", r2_RT_ssfx_pos_special);
 		C.r_dx10Texture("s_motion_vectors", r2_RT_ssfx_motion_vectors);
 		C.r_dx10Texture("sss_image", r2_RT_ssfx_sss);
 
@@ -425,6 +427,7 @@ void CBlender_ssfx_sss_ext::Compile(CBlender_Compile& C)
 		C.r_Pass("stub_screen_space", "ssfx_sss_ext", FALSE, FALSE, FALSE);
 
 		C.r_dx10Texture("s_position", r2_RT_P);
+		if (RImplementation.o.ssfx_special_pos) C.r_dx10Texture("s_pos_special", r2_RT_ssfx_pos_special);
 		C.r_dx10Texture("s_motion_vectors", r2_RT_ssfx_motion_vectors);
 		C.r_dx10Texture("sss_image", r2_RT_ssfx_sss_ext);
 
@@ -441,6 +444,7 @@ void CBlender_ssfx_sss_ext::Compile(CBlender_Compile& C)
 		C.r_Pass("stub_screen_space", "ssfx_sss_ext", FALSE, FALSE, FALSE);
 
 		C.r_dx10Texture("s_position", r2_RT_P);
+		if (RImplementation.o.ssfx_special_pos) C.r_dx10Texture("s_pos_special", r2_RT_ssfx_pos_special);
 		C.r_dx10Texture("s_motion_vectors", r2_RT_ssfx_motion_vectors);
 		C.r_dx10Texture("sss_image", r2_RT_ssfx_sss_ext2);
 

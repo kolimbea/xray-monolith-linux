@@ -543,6 +543,40 @@ void CRenderTarget::phase_ssfx_water_waves()
 	set_viewport_size(HW.pContext, w, h);
 };
 
+// Screen Space Shaders 24 reads s_pos_special (ssfx_ao, ssfx_sss, ssfx_sss_ext): the mod's ssfx_special_pos
+// shader packs the normal, the depth without HUD (accum.z: the position copy made before the HUD draw), the
+// depth and the material ID into one buffer. Its engine draws it after the gbuffer, before rain; so do we.
+void CRenderTarget::phase_ssfx_special_pos()
+{
+	u32 Offset = 0;
+	u32 C = color_rgba(255, 255, 255, 255);
+
+	float d_Z = EPS_S;
+	float d_W = 1.0f;
+	float w = float(RenderScreenWidth());
+	float h = float(RenderScreenHeight());
+
+	Fvector2 p0, p1;
+	p0.set(0.0f, 0.0f);
+	p1.set(1.0f, 1.0f);
+
+	u_setrt(rt_ssfx_pos_special, nullptr, nullptr, nullptr);
+
+	RCache.set_CullMode(CULL_NONE);
+	RCache.set_Stencil(FALSE);
+
+	FVF::TL* pv = (FVF::TL*)RCache.Vertex.Lock(4, g_combine->vb_stride, Offset);
+	pv->set(0, h, d_Z, d_W, C, p0.x, p1.y); pv++;
+	pv->set(0, 0, d_Z, d_W, C, p0.x, p0.y); pv++;
+	pv->set(w, h, d_Z, d_W, C, p1.x, p1.y); pv++;
+	pv->set(w, 0, d_Z, d_W, C, p1.x, p0.y); pv++;
+	RCache.Vertex.Unlock(4, g_combine->vb_stride);
+
+	RCache.set_Element(s_ssfx_special_pos->E[0]);
+	RCache.set_Geometry(g_combine);
+	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
+}
+
 void CRenderTarget::phase_ssfx_sss()
 {
 	vrs_scope vrs(kVrsSSS);

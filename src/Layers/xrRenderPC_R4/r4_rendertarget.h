@@ -219,6 +219,7 @@ public:
 	ref_rt rt_ssfx_motion_vectors;
 
 	ref_rt rt_ssfx_prevPos;
+	ref_rt rt_ssfx_pos_special;
 
 	ref_shader s_ssfx_water;
 	ref_shader s_ssfx_water_blur;
@@ -324,6 +325,7 @@ private:
 	ref_shader s_ssfx_bloom_upsample;
 	ref_shader s_ssfx_bloom_downsample;
 	ref_shader s_ssfx_sss_ext;
+	ref_shader s_ssfx_special_pos;
 	ref_shader s_ssfx_sss;
 
 	ref_shader s_ssfx_ssr;
@@ -560,6 +562,7 @@ public:
 	void phase_ssfx_rain(); // Bloom PP
 	void phase_ssfx_bloom(); // Bloom PP
 	void phase_ssfx_sss(); // SSS
+	void phase_ssfx_special_pos(); // SSS24 s_pos_special buffer
 	void phase_ssfx_sss_ext(light_Package& LP); // SSS Spot lights
 
 	void phase_ssfx_ssr(); // SSR Phase

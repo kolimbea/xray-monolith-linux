@@ -263,19 +263,22 @@ void CBlender_Compile::r_ComputePass(LPCSTR cs)
 void CBlender_Compile::r_End()
 {
 	SetMapping();
-	// Screen Space Shaders 24 / Atmospherics shaders (SSS, AO, IL, sun and light accumulation) read
-	// s_pos_special, a buffer of an SSS engine build that no released engine (ours, upstream, demonized
-	// 2026.10.11) makes or binds. Unbound, its slot keeps whatever texture an earlier pass left there (the
-	// backend skips slots missing from a pass list), and the screen-space shadow march hits that data: a dark
-	// area in front of the player that follows the camera (sun only). Bound to $null it reads zeros = "sky",
-	// so the march stops at once, as the shader does when the buffer is empty.
+	// Screen Space Shaders 24 / Atmospherics shaders sample s_pos_special. The SSS24 engine (and ours, when
+	// the mod has ssfx_special_pos) binds it in ssfx_ao / ssfx_sss / ssfx_sss_ext only; other passes that
+	// declare it (ssfx_il, Atmospherics accum_*) or mods without ssfx_special_pos leave the slot unbound, and
+	// the backend skips slots missing from a pass list, so it keeps whatever an earlier pass bound there. The
+	// screen-space sun shadow march then read that texture as depth: a dark area in front of the player that
+	// follows the camera. Unbound slots read $null (zeros = "sky": the march stops) instead.
 	if (R_constant* C = ctable.get("s_pos_special"); C && C->type == RC_dx10texture)
 	{
 		const u32 stage = C->samp.index;
 		const bool bound = std::any_of(passTextures.begin(), passTextures.end(),
 		                               [stage](const auto& t) { return t.first == stage; });
 		if (!bound)
+		{
 			r_dx10Texture("s_pos_special", "$null");
+			Msg("* s_pos_special unbound in %s, reads zeros", dest.ps ? dest.ps->cName.c_str() : "?");
+		}
 	}
 	dest.constants = DEV->_CreateConstantTable(ctable);
 	dest.state = DEV->_CreateState(RS.GetContainer());

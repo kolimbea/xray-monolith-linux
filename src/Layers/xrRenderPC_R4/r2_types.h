@@ -124,6 +124,7 @@
 #define		r2_RT_ssfx_motion_vectors	"$user$ssfx_motion_vectors" // Motion vectors
 
 #define		r2_RT_ssfx_prevPos		"$user$ssfx_prev_p" // Prev Position
+#define		r2_RT_ssfx_pos_special	"$user$ssfx_pos_special" // SSS24 position: packed normal, no-HUD depth, depth, mat ID
 
 #define		JITTER(a) r2_jitter #a
 

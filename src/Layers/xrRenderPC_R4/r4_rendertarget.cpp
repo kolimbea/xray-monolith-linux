@@ -923,6 +923,9 @@ CRenderTarget::CRenderTarget()
 		rt_ssfx_water_waves.create(r2_RT_ssfx_water_waves, 512, 512, D3DFMT_A8R8G8B8); // Water Waves
 
 		rt_ssfx_prevPos.create(r2_RT_ssfx_prevPos, w, h, D3DFMT_A16B16G16R16F, SampleCount);
+		// Format, size and single sample as the Screen Space Shaders 24 engine creates it
+		if (RImplementation.o.ssfx_special_pos)
+			rt_ssfx_pos_special.create(r2_RT_ssfx_pos_special, w, h, D3DFMT_A16B16G16R16F);
 
 		//rt_ssfx_hud.create(r2_RT_ssfx_hud, w, h, D3DFMT_A16B16G16R16F); // Deprecated
 
@@ -983,6 +986,8 @@ CRenderTarget::CRenderTarget()
 	s_ssfx_bloom_upsample.create(b_ssfx_bloom_upsample, "ssfx_bloom_upsample"); // SSS Bloom
 	s_ssfx_sss_ext.create(b_ssfx_sss_ext, "ssfx_sss_ext"); // SSS Extended
 	s_ssfx_sss.create(b_ssfx_sss, "ssfx_sss"); // SSS
+	if (RImplementation.o.ssfx_special_pos)
+		s_ssfx_special_pos.create("ssfx_special_pos"); // the mod's Lua shader
 	s_ssfx_ssr.create(b_ssfx_ssr, "ssfx_ssr"); // SSR
 	s_ssfx_volumetric_blur.create(b_ssfx_volumetric_blur, "ssfx_volumetric_blur"); // Volumetric Blur
 	
