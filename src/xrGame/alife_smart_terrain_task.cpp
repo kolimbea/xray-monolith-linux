@@ -20,11 +20,20 @@ void CALifeSmartTerrainTask::setup_patrol_point(const shared_str& patrol_path_na
 {
 	VERIFY(!m_patrol_point);
 
-	const CPatrolPath* patrol_path = ai().patrol_paths().path(patrol_path_name);
-	VERIFY(patrol_path);
+	const CPatrolPath* patrol_path = ai().patrol_paths().path(patrol_path_name, true);
+	R_ASSERT3(patrol_path, "smart terrain task: there is no patrol path", *patrol_path_name);
 
-	m_patrol_point = &patrol_path->vertex(patrol_point_index)->data();
-	VERIFY(m_patrol_point);
+	// A job naming a point its path does not have read through a null vertex (a tester's SIGSEGV in
+	// CSE_ALifeOnlineOfflineGroup::update): take the path's first point instead, and say which job it was.
+	const CPatrolPath::CVertex* vertex = patrol_path->vertex(patrol_point_index);
+	if (!vertex)
+	{
+		R_ASSERT3(!patrol_path->vertices().empty(), "smart terrain task: patrol path has no points", *patrol_path_name);
+		vertex = patrol_path->vertices().begin()->second;
+		Msg("! [ALife] smart terrain task: patrol path '%s' has no point %u (%u points), using point %u", *patrol_path_name,
+		    patrol_point_index, u32(patrol_path->vertices().size()), vertex->vertex_id());
+	}
+	m_patrol_point = &vertex->data();
 }
 
 
