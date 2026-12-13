@@ -452,7 +452,7 @@ void CRenderTarget::phase_ssfx_water_blur()
 
 		// Draw COLOR
 		RCache.set_Element(s_ssfx_water_blur->E[0]);
-		RCache.set_c("blur_setup", 1, 0, 0, 2.0f / ps_ssfx_water.x);
+		RCache.set_c("blur_setup", 1, 0, 0, 2.0f / _max(ps_ssfx_water.x, 1.0f));
 		RCache.set_Geometry(g_combine);
 		RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 
@@ -494,7 +494,7 @@ void CRenderTarget::phase_ssfx_water_blur()
 
 		// Draw COLOR
 		RCache.set_Element(s_ssfx_water_blur->E[2]);
-		RCache.set_c("blur_setup", 0, 0, 0, 2.0f / ps_ssfx_water.x);
+		RCache.set_c("blur_setup", 0, 0, 0, 2.0f / _max(ps_ssfx_water.x, 1.0f));
 		RCache.set_Geometry(g_combine);
 		RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 	}
