@@ -1235,6 +1235,15 @@ int APIENTRY WinMain_impl(HINSTANCE hInstance,
 			CCC_LoadCFG_custom* pTmp = xr_new<CCC_LoadCFG_custom>("renderer ");
 			pTmp->Execute(Console->ConfigFile);
 			xr_delete(pTmp);
+			// A user.ltx without a renderer line (first run, or the file deleted) never runs the command, so
+			// r2_sun_static keeps its TRUE default. That matched token 0 of the Windows list (renderer_r1), but
+			// token 0 here is renderer_r4, which then took the static-sun path: no dynamic sun, and
+			// USE_R2_STATIC_SUN in every shader (mod shaders never tested with it fail to compile, e.g.
+			// Atmospherics combine_1.ps). Running the command for the current token sets the flags that token
+			// implies; when the line was present this repeats it with the same value.
+			string256 renderer_cmd;
+			xr_sprintf(renderer_cmd, "renderer %s", Console->GetToken("renderer"));
+			Console->Execute(renderer_cmd);
 		}
 #else
         Console->Execute("renderer renderer_r1");
