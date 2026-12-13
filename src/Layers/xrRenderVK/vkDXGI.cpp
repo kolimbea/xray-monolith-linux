@@ -952,7 +952,19 @@ HRESULT IDXGISwapChain::Present(UINT sync_interval, UINT flags)
     }
     uint32_t idx = 0;
     VkSemaphore acquire = sc->acquired[c.frame];
-    VkResult r = vkAcquireNextImageKHR(c.device, sc->swapchain, UINT64_MAX, acquire, VK_NULL_HANDLE, &idx);
+    // XR_VK_TEST_ACQUIRE_NOT_READY=<present>: at that present the acquire answers VK_NOT_READY (the
+    // tester's NVIDIA state below) until the swapchain is recreated, to test the recovery
+    static long fake_not_ready_at = [] {
+        const char *e = getenv("XR_VK_TEST_ACQUIRE_NOT_READY");
+        return e ? atol(e) : -1L;
+    }();
+    static bool fake_not_ready = false;
+    if (fake_not_ready_at >= 0 && long(sc->presents) >= fake_not_ready_at)
+    {
+        fake_not_ready = true;
+        fake_not_ready_at = -1;
+    }
+    VkResult r = fake_not_ready ? VK_NOT_READY : vkAcquireNextImageKHR(c.device, sc->swapchain, UINT64_MAX, acquire, VK_NULL_HANDLE, &idx);
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR)
     {
         if (r == VK_ERROR_SURFACE_LOST_KHR)
@@ -977,11 +989,15 @@ HRESULT IDXGISwapChain::Present(UINT sync_interval, UINT flags)
     if (r == VK_NOT_READY || r == VK_TIMEOUT)
     {
         // No image although the wait is unbounded: NVIDIA returned VK_NOT_READY with DLSS frame generation
-        // (tester crash, v0.2.2). The acquire semaphore is not signalled then, so drop this present and
-        // try again next frame instead of aborting the game.
-        static unsigned skipped = 0;
-        if (++skipped <= 5)
-            log("! vk: vkAcquireNextImageKHR returned %s, frame not shown (%u)", result_name(r), skipped);
+        // (tester crash, v0.2.2) and then for every later acquire (tester, v0.2.4: frozen picture after
+        // pausing). The acquire semaphore is not signalled, so this frame is dropped; a new swapchain
+        // gives the images back, and the next frame acquires from it.
+        static unsigned failed = 0;
+        if (++failed <= 5)
+            log("! vk: vkAcquireNextImageKHR returned %s, frame not shown, swapchain recreated (%u)", result_name(r), failed);
+        fake_not_ready = false;
+        c.wait_idle();
+        sc->create_swapchain(sc->desc.Width, sc->desc.Height);
         return unshown();
     }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR)
