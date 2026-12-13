@@ -79,6 +79,42 @@ namespace xrvk
 
     namespace
     {
+        // Nothing pages VRAM here (Windows' WDDM moves idle resources out): whatever is allocated last lands in
+        // system memory when VRAM is full. Render targets made after the level's textures (the PiP scope's
+        // twins on the first aim, every target after a resolution change) then went there and the GPU drew
+        // through PCIe (5 fps aimed on a 4 GB card). A sampled texture leaves VRAM room for render targets
+        // and goes to system memory itself once the room would be taken: a texture read costs far less there
+        // than a full-screen target written and read many times a frame.
+        bool texture_crowds_targets(Core &c, VkDeviceSize size)
+        {
+            if (!c.memory_budget)
+                return false;
+            const VkPhysicalDeviceMemoryProperties *mp = nullptr;
+            vmaGetMemoryProperties(c.vma, &mp);
+            VmaBudget budgets[VK_MAX_MEMORY_HEAPS] = {};
+            vmaGetHeapBudgets(c.vma, budgets);
+            uint32_t vram = UINT32_MAX; // the largest device-local heap (not the small host-visible BAR one)
+            for (uint32_t h = 0; h < mp->memoryHeapCount; ++h)
+                if ((mp->memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) &&
+                    (vram == UINT32_MAX || mp->memoryHeaps[h].size > mp->memoryHeaps[vram].size))
+                    vram = h;
+            if (vram == UINT32_MAX)
+                return false;
+            // room for as many targets again (the scope view's twins are two thirds of them) and a margin: the
+            // driver's budget does not see everything (alignment, other processes), and with the targets' size
+            // alone 42 MB of the twins still landed outside VRAM (SSS24 at 1080p) with 160 MB "free" by budget
+            const VkDeviceSize targets = VkDeviceSize(std::max<int64_t>(c.mem_bytes[Core::kMemTarget].load(), 0));
+            const VkDeviceSize reserve = std::max<VkDeviceSize>(VkDeviceSize(256) << 20, targets) + (VkDeviceSize(128) << 20);
+            const VmaBudget &b = budgets[vram];
+            if (b.usage + size + reserve <= b.budget)
+                return false;
+            static std::atomic<bool> logged{false};
+            if (!logged.exchange(true))
+                log("* vk: VRAM %llu/%llu MB: new textures go to system memory, %llu MB kept for render targets",
+                    (unsigned long long)(b.usage >> 20), (unsigned long long)(b.budget >> 20), (unsigned long long)(reserve >> 20));
+            return true;
+        }
+
 
         VkImageUsageFlags usage_of(UINT bind)
         {
@@ -204,6 +240,8 @@ namespace xrvk
             ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
             if (img.bind & (D3D11_BIND_RENDER_TARGET | D3D11_BIND_DEPTH_STENCIL))
                 ai.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+            else if (!(img.bind & D3D11_BIND_UNORDERED_ACCESS) && texture_crowds_targets(c, total))
+                ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
             XRVK_CHECK(vmaCreateImage(c.vma, &ii, &ai, &img.image, &img.alloc, nullptr));
             img.created = c.recording_value();
             img.mem_kind = img.bind & (D3D11_BIND_RENDER_TARGET | D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_UNORDERED_ACCESS)
