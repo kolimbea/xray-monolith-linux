@@ -1628,6 +1628,8 @@ namespace
     {
         if (dst->mapped)
             dst->copied = core()->recording_value();
+        if (src->mapped && src->alloc) // the CPU's writes into non-coherent staging memory reach the GPU (no-op when coherent)
+            vmaFlushAllocation(core()->vma, src->alloc, 0, VK_WHOLE_SIZE);
         const uint32_t sm = src_sub % src->mips, sl = src_sub / src->mips, dm = dst_sub % dst->mips, dl = dst_sub / dst->mips;
         VkOffset3D so{0, 0, 0};
         VkExtent3D ext{src->mip_width(sm), src->mip_height(sm), src->mip_depth(sm)};
@@ -1708,6 +1710,8 @@ namespace
             return;
         if (dst->mapped)
             dst->copied = core()->recording_value();
+        if (src->mapped && src->alloc) // the CPU's writes into non-coherent staging memory reach the GPU (no-op when coherent)
+            vmaFlushAllocation(core()->vma, src->alloc, 0, VK_WHOLE_SIZE);
         const VkBuffer sb = src->dynamic() ? src->slice.buffer : src->buffer, db = dst->buffer;
         if (!db)
         {

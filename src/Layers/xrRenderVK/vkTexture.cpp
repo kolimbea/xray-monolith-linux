@@ -418,6 +418,9 @@ namespace xrvk
                     return DXGI_ERROR_WAS_STILL_DRAWING;
                 c->flush_and_wait();
             }
+            // staging memory may be host-cached but not coherent: make the GPU's writes visible (no-op when coherent)
+            if ((type == D3D11_MAP_READ || type == D3D11_MAP_READ_WRITE) && img->alloc)
+                vmaInvalidateAllocation(c->vma, img->alloc, 0, VK_WHOLE_SIZE);
             out->pData = img->mapped + img->sub_offset[sub];
         }
         else if (img->usage == D3D11_USAGE_DYNAMIC && type == D3D11_MAP_WRITE_DISCARD)
