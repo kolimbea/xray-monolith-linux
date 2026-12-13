@@ -463,10 +463,11 @@ bool CRender::RenderScopePass()
 
 	// same camera and aspect, narrower field of view (CCameraManager builds the stock scope frame the same way)
 	const float k = tanf(deg2rad(fov) * 0.5f) / tanf(deg2rad(scope_fov) * 0.5f);
-	static u32 s_diag_ms = 0;
-	if (Device.dwTimeGlobal - s_diag_ms > 2000)
+	// once per zoom change, not every few seconds of aiming
+	static float s_logged_scope_fov = -1.f;
+	if (!fsimilar(scope_fov, s_logged_scope_fov, 0.01f))
 	{
-		s_diag_ms = Device.dwTimeGlobal;
+		s_logged_scope_fov = scope_fov;
 		Msg("* [SVP] scope pass: main fov %.2f, scope fov %.2f, x%.2f", fov, scope_fov, k);
 	}
 	Device.mProject._11 *= k;

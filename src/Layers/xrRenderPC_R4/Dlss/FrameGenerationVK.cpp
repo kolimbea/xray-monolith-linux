@@ -356,7 +356,7 @@ private:
                 }
 
             // Camera cuts as in the DX12 path (FrameGeneration.cpp): no interpolation across them.
-            m_reset = !m_havePrevious || Device.dwFrame != m_previousFrame + 1 ||
+            m_reset = !m_havePrevious || Core.dwFrame != m_previousFrame + 1 ||
                       m_previousPosition.distance_to_sqr(Device.vCameraPosition) > 64.f ||
                       m_previousDirection.dotproduct(Device.vCameraDirection) < .25f;
             m_near = -Device.mProject._43 / Device.mProject._33;
@@ -392,7 +392,7 @@ m_timing.Stamp(m_device.Get(), m_context.Get(), Timing::PrepareBegin);
                 }
 m_timing.Stamp(m_device.Get(), m_context.Get(), Timing::PrepareEnd);
             }
-            m_previousFrame = Device.dwFrame;
+            m_previousFrame = Core.dwFrame;  // game frame: true PiP steps dwFrame twice
             m_previousPosition = Device.vCameraPosition;
             m_previousDirection = Device.vCameraDirection;
             m_prepared = true;

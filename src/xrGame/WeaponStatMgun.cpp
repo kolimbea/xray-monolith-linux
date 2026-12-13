@@ -603,7 +603,7 @@ void CWeaponStatMgun::UpdateEx(float fov)
 	}
 
 #if 0
-	if (Device.dwFrame % 50 == 0)
+	if (Core.dwFrame % 50 == 0)
 	{
 		Fvector ang;
 		Visual()->dcast_PKinematics()->LL_GetTransform(m_rotate_y_bone).getHPB(ang);

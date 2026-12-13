@@ -99,7 +99,7 @@ void CUIMpTradeWnd::UpdateMoneyIndicator()
 		}
 	}
 
-	if (!(Device.dwFrame % 30))
+	if (!(Core.dwFrame % 30))
 	{
 		u32 _cost;
 		string128 buff;

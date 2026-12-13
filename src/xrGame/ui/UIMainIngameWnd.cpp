@@ -341,7 +341,7 @@ void CUIMainIngameWnd::Update()
 
 	UpdatePickUpItem();
 
-	if (Device.dwFrame % 10)
+	if (Core.dwFrame % 10)
 		return;
 
 	game_PlayerState* lookat_player = Game().local_player;

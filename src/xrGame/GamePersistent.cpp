@@ -693,7 +693,7 @@ void CGamePersistent::OnFrame()
 	{
 		xr_delete(g_tutorial);
 	}
-	if (0 == Device.dwFrame % 200)
+	if (0 == Core.dwFrame % 200)
 		CUITextureMaster::FreeCachedShaders();
 
 #ifdef DEBUG

@@ -295,7 +295,7 @@ void CConsole::OnFrame()
 {
 	m_editor->on_frame();
 
-	if (Device.dwFrame % 10 == 0)
+	if (Core.dwFrame % 10 == 0)
 	{
 		update_tips();
 	}

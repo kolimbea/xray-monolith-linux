@@ -77,18 +77,21 @@ static void set_dynamic_world_prev(const Fmatrix* M)
 	if (!RImplementation.o.ssfx_motionvectors)
 		return;
 
+	// Keyed on the game frame, not dwFrame: with r__true_pip the scope view takes its own dwFrame inside the
+	// frame, and the main view would then read the scope pass's transform of the same frame as "previous"
+	// (zero motion vectors). Both views of one frame share the previous frame's transform this way.
 	const size_t count = g_prev_world_xforms.size();
 	PrevWorldXform& X = g_prev_world_xforms[M];
 	if (g_prev_world_xforms.size() != count)
 	{
 		X.prev = *M;
-		X.frame = Device.dwFrame;
+		X.frame = Core.dwFrame;
 	}
-	else if (X.frame != Device.dwFrame)
+	else if (X.frame != Core.dwFrame)
 	{
 		// Not drawn last frame: no usable history, so assume no object motion
-		X.prev = (X.frame + 1 == Device.dwFrame) ? X.last : *M;
-		X.frame = Device.dwFrame;
+		X.prev = (X.frame + 1 == Core.dwFrame) ? X.last : *M;
+		X.frame = Core.dwFrame;
 	}
 	X.last = *M;
 
@@ -98,13 +101,13 @@ static void set_dynamic_world_prev(const Fmatrix* M)
 static void prune_dynamic_world_prev()
 {
 	static u32 last_prune = 0;
-	if (Device.dwFrame - last_prune < 600)
+	if (Core.dwFrame - last_prune < 600)
 		return;
-	last_prune = Device.dwFrame;
+	last_prune = Core.dwFrame;
 
 	for (auto it = g_prev_world_xforms.begin(); it != g_prev_world_xforms.end();)
 	{
-		if (Device.dwFrame - it->second.frame > 2)
+		if (Core.dwFrame - it->second.frame > 2)
 			it = g_prev_world_xforms.erase(it);
 		else
 			++it;

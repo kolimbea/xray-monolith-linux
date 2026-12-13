@@ -284,7 +284,7 @@ void xrServer::Update()
 	PerformCheckClientsForMaxPing();
 	Flush_Clients_Buffers();
 
-	if (0 == (Device.dwFrame % 100)) //once per 100 frames
+	if (0 == (Core.dwFrame % 100)) //once per 100 frames
 	{
 		UpdateBannedList();
 	}

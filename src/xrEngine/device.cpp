@@ -771,7 +771,10 @@ void CRenderDevice::FrameMove()
 		refresh_vid_monitor_list();
 
 	dwFrame++;
-	Core.dwFrame = dwFrame;
+	// One step per engine frame. dwFrame can step twice (r__true_pip renders the scope view inside the frame and
+	// gives it its own number), so the "every N frames" game/UI timers count on this one: with dwFrame they would
+	// only see every other number and a timer on an even period whose phase is off never fires.
+	Core.dwFrame++;
 	renderdoc_poll_captures();
 	dwTimeContinual = TimerMM.GetElapsed_ms() - app_inactive_time;
 	if (psDeviceFlags.test(rsConstantFPS))

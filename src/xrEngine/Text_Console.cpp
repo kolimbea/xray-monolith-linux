@@ -203,7 +203,7 @@ void CTextConsole::OnPaint()
 	PAINTSTRUCT ps;
 	BeginPaint(m_hLogWnd, &ps);
 
-	if (/*m_bNeedUpdate*/ Device.dwFrame % 2)
+	if (/*m_bNeedUpdate*/ Core.dwFrame % 2)
 	{
 		// m_dwLastUpdateTime = Device.dwTimeGlobal;
 		// m_bNeedUpdate = false;
