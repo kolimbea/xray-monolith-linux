@@ -415,6 +415,9 @@ extern ECORE_API int ps_r__tex_promote_vram;
 extern ECORE_API int ps_r__tex_evict_age_frames;
 extern ECORE_API int ps_r__tex_evict_batch_size;
 extern ECORE_API int ps_r__tex_evict_interval;
+extern ECORE_API int ps_r__svp_twin_test;
+extern ECORE_API int ps_r__true_pip;
+extern ECORE_API int ps_r__svp_show;
 
 extern void xrRender_initconsole();
 extern BOOL xrRender_test_hw();

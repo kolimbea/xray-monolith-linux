@@ -1,4 +1,7 @@
 #include "stdafx.h"
+#ifdef __linux__
+#include "../../Common/linux/matrix_inverse.h"
+#endif
 #include "../../xrEngine/IGame_Persistent.h"
 #include "../xrRender/FBasicVisual.h"
 #include "../../xrEngine/CustomHUD.h"
@@ -78,6 +81,8 @@ extern u32 g_r;
 
 void CRender::Render()
 {
+	// r__true_pip: the scope view renders inside this frame (RenderScopePass), with or without an upscaler
+	Device.m_SecondViewport.singleFrame = ps_r__true_pip != 0;
 	PIX_EVENT_C(CRender_Render, dx10_marker_frame);
 	dx10_annotate_frame();
 	dlss::EndScene();
@@ -133,8 +138,44 @@ void CRender::Render()
 	//.	VERIFY					(g_pGameLevel && g_pGameLevel->pHUD);
 
 	dlss::BeginScene();
+	// r__svp_twin_test: the whole scene goes through the scope twins at full size; any target the
+	// twins miss or any cached view shows up as a difference against r__svp_twin_test 0
+	const bool twin_test = ps_r__svp_twin_test != 0;
+	if (twin_test)
+	{
+		const u32 w = dlss::RenderWidth(), h = dlss::RenderHeight();
+		if (!svp_rts.Matches(Target, w, h, 1.f))
+			svp_rts.Build(Target, w, h, 1.f);
+		if (svp_rts.Built())
+			svp_rts.Swap();
+	}
 	Target->phase_bus(ShaderBus::stage_frame);
 
+	bool scope_shown = false;
+	if (Device.m_SecondViewport.singleFrame && Device.m_SecondViewport.IsSVPActive() && !twin_test)
+		scope_shown = RenderScopePass() && ps_r__svp_show;
+	if (!scope_shown)
+		RenderScene();
+
+	if (svp_rts.Swapped())
+		svp_rts.Swap();
+	else if (!twin_test && !Device.m_SecondViewport.singleFrame && svp_rts.Built())
+		svp_rts.Destroy(); // kept while r__true_pip is on: built once on the first aim
+
+#if XRCORE_PROFILER == PROFILER_OPTICK
+	// Counts since the last tag, the stats screen zeroes these counters
+	PROF_TAG("lights visible", stats.l_visible - g_prof_stats_tagged.l_visible);
+	PROF_TAG("lights shadowed", stats.ls_shadowed_rendered - g_prof_stats_tagged.ls_shadowed_rendered);
+	PROF_TAG("occlusion queries", stats.o_queries - g_prof_stats_tagged.o_queries);
+	PROF_TAG("occlusion culled", stats.o_culled - g_prof_stats_tagged.o_culled);
+	g_prof_stats_tagged = stats;
+#endif
+}
+#include "../xrRender/CHudInitializer.h"
+
+// The scene of one view: gbuffer, shadows, lights, combine and post-process into the base target.
+void CRender::RenderScene()
+{
 	// Configure
 	RImplementation.o.distortion = FALSE; // disable distorion
 	Fcolor sun_color = ((light*)Lights.sun_adapted._get())->color;
@@ -399,17 +440,75 @@ void CRender::Render()
 
 	if (Details)
 		Details->details_clear();
-
-#if XRCORE_PROFILER == PROFILER_OPTICK
-	// Counts since the last tag, the stats screen zeroes these counters
-	PROF_TAG("lights visible", stats.l_visible - g_prof_stats_tagged.l_visible);
-	PROF_TAG("lights shadowed", stats.ls_shadowed_rendered - g_prof_stats_tagged.ls_shadowed_rendered);
-	PROF_TAG("occlusion queries", stats.o_queries - g_prof_stats_tagged.o_queries);
-	PROF_TAG("occlusion culled", stats.o_culled - g_prof_stats_tagged.o_culled);
-	g_prof_stats_tagged = stats;
-#endif
 }
-#include "../xrRender/CHudInitializer.h"
+
+// r__true_pip: the scope view is drawn inside this frame, before the main view whose lens shaders
+// sample it (rtSVP), instead of every other frame being a hidden scope frame. The scene renders into
+// the scope twins of the screen-size targets, so the main view's targets and histories stay intact.
+// After TheLostInPlace's xray-monolith-pip (renderViewports); this first step still renders the scope
+// view's own culling and shadows.
+bool CRender::RenderScopePass()
+{
+	auto* constants = g_pGamePersistent ? g_pGamePersistent->m_pGShaderConstants : nullptr;
+	const float scope_fov = constants ? constants->hud_params.y : 0.f;
+	if (scope_fov <= 0.f || scope_fov >= 180.f || Device.fFOV <= 0.f)
+		return false;
+	const u32 w = dlss::RenderWidth(), h = dlss::RenderHeight();
+	if (!svp_rts.Matches(Target, w, h, 1.f) && !svp_rts.Build(Target, w, h, 1.f))
+		return false;
+
+	auto& vp = Device.m_SecondViewport;
+	const Fmatrix project = Device.mProject, full = Device.mFullTransform, inv_full = Device.mInvFullTransform;
+	const float fov = Device.fFOV, hud_w = constants->hud_params.w;
+
+	// same camera and aspect, narrower field of view (CCameraManager builds the stock scope frame the same way)
+	const float k = tanf(deg2rad(fov) * 0.5f) / tanf(deg2rad(scope_fov) * 0.5f);
+	static u32 s_diag_ms = 0;
+	if (Device.dwTimeGlobal - s_diag_ms > 2000)
+	{
+		s_diag_ms = Device.dwTimeGlobal;
+		Msg("* [SVP] scope pass: main fov %.2f, scope fov %.2f, x%.2f", fov, scope_fov, k);
+	}
+	Device.mProject._11 *= k;
+	Device.mProject._22 *= k;
+	Device.fFOV = scope_fov;
+	Device.mFullTransform.mul(Device.mProject, Device.mView);
+#ifdef __linux__
+	xr_matrix_inverse4x4((float*)&Device.mInvFullTransform, (const float*)&Device.mFullTransform);
+#else
+	D3DXMatrixInverse((D3DXMATRIX*)&Device.mInvFullTransform, 0, (D3DXMATRIX*)&Device.mFullTransform);
+#endif
+	RCache.set_xform_project(Device.mProject);
+	vp.inPass = true;
+	dlss::BeginSecondView();
+	constants->hud_params.w = 1.f;
+	svp_rts.Swap();
+
+	{
+		PIX_EVENT(SVP_SCENE);
+		RenderScene();
+		RenderToTarget(rtSVP);
+		// effects held back for after the upscale (lasers, native HUD) belong to the view that queued them
+		GMBase.RGraph.mapHUDNativeUi.clear();
+		GMBase.RGraph.mapDlssEffects.clear();
+		GMBase.RGraph.mapDlssHudEffects.clear();
+		GMBase.RGraph.hasNativeHudAttachments = false;
+	}
+
+	svp_rts.Swap();
+	constants->hud_params.w = hud_w;
+	dlss::EndSecondView();
+	vp.inPass = false;
+	Device.fFOV = fov;
+	Device.mProject = project;
+	Device.mFullTransform = full;
+	Device.mInvFullTransform = inv_full;
+	RCache.set_xform_project(Device.mProject);
+	// once-per-frame caches (light visibility, details, bones) keyed on dwFrame hold the scope view now: the
+	// main view takes the next number, as after a stock scope frame (scope N, main N + 1)
+	++Device.dwFrame;
+	return true;
+}
 
 void CRender::RenderUI3DDirect()
 {

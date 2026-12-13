@@ -161,6 +161,10 @@ public:
 
 	public:
 		bool isCamReady; // Oeaa aioiaiinoe eaia?u (FOV, iiceoey, e o.i) e ?aiaa?o aoi?iai au?ii?oa
+		// r__true_pip: the renderer draws the scope view inside the main frame instead of a hidden
+		// frame of its own, so IsSVPFrame() is true only while that pass renders
+		bool singleFrame = false;
+		bool inPass = false;
 
 		IC bool IsSVPActive() { return isActive; }
 		void SetSVPActive(bool bState);

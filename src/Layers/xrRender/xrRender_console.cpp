@@ -591,6 +591,12 @@ int ps_r__tex_promote          = 1; // staged textures to VRAM in spare frame ti
 int ps_r__tex_evict_age_frames = 1800;
 int ps_r__tex_evict_batch_size = 200;
 int ps_r__tex_evict_interval   = 600;
+// dev check of the scope target twins: renders the main view through them (the image must not change)
+int ps_r__svp_twin_test = 0;
+// scope view drawn inside the main frame (Vulkan renderer); 0 keeps the stock every-other-frame scope
+int ps_r__true_pip = 0;
+// dev: with r__true_pip, present the scope view itself instead of the main view
+int ps_r__svp_show = 0;
 
 //AVO: detail draw radius
 Flags32 ps_common_flags = {0}; // r1-only
@@ -2199,6 +2205,9 @@ void xrRender_initconsole()
 	CMD4(CCC_Integer, "r__tex_evict_age_frames", &ps_r__tex_evict_age_frames, 300, 36000);
 	CMD4(CCC_Integer, "r__tex_evict_batch_size", &ps_r__tex_evict_batch_size, 10,  1000 );
 	CMD4(CCC_Integer, "r__tex_evict_interval",   &ps_r__tex_evict_interval,   60,  3600 );
+	CMD4(CCC_Integer, "r__svp_twin_test", &ps_r__svp_twin_test, 0, 1);
+	CMD4(CCC_Integer, "r__true_pip", &ps_r__true_pip, 0, 1);
+	CMD4(CCC_Integer, "r__svp_show", &ps_r__svp_show, 0, 1);
 	CMD3(CCC_Mask, "r__use_precompiled_shaders", &psDeviceFlags2, rsPrecompiledShaders); //Alundaio
 	CMD3(CCC_Mask, "r__enable_grass_shadow", &psDeviceFlags2, rsGrassShadow); //Alundaio
 	CMD3(CCC_Mask, "r__no_scale_on_fade", &psDeviceFlags2, rsNoScale); //Alundaio

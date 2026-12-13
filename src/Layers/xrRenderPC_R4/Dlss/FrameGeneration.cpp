@@ -93,7 +93,8 @@ void BeginSimulation()
     // the scope view without presenting; it belongs to the next presented frame and
     // must neither sleep in Reflex nor consume a frame token.
     auto& svp = Device.m_SecondViewport;
-    scopeFrame = svp.IsSVPActive() && (Device.dwFrame + 1) % svp.GetSVPFrameDelay() == 0;
+    // r__true_pip renders the scope inside the presented frame: there is no hidden frame then
+    scopeFrame = !svp.singleFrame && svp.IsSVPActive() && (Device.dwFrame + 1) % svp.GetSVPFrameDelay() == 0;
     if (scopeFrame) return;
     UINT limitUs = 0;
     if (ReflexLimitsFrames())

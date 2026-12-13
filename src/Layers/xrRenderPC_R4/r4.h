@@ -21,6 +21,7 @@
 
 #include "../../xrEngine/IRenderable.h"
 #include "../../xrEngine/Fmesh.h"
+#include "svp_rtset.h"
 
 class dxRender_Visual;
 
@@ -173,6 +174,7 @@ public:
 	CWallmarksEngine* Wallmarks;
 
 	CRenderTarget* Target; // Render-target
+	SvpRtSet svp_rts; // scope pass copies of the screen-size targets
 
 	CLight_DB Lights;
 	SMAP_Allocator LP_smap_pool;
@@ -438,6 +440,8 @@ public:
 	// Main
 	virtual void Calculate();
 	virtual void Render();
+	void RenderScene();
+	bool RenderScopePass();
 	virtual void RenderUI3DDirect();
 	bool GetUI3DIconAtlasInfo(u32& width, u32& height, float& resolution) override;
 	bool BeginUI3DIconAtlas() override;

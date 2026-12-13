@@ -575,6 +575,7 @@ void CRender::destroy()
 
 	HWOCC.occq_destroy();
 	xr_delete(Models);
+	svp_rts.Destroy(); // the twins mirror this target set
 	xr_delete(Target);
 	gpu_timeline::destroy();
 	PSLibrary.OnDestroy();
@@ -593,6 +594,7 @@ void CRender::reset_begin()
 	}
 	//-AVO
 
+	svp_rts.Destroy(); // the twins mirror this target set
 	xr_delete(Target);
 	HWOCC.occq_destroy();
 }

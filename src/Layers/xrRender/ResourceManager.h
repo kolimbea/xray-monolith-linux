@@ -51,6 +51,9 @@ public:
 
 	DEFINE_MAP_PRED(const char*, SPS*, map_PS, map_PSIt, str_pred);
 	DEFINE_MAP_PRED(const char*, texture_detail, map_TD, map_TDIt, str_pred);
+	// every named render target, for the scope pass that mirrors the screen-size set
+	const map_RT& RenderTargets() const { return m_rtargets; }
+	const map_Texture& Textures() const { return m_textures; }
 private:
 	// data
 	map_Blender m_blenders;

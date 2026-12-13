@@ -11,6 +11,10 @@ void ReleaseTargets();
 void ShutdownDevice();
 void BeginScene();
 void EndScene(bool invalidateHistory = false);
+// The in-frame scope view (r__true_pip) between BeginScene and the main view: no jitter, no history,
+// spatial output, as the stock alternate-frame scope gets from BeginScene.
+void BeginSecondView();
+void EndSecondView();
 bool Active();
 bool Configured();
 // SSS 24's ssfx_upscaling_setup.x: 0 none, 1 FSR, 2 DLSS (while Active()).

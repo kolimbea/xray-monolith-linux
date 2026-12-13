@@ -91,6 +91,8 @@ unsigned jitterIndex = 0;
 Fvector lastPosition, lastDirection;
 float lastFov = 0;
 bool haveCamera = false;
+bool secondView = false, savedInScene = false, savedMainView = false;
+dlss::Offset savedJitter;
 bool reportedEvaluation = false;
 string512 backendError = {};
 
@@ -474,11 +476,48 @@ void BeginScene()
 
 void EndScene(bool invalidateHistory)
 {
+    // The scope pass runs the whole post chain, which ends its scene: what follows in it (final copy, lens
+    // target) works at display size as in a stock scope frame. The main view's jitter and history stay.
+    if (secondView)
+    {
+        if (configured && inScene) SSManager.SetMipLODBias(ps_r__tf_Mipbias);
+        inScene = mainView = false;
+        rasterJitter = {};
+        return;
+    }
     if (configured && inScene && mainView) previousJitter = rasterJitter;
     if (configured && inScene) SSManager.SetMipLODBias(ps_r__tf_Mipbias);
     inScene = mainView = false;
     rasterJitter = {};
     if (invalidateHistory) { ResetHistory(); jitterIndex = 0; haveCamera = false; previousJitter = {}; }
+}
+
+void BeginSecondView()
+{
+    if (secondView) return;
+    secondView = true;
+    savedInScene = inScene;
+    savedMainView = mainView;
+    savedJitter = rasterJitter;
+    mainView = false;
+    rasterJitter = {};
+}
+
+// Back to the main view's scene as BeginScene left it: viewport, mip bias, jitter.
+void EndSecondView()
+{
+    if (!secondView) return;
+    secondView = false;
+    inScene = savedInScene;
+    mainView = savedMainView;
+    rasterJitter = savedJitter;
+    if (configured && inScene)
+    {
+        const D3D11_VIEWPORT viewport{0, 0, float(RenderWidth()), float(RenderHeight()), 0, 1};
+        HW.pContext->RSSetViewports(1, &viewport);
+    }
+    if (Active())
+        SSManager.SetMipLODBias(ps_r__tf_Mipbias + (ps_r_upscaler_automipmap ? log2f(float(RenderWidth()) / Device.dwWidth) : 0.f));
 }
 
 bool Evaluate(ID3D11Texture2D* color, ID3D11Texture2D* motion)

@@ -1032,5 +1032,7 @@ void CRenderDevice::CSecondVPParams::SetSVPActive(bool bState) //--#SM+#-- +Seco
 
 bool CRenderDevice::CSecondVPParams::IsSVPFrame() //--#SM+#-- +SecondVP+
 {
+	if (singleFrame)
+		return inPass;
 	return IsSVPActive() && Device.dwFrame % frameDelay == 0;
 }
