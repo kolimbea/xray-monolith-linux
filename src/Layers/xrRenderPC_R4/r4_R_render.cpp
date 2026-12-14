@@ -465,6 +465,7 @@ extern int ps_r__true_pip_vrs;
 #include "../../xrEngine/Environment.h"
 extern int ps_r__scope_light, ps_r__scope_dof, ps_r__scope_eye, ps_r__scope_parallax, ps_r__scope_glare;
 extern float ps_r__scope_objective;
+extern float g_scope_objective_mm;
 extern Fvector4 ps_s3ds_param_3;
 
 // Riflescope optics in the scope view (xrvk::scope_optics). The eye looks through a scope as through a telescope of
@@ -638,7 +639,9 @@ namespace scope_optics
 		const float tau = pupil_target < g.pupil ? 0.3f : 3.f;
 		g.pupil = resumed ? pupil_target : g.pupil + (pupil_target - g.pupil) * (1.f - expf(-dt / tau));
 
-		const float objective = ps_r__scope_objective > 0.f ? ps_r__scope_objective : clampr(14.f + 3.2f * k, 24.f, 56.f);
+		// the console's value, else the real scope's (xrGame's table of GAMMA's scopes), else an estimate
+		const float objective = ps_r__scope_objective > 0.f ? ps_r__scope_objective
+			: g_scope_objective_mm > 0.f ? g_scope_objective_mm : clampr(14.f + 3.2f * k, 24.f, 56.f);
 		const float exit_pupil = objective / k;
 		const float h = float(view->dwHeight);
 		const float pixel = 2.f * tanf(deg2rad(scope_fov_deg) * 0.5f) / h; // object space angle of a view pixel

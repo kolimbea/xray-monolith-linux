@@ -9,6 +9,7 @@
 #include "Car.h"
 
 #include "Weapon.h"
+#include "ActorCondition.h"
 #include "Inventory.h"
 
 //#include "SleepEffector.h"
@@ -476,6 +477,94 @@ float offsetZ = 0;
 float viewportNearOffset = 0;
 float firstPersonDeathHeadScale = 3.f;
 
+// The objective diameter of the scope in use, mm, for the renderer's exit pupil (r__scope_light, r__scope_eye);
+// 0 = unknown, the renderer then estimates it from the magnification. GAMMA's configs carry no optics data: the
+// real scopes behind its sections (published specs), matched in the scope's and the weapon's section names.
+extern float g_scope_objective_mm; // defined by the renderer (xrRender_console.cpp), which reads it
+static float scope_objective_mm(CWeapon* weapon)
+{
+	static const struct
+	{
+		const char* key;
+		float mm;
+	} specs[] = {
+		{"march_f_shorty", 24.f}, {"marchf", 52.f},  {"atacr", 56.f},       {"acog2x", 20.f},      {"acog", 32.f},
+		{"pso1", 24.f},           {"1p29", 26.f},    {"1p59", 40.f},        {"1p69", 40.f},        {"1p78", 24.f},
+		{"kashtan", 24.f},        {"bravo4", 30.f},  {"c79", 28.f},         {"hamr", 24.f},        {"leupold", 40.f},
+		{"p4x32", 32.f},          {"po4x34", 34.f},  {"ps320", 24.f},       {"razorhd", 24.f},     {"specter", 32.f},
+		{"spec_alt", 32.f},       {"susat", 25.f},   {"triji", 28.f},       {"scope_pu", 22.f},    {"zf4", 24.f},
+		{"scope_g43", 24.f},      {"sv98", 40.f},    {"l96a1", 50.f},       {"m98b", 56.f},        {"remington700", 40.f},
+		{"k98", 36.f},            {"steyr_scout", 28.f}, {"wpn_aug", 24.f}, {"fn2000", 20.f},      {"g36", 24.f},
+		{"pgo7", 30.f},
+	};
+	static shared_str s_scope, s_weapon;
+	static float s_mm = 0.f;
+	const shared_str scope = weapon->GetScopeName(), section = weapon->cNameSect();
+	if (scope == s_scope && section == s_weapon)
+		return s_mm;
+	s_scope = scope;
+	s_weapon = section;
+	s_mm = 0.f;
+	for (const char* name : {scope.c_str(), section.c_str()})
+	{
+		if (!name || s_mm > 0.f)
+			continue;
+		for (const auto& spec : specs)
+			if (strstr(name, spec.key))
+			{
+				s_mm = spec.mm;
+				break;
+			}
+	}
+	return s_mm;
+}
+
+// g_scope_breath: a rifle held by hand is never still. Breathing lifts and lowers it (a 4 s cycle with the natural
+// pause after the exhale, when shooters take the shot), the pulse knocks it, the muscles tremble; standing more than
+// crouching, much more while walking or out of breath. Applied to the first person camera while aimed through a
+// scope, so the shot goes where the reticle wanders and a real magnification (r__scope_true_mag) magnifies it.
+// Angles in radians: standing ~1 mrad of breath, ~0.4 mrad of tremor, 0.1 mrad of pulse.
+int g_scope_breath = 0;
+static Fvector2 scope_hold_sway(CActor* actor, float dt)
+{
+	static float s_weight = 0.f, s_phase = 0.f, s_pulse = 0.f;
+	CWeapon* weapon = smart_cast<CWeapon*>(actor->inventory().ActiveItem());
+	g_scope_objective_mm = weapon && weapon->IsZoomed() ? scope_objective_mm(weapon) : 0.f;
+	// 3DSS scopes built into a weapon have no scope addon status: a second viewport lens marks them
+	const bool aimed = g_scope_breath && weapon && weapon->IsZoomed() &&
+		(weapon->IsScopeAttached() || weapon->IsSecondVPZoomPresent());
+	static const bool debug = getenv("XR_SCOPE_DEBUG") != nullptr;
+	static u32 s_calls = 0;
+	const bool log_now = debug && ++s_calls % 30 == 0;
+	if (log_now && s_weight < 1e-3f)
+		Msg("* [scope] hold: off (breath %d weapon %d zoomed %d scope %d lens %d)", g_scope_breath, weapon != nullptr,
+			weapon && weapon->IsZoomed(), weapon && weapon->IsScopeAttached(), weapon && weapon->IsSecondVPZoomPresent());
+	s_weight += ((aimed ? 1.f : 0.f) - s_weight) * (1.f - expf(-dt / 0.4f));
+	if (s_weight < 1e-3f)
+		return {0.f, 0.f};
+	const u32 state = actor->MovingState();
+	float stance = (state & mcCrouch) ? ((state & mcAccel) ? 0.45f : 0.6f) : 1.f;
+	if (state & (mcFwd | mcBack | mcLStrafe | mcRStrafe))
+		stance *= 2.f;
+	const float tired = 1.f + 1.5f * (1.f - clampr(actor->conditions().GetPower(), 0.f, 1.f));
+	// faster breathing and heart when tired
+	s_phase = fmodf(s_phase + dt * (0.7f + 0.3f * tired) / 4.f, 1.f);
+	s_pulse = fmodf(s_pulse + dt * 1.2f * (0.8f + 0.2f * tired), 1.f);
+	const float p = s_phase * 4.f; // seconds into a 4 s cycle
+	auto smooth = [](float x) { x = clampr(x, 0.f, 1.f); return x * x * (3.f - 2.f * x); };
+	const float breath = p < 1.5f ? smooth(p / 1.5f) : p < 3.f ? 1.f - smooth((p - 1.5f) / 1.5f) : 0.f;
+	const float beat = expf(-((s_pulse - 0.1f) / 0.06f) * ((s_pulse - 0.1f) / 0.06f));
+	const float t = Device.fTimeGlobal;
+	const float tremor_p = 0.5f * sinf(t * 4.46f) + 0.3f * sinf(t * 8.36f + 1.f) + 0.2f * sinf(t * 18.2f + 2.f);
+	const float tremor_y = 0.5f * sinf(t * 3.77f + 0.5f) + 0.3f * sinf(t * 9.1f + 2.5f) + 0.2f * sinf(t * 16.6f);
+	const float k = stance * tired * s_weight;
+	if (log_now)
+		Msg("* [scope] hold: weight %.2f stance %.2f tired %.2f breath %.2f beat %.2f objective %.0f mm", s_weight, stance,
+			tired, breath, beat, g_scope_objective_mm);
+	return {k * (0.3e-3f * (breath - 0.5f) + 0.4e-3f * tremor_y),
+		k * (0.9e-3f * (breath - 0.5f) + 0.4e-3f * tremor_p) + tired * s_weight * 0.1e-3f * beat};
+}
+
 void CActor::cam_Update(float dt, float fFOV)
 {
 	if (m_holder) return;
@@ -584,6 +673,13 @@ void CActor::cam_Update(float dt, float fFOV)
 	float _viewport_near = VIEWPORT_NEAR;
 	// calc point
 	xform.transform_tiny(point);
+
+	if (this == Level().CurrentControlEntity())
+	{
+		const Fvector2 sway = scope_hold_sway(this, dt);
+		dangle.x += sway.y;
+		dangle.y += sway.x;
+	}
 
 	CCameraBase* C = cam_Active();
 

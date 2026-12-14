@@ -605,6 +605,8 @@ int ps_r__true_pip_vrs = 1;
 int ps_r__scope_light = 0;
 int ps_r__scope_dof = 0;
 float ps_r__scope_objective = 0.f;
+// The objective of the scope in use, mm, set by xrGame (ActorCameras.cpp) from its table of real scopes; 0 = unknown
+float g_scope_objective_mm = 0.f;
 // r__true_pip: draw the scope view so narrow that the lens shows k times what the eye sees (GAMMA's lenses minify it)
 int ps_r__scope_true_mag = 0;
 // r__true_pip: the exit pupil's shadow, eye relief ring and smear when the eye leaves the axis (eye); the reticle
