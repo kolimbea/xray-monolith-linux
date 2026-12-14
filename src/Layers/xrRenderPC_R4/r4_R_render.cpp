@@ -461,6 +461,213 @@ void CRender::RenderScene()
 #include "../xrRender/svp_lens.h"
 extern int ps_r__true_pip_vrs;
 
+#include "vkScopeOptics.h"
+extern int ps_r__scope_light, ps_r__scope_dof;
+extern float ps_r__scope_objective;
+extern Fvector4 ps_s3ds_param_3;
+
+// Riflescope optics in the scope view (xrvk::scope_optics). The eye looks through a scope as through a telescope of
+// magnification k with an objective of diameter D: the exit pupil is D / k. Daylight eye pupils (2-3 mm) are smaller
+// than most exit pupils and see only the glass loss; at dusk the eye pupil opens to 6-7 mm, and a 12x scope with a
+// 4 mm exit pupil passes (4/7)^2 of the light of the naked eye. The objective is focused at one distance (the shooter
+// turns the focus knob onto the target): other distances blur by D * |1/d - 1/focus| radians, which the scope
+// magnifies with the image. Scope view depth and scene luminance come back from the GPU a few frames late (no stall).
+namespace scope_optics
+{
+	constexpr float transmission = 0.90f; // good multicoated riflescopes, 88-92 %
+	constexpr float min_focus = 10.f; // m: the nearest the focus knobs of hunting and sniper scopes go
+	constexpr float accommodation = 1.f; // diopters the eye adds for a target nearer than the knob goes
+	constexpr u32 ring = 3, patch = 5; // readback copies in flight; the depth patch at the centre (median)
+
+	struct Readback
+	{
+		ID3D11Texture2D* lum_copy[ring] = {};
+		ID3D11Texture2D* depth[ring] = {};
+		bool lum_full[ring] = {}, depth_full[ring] = {};
+		DXGI_FORMAT depth_format = DXGI_FORMAT_UNKNOWN;
+		u32 next = 0;
+		float pupil = 3.f; // mm, the eye's
+		float lum = -1.f; // game units, the tonemapper's adapted scene luminance
+		float target = -1.f; // m, at the centre of the scope view
+		float inv_focus = 0.f; // diopters
+		float last_time = -100.f;
+	} g;
+
+	float half_to_float(u16 h)
+	{
+		const u32 sign = u32(h >> 15) << 31, exp = (h >> 10) & 0x1f, mant = h & 0x3ff;
+		u32 bits;
+		if (exp == 0)
+			return (h >> 15 ? -1.f : 1.f) * float(mant) * (1.f / 16777216.f); // subnormal: mant * 2^-24
+		if (exp == 31)
+			bits = sign | 0x7f800000u | (mant << 13);
+		else
+			bits = sign | ((exp + 112) << 23) | (mant << 13);
+		float f;
+		memcpy(&f, &bits, 4);
+		return f;
+	}
+
+	ID3D11Texture2D* staging(u32 w, u32 h, DXGI_FORMAT format)
+	{
+		D3D11_TEXTURE2D_DESC d{};
+		d.Width = w;
+		d.Height = h;
+		d.MipLevels = d.ArraySize = 1;
+		d.Format = format;
+		d.SampleDesc.Count = 1;
+		d.Usage = D3D11_USAGE_STAGING;
+		d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		ID3D11Texture2D* t = nullptr;
+		return SUCCEEDED(HW.pDevice->CreateTexture2D(&d, nullptr, &t)) ? t : nullptr;
+	}
+
+	// The oldest copy, if the GPU has written it; then a new copy into its slot.
+	void readback(ID3D11Texture2D* position)
+	{
+		ID3D11DeviceContext* ctx = HW.pContext;
+		const u32 slot = g.next;
+		g.next = (g.next + 1) % ring;
+		D3D11_MAPPED_SUBRESOURCE m;
+		if (g.lum_full[slot] && ctx->Map(g.lum_copy[slot], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m) == S_OK)
+		{
+			float scale;
+			memcpy(&scale, m.pData, 4);
+			ctx->Unmap(g.lum_copy[slot], 0);
+			// bloom_luminance_3: scale = middlegray / (lum * 1 + lowlum), with the tonemap amount mixed in
+			const bool on = ps_r2_ls_flags.test(R2FLAG_TONEMAP) && ps_r2_tonemap_amount > 0.f;
+			const float a = ps_r2_tonemap_amount;
+			const float mg = 1.f + (ps_r2_tonemap_middlegray - 1.f) * a, ll = 1.f + (ps_r2_tonemap_low_lum - 1.f) * a;
+			g.lum = on && scale > 0.f ? _max((mg / scale - ll) / a, 0.f) : -1.f;
+		}
+		if (g.depth_full[slot] && ctx->Map(g.depth[slot], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m) == S_OK)
+		{
+			float z[patch * patch];
+			for (u32 y = 0; y < patch; ++y)
+			{
+				const u8* row = static_cast<const u8*>(m.pData) + y * m.RowPitch;
+				for (u32 x = 0; x < patch; ++x)
+				{
+					u16 h;
+					memcpy(&h, row + x * 8 + 4, 2); // RGBA16F: z
+					const float v = half_to_float(h);
+					z[y * patch + x] = v > 0.05f ? v : 1e6f; // sky: nothing written
+				}
+			}
+			ctx->Unmap(g.depth[slot], 0);
+			std::nth_element(z, z + patch * patch / 2, z + patch * patch);
+			g.target = z[patch * patch / 2];
+		}
+
+		if (!g.lum_copy[slot])
+			g.lum_copy[slot] = staging(1, 1, DXGI_FORMAT_R32_FLOAT);
+		ID3D11Resource* lum = RImplementation.Target->rt_LUM_pool[1] ? RImplementation.Target->rt_LUM_pool[1]->pSurface : nullptr;
+		if (g.lum_copy[slot] && lum)
+		{
+			ctx->CopyResource(g.lum_copy[slot], lum);
+			g.lum_full[slot] = true;
+		}
+		g.depth_full[slot] = false;
+		if (!position)
+			return;
+		D3D11_TEXTURE2D_DESC pd;
+		position->GetDesc(&pd);
+		if (pd.SampleDesc.Count != 1 || pd.Width < patch || pd.Height < patch)
+		{
+			g.target = -1.f; // the pass samples it as a single sampled texture: no blur
+			return;
+		}
+		if (g.depth_format != pd.Format)
+		{
+			for (auto& t : g.depth)
+				_RELEASE(t);
+			g.depth_format = pd.Format;
+		}
+		if (pd.Format != DXGI_FORMAT_R16G16B16A16_FLOAT)
+		{
+			g.target = -1.f;
+			return;
+		}
+		if (!g.depth[slot])
+			g.depth[slot] = staging(patch, patch, pd.Format);
+		if (!g.depth[slot])
+			return;
+		D3D11_BOX box{pd.Width / 2 - patch / 2, pd.Height / 2 - patch / 2, 0, 0, 0, 1};
+		box.right = box.left + patch;
+		box.bottom = box.top + patch;
+		ctx->CopySubresourceRegion(g.depth[slot], 0, 0, 0, 0, position, 0, &box);
+		g.depth_full[slot] = true;
+	}
+
+	void apply(float k, float scope_fov_deg)
+	{
+		// night vision and thermal sights show a screen, not the scene through glass (3DSS image and reticle types)
+		const int image_type = iFloor(ps_s3ds_param_3.x + 0.5f), reticle_type = iFloor(ps_s3ds_param_3.y + 0.5f);
+		if ((!ps_r__scope_light && !ps_r__scope_dof) || image_type != 0 || reticle_type == 6 || reticle_type == 8 || k < 1.01f)
+			return;
+		CRT* view = RImplementation.Target->rt_secondVP._get();
+		CRT* position = RImplementation.Target->rt_Position._get();
+		if (!view || !view->pSurface)
+			return;
+		readback(ps_r__scope_dof && position ? static_cast<ID3D11Texture2D*>(position->pSurface) : nullptr);
+
+		const float dt = Device.fTimeGlobal - g.last_time;
+		const bool resumed = dt > 1.f; // aimed again: start from the current state, not the old
+		g.last_time = Device.fTimeGlobal;
+
+		// scene luminance in cd/m2 from the game's adapted luminance. The game squeezes the 5 decades between a sunny
+		// noon and a moonlit night into one (GAMMA, l05_bar outdoors: noon 0.18, 19:00 0.085, 20:00 0.045, 21:00 0.019,
+		// 23:00 0.025), so a power law: noon 4000 cd/m2, 20:00 (end of civil twilight) ~2, 21:00 ~0.02 (night).
+		// Tonemapping off: no measure, a bright day. The eye pupil from it (Moon and Spencer 1944), at most 7 mm (an
+		// adult); it narrows within a fraction of a second and opens over seconds.
+		const float cd = g.lum > 0.f ? _max(4000.f * powf(g.lum / 0.18f, 5.37f), 1e-5f) : 4000.f;
+		const float pupil_target = _min(4.9f - 3.f * tanhf(0.4f * log10f(cd)), 7.f);
+		const float tau = pupil_target < g.pupil ? 0.3f : 3.f;
+		g.pupil = resumed ? pupil_target : g.pupil + (pupil_target - g.pupil) * (1.f - expf(-_min(dt, 1.f) / tau));
+
+		const float objective = ps_r__scope_objective > 0.f ? ps_r__scope_objective : clampr(14.f + 3.2f * k, 24.f, 56.f);
+		const float exit_pupil = objective / k;
+		xrvk::ScopeOptics o;
+		if (ps_r__scope_light)
+			o.light = transmission * _min(1.f, (exit_pupil / g.pupil) * (exit_pupil / g.pupil));
+
+		const float h = float(view->dwHeight);
+		if (ps_r__scope_dof && g.target > 0.f && h > 0.f)
+		{
+			// the knob follows the target over a fraction of a second; near targets: the knob's end plus the eye
+			const float near_limit = 1.f / min_focus + accommodation / (k * k);
+			const float want = _min(1.f / g.target, near_limit);
+			g.inv_focus = resumed ? want : g.inv_focus + (want - g.inv_focus) * (1.f - expf(-_min(dt, 1.f) / 0.35f));
+			const float pixel = 2.f * tanf(deg2rad(scope_fov_deg) * 0.5f) / h; // object space angle of a view pixel
+			const float aperture = _min(g.pupil, exit_pupil) * 0.001f; // m, the beam that enters the eye
+			const float q = h / 1080.f;
+			o.dof = true;
+			o.inv_focus = g.inv_focus;
+			o.defocus_gain = k * k;
+			o.coc_scale = aperture / k / pixel;
+			o.max_radius = 16.f * q;
+			o.step = _max(q, 0.5f);
+		}
+		static const bool debug = getenv("XR_SCOPE_DEBUG") != nullptr;
+		static u32 s_calls = 0; // the scope pass runs on every other frame number
+		if (debug && ++s_calls % 30 == 0)
+			Msg("* [SVP] optics: x%.2f objective %.0f mm exit pupil %.1f mm, lum %.4f (%.3g cd/m2) eye pupil %.1f mm, light %.2f, target %.1f m focus %.1f m, coc/diopter %.1f px",
+				k, objective, exit_pupil, g.lum, cd, g.pupil, o.light, g.target, g.inv_focus > 0.f ? 1.f / g.inv_focus : -1.f, o.coc_scale);
+		xrvk::scope_optics(HW.pContext, view->pSurface, o.dof ? position->pSurface : nullptr, o);
+	}
+} // namespace scope_optics
+
+// vid_restart and shutdown: the readback copies belong to the device
+void scope_optics_release()
+{
+	for (u32 i = 0; i < scope_optics::ring; ++i)
+	{
+		_RELEASE(scope_optics::g.lum_copy[i]);
+		_RELEASE(scope_optics::g.depth[i]);
+		scope_optics::g.lum_full[i] = scope_optics::g.depth_full[i] = false;
+	}
+}
+
 // Fragment shading rate for the scope pass: the lens shows the view minified, so a shaded block of 2x2 (4x4)
 // pixels still maps to about one lens pixel. GAMMA's lenses magnify their sharp centre about twice the average
 // (wpn_val_tac_pka, average 3.5: 4x4 was visibly blocky there, 2x2 matched 1x1; wpn_scar_siber_m2_custom, about 3:
@@ -535,6 +742,7 @@ bool CRender::RenderScopePass()
 		PIX_EVENT(SVP_SCENE);
 		RenderScene();
 		RenderToTarget(rtSVP);
+		scope_optics::apply(k, scope_fov);
 		// effects held back for after the upscale (lasers, native HUD) belong to the view that queued them
 		GMBase.RGraph.mapHUDNativeUi.clear();
 		GMBase.RGraph.mapDlssEffects.clear();

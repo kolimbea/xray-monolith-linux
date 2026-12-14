@@ -569,6 +569,8 @@ void CRender::create()
 	Device.ModelDefferClear = xr_make_delegate(Models, &CModelPool::DeleteQueuedDeffer);
 }
 
+void scope_optics_release(); // r4_R_render.cpp
+
 void CRender::destroy()
 {
 	m_bMakeAsyncSS = false;
@@ -578,6 +580,7 @@ void CRender::destroy()
 	HWOCC.occq_destroy();
 	xr_delete(Models);
 	svp_rts.Destroy(); // the twins mirror this target set
+	scope_optics_release();
 	xr_delete(Target);
 	gpu_timeline::destroy();
 	PSLibrary.OnDestroy();
@@ -597,6 +600,7 @@ void CRender::reset_begin()
 	//-AVO
 
 	svp_rts.Destroy(); // the twins mirror this target set
+	scope_optics_release();
 	xr_delete(Target);
 	HWOCC.occq_destroy();
 }

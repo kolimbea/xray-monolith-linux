@@ -599,6 +599,12 @@ int ps_r__svp_twin_test = 0;
 int ps_r__true_pip = 0;
 // r__true_pip: shade the scope view coarser (2x2 or 4x4) when the lens shows it much smaller than it is drawn
 int ps_r__true_pip_vrs = 1;
+// r__true_pip: riflescope optics in the scope view (r4_R_render.cpp). light: the glass transmission and the exit
+// pupil against the eye's pupil (darker at high magnification in low light); dof: the objective focused at one
+// distance; objective: its diameter in mm, 0 = estimated from the magnification
+int ps_r__scope_light = 0;
+int ps_r__scope_dof = 0;
+float ps_r__scope_objective = 0.f;
 // dev: with r__true_pip, present the scope view itself instead of the main view
 int ps_r__svp_show = 0;
 
@@ -2216,6 +2222,9 @@ void xrRender_initconsole()
 	CMD4(CCC_Integer, "r__svp_twin_test", &ps_r__svp_twin_test, 0, 1);
 	CMD4(CCC_Integer, "r__true_pip", &ps_r__true_pip, 0, 1);
 	CMD4(CCC_Integer, "r__true_pip_vrs", &ps_r__true_pip_vrs, 0, 1);
+	CMD4(CCC_Integer, "r__scope_light", &ps_r__scope_light, 0, 1);
+	CMD4(CCC_Integer, "r__scope_dof", &ps_r__scope_dof, 0, 1);
+	CMD4(CCC_Float, "r__scope_objective", &ps_r__scope_objective, 0.f, 80.f);
 	CMD4(CCC_Integer, "r__svp_show", &ps_r__svp_show, 0, 1);
 	CMD3(CCC_Mask, "r__use_precompiled_shaders", &psDeviceFlags2, rsPrecompiledShaders); //Alundaio
 	CMD3(CCC_Mask, "r__enable_grass_shadow", &psDeviceFlags2, rsGrassShadow); //Alundaio
