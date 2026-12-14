@@ -1090,7 +1090,11 @@ static class ssfx_water : public R_constant_setup
 {
 	virtual void setup(R_constant* C)
 	{
-		RCache.set_c(C, ps_ssfx_water);
+		// the water passes clamp the resolution scale to 1 (a scale below 1 would need a target larger than the
+		// screen): the shaders scale their texture coordinates by the same value, so they get the clamped one
+		Fvector4 water = ps_ssfx_water;
+		water.x = _max(water.x, 1.0f);
+		RCache.set_c(C, water);
 	}
 }    ssfx_water;
 

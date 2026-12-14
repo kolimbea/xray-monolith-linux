@@ -507,7 +507,10 @@ void CRenderTarget::phase_combine()
 		float h = float(RenderScreenHeight());
 
 		// Render Scale
-		set_viewport_size(HW.pContext, w / ps_ssfx_water.x, h / ps_ssfx_water.x);
+		// ssfx_water takes a res below 1 since 56f2a49f5 (as CnRJay's engine, which clamps the same way): a
+		// viewport larger than the target, or an infinite one at 0, is invalid in Vulkan
+		const float water_res = _max(ps_ssfx_water.x, 1.0f);
+		set_viewport_size(HW.pContext, w / water_res, h / water_res);
 
 		// Render Water SSR
 		RCache.set_xform_world(Fidentity);
