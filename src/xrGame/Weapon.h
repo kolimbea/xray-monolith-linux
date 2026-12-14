@@ -98,6 +98,8 @@ public:
 	IC float GetZRotatingFactor()    const { return m_zoom_params.m_fZoomRotationFactor; }
 	IC float GetSecondVPZoomFactor() const { return m_zoom_params.m_fSecondVPFovFactor; }
 	IC float IsSecondVPZoomPresent() const { return GetSecondVPZoomFactor() > 0.005f; }
+	bool WheelZoomsScopeOnly() const;
+	float GetSecondVPFovNow() const;
 
 	// Up
 	// Magazine system & etc

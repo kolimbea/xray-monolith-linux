@@ -3588,6 +3588,29 @@ float CWeapon::GetSecondVPFov() const
 	return GetSecondVPZoomFactor() * g_fov;
 }
 
+// r__true_pip: the zoom wheel of a lens scope magnifies the scope view alone. Stock Monolith narrows the main
+// camera instead and leaves the lens at its fixed scope_lense_fov, so the whole screen zooms. With the scope
+// drawn in the frame itself the main view now stays at the lowest magnification and the wheel's zoom goes to
+// the lens: at the lowest step both views are as before. Without true PiP nothing changes.
+bool CWeapon::WheelZoomsScopeOnly() const
+{
+	return Device.m_SecondViewport.singleFrame && m_bHandleZoomParameters && m_zoom_params.m_bUseDynamicZoom &&
+		m_zoomtype == 0 && IsSecondVPZoomPresent() && IsScopeAttached();
+}
+
+float CWeapon::GetSecondVPFovNow() const
+{
+	const float lens = GetSecondVPZoomFactor();
+	if (!WheelZoomsScopeOnly() || !IsZoomed())
+		return lens;
+	// main fov the wheel would have set, and the one it starts from (CActor::currentFOV takes 3/4 of a zoom factor)
+	const float now = GetZoomFactor() * 0.75f, widest = GetEffectiveMinScopeZoomFactor() * 0.75f;
+	if (now <= 0.f || widest <= 0.f || now >= widest)
+		return lens;
+	const float half = 0.5f * PI / 180.f;
+	return atanf(tanf(lens * half) * tanf(now * half) / tanf(widest * half)) / half;
+}
+
 void CWeapon::UpdateSecondVP()
 {
 	if (!(ParentIsActor() && (m_pInventory != NULL) && (m_pInventory->ActiveItem() == this)))
