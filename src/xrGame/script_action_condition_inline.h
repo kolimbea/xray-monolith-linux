@@ -18,7 +18,9 @@ IC CScriptActionCondition::CScriptActionCondition()
 IC CScriptActionCondition::CScriptActionCondition(u32 dwFlags, double dTime)
 {
 	m_dwFlags = dwFlags;
-	m_tLifeTime = ALife::_TIME_ID(dTime);
+	// scripts pass -1 for "no time limit": double -> u64 of a negative is UB, through s64 it is the wrapped value
+	// both MSVC and clang produce today
+	m_tLifeTime = ALife::_TIME_ID(s64(dTime));
 	m_tStartTime = ALife::_TIME_ID(-1);
 }
 
