@@ -75,19 +75,10 @@ void light::vis_prepare()
     //	Hack: Igor. Light is visible if it's frutum is visible. (Only for volumetric)
     //	Hope it won't slow down too much since there's not too much volumetric lights
     //	TODO: sort for performance improvement if this technique hurts
-#ifdef USE_VK
-    // Vulkan: with the stencil test on, the volume's query passed no fragment at all, whatever the stencil held
-    // (EQUAL 0 and NOTEQUAL 0 both counted 0 next to the barman in the Bar), so every tested light and omni part
-    // read as hidden, was dropped for a frame and came back: lamp shadows blinked. The depth test alone still
-    // tells whether the volume is seen; the stencil only kept out the sky, so a light over sky now counts as
-    // visible (a shadow map drawn that the old test might have skipped).
-    RCache.set_Stencil(FALSE);
-#else
     if ((flags.type == IRender_Light::SPOT) && flags.bShadow && flags.bVolumetric)
         RCache.set_Stencil(FALSE);
     else
         RCache.set_Stencil(TRUE, D3DCMP_LESSEQUAL, 0x01, 0xff, 0x00);
-#endif
     RImplementation.Target->draw_volume(this);
     CHK_DX(EndQuery(vis.Q));
 }
