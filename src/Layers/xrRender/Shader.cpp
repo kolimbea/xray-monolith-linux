@@ -153,14 +153,23 @@ BOOL ShaderElement::equal(ShaderElement* S)
 }
 
 //
+// E[] slots are often empty: compare the pointers here instead of calling a member on null (UBSan; the compiler may
+// drop ShaderElement::equal's 'this == 0' test)
+static BOOL elements_equal(ShaderElement* a, ShaderElement* b)
+{
+	if (!a || !b)
+		return a == b;
+	return a->equal(*b);
+}
+
 BOOL Shader::equal(Shader& S)
 {
 	return
-		E[0]->equal(&*S.E[0]) &&
-		E[1]->equal(&*S.E[1]) &&
-		E[2]->equal(&*S.E[2]) &&
-		E[3]->equal(&*S.E[3]) &&
-		E[4]->equal(&*S.E[4]);
+		elements_equal(E[0]._get(), S.E[0]._get()) &&
+		elements_equal(E[1]._get(), S.E[1]._get()) &&
+		elements_equal(E[2]._get(), S.E[2]._get()) &&
+		elements_equal(E[3]._get(), S.E[3]._get()) &&
+		elements_equal(E[4]._get(), S.E[4]._get());
 }
 
 BOOL Shader::equal(Shader* S)

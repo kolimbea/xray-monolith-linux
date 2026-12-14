@@ -100,7 +100,7 @@ void CDSGraphManager::r_dsgraph_insert_dynamic(dxRender_Visual *pVisual, Fmatrix
 	float distSQ;
 	float SSA = CalcSSA(distSQ, Center, pVisual);
     Flags16& flags = pVisual->flags;
-    ShaderElement* sh_d = &*pVisual->shader->E[4];
+    ShaderElement* sh_d = pVisual->shader->E[4]._get(); // may be empty: &* would bind a null reference
     if (!(flags.test(IRenderVisualFlags::eIgnoreOptimization) || (sh_d && sh_d->flags.bEmissive)))
     {
         if (SSA < r_ssaDISCARD)
@@ -370,7 +370,7 @@ void CDSGraphManager::r_dsgraph_insert_static(dxRender_Visual *pVisual)
 	float distSQ;
 	float SSA = CalcSSA(distSQ, pVisual->vis.sphere.P, pVisual);
     Flags16& flags = pVisual->flags;
-    ShaderElement* sh_d = &*pVisual->shader->E[4];
+    ShaderElement* sh_d = pVisual->shader->E[4]._get();
     if (!(flags.test(IRenderVisualFlags::eIgnoreOptimization) || (sh_d && sh_d->flags.bEmissive)))
     {
         if (SSA < r_ssaDISCARD)
