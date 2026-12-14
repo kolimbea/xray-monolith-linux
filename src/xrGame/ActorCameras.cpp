@@ -624,11 +624,12 @@ static Fvector2 scope_hold_sway(CActor* actor, float dt)
 		Msg("* [scope] hold: weight %.2f stance %.2f tired %.2f breath %.2f beat %.2f objective %.0f mm lag %.1f %.1f mrad, "
 			"held %.1f of %.1f s gasp %.1f", s_weight, stance, tired, breath, beat, g_scope_objective_mm, 1000.f * s_lag_h,
 			1000.f * s_lag_p, s_held, limit, s_gasp);
-	// standing unsupported, an average shooter's hold wanders a few mrad (10-20 MOA), breathing mostly up and down
+	// standing unsupported the hold wanders ~1-2 mrad here (tuned down after play: more read as too much), breathing
+	// mostly up and down
 	const float chest = 1.f - s_still;									  // breathing left
 	const float shake = (1.f - 0.5f * s_still) * (1.f + 2.5f * strain * strain); // held: steadier, then shaking
-	return {k * (0.8e-3f * (breath - 0.5f) * chest + 1.0e-3f * tremor_y * shake) + s_weight * s_lag_h,
-		k * (2.4e-3f * (breath - 0.5f) * chest + 1.0e-3f * tremor_p * shake) + tired * s_weight * 0.3e-3f * beat +
+	return {k * (0.3e-3f * (breath - 0.5f) * chest + 0.6e-3f * tremor_y * shake) + s_weight * s_lag_h,
+		k * (1.0e-3f * (breath - 0.5f) * chest + 0.6e-3f * tremor_p * shake) + tired * s_weight * 0.3e-3f * beat +
 			s_weight * s_lag_p};
 }
 
