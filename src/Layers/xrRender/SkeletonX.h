@@ -19,6 +19,10 @@ struct SEnumVerticesCallback;
 
 class CSkeletonX
 {
+public:
+	// texture coordinate range of this mesh's vertices (r__true_pip: how much of the scope view a lens shows)
+	bool GetUVBounds(Fbox2& out);
+
 protected:
 	enum { vertRenderFVF = D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_TEX1 };
 

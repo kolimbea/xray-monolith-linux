@@ -595,6 +595,8 @@ int ps_r__tex_evict_interval   = 600;
 int ps_r__svp_twin_test = 0;
 // scope view drawn inside the main frame (Vulkan renderer); 0 keeps the stock every-other-frame scope
 int ps_r__true_pip = 0;
+// r__true_pip: shade the scope view coarser (2x2 or 4x4) when the lens shows it much smaller than it is drawn
+int ps_r__true_pip_vrs = 1;
 // dev: with r__true_pip, present the scope view itself instead of the main view
 int ps_r__svp_show = 0;
 
@@ -2210,6 +2212,7 @@ void xrRender_initconsole()
 	CMD4(CCC_Integer, "r__tex_evict_interval",   &ps_r__tex_evict_interval,   60,  3600 );
 	CMD4(CCC_Integer, "r__svp_twin_test", &ps_r__svp_twin_test, 0, 1);
 	CMD4(CCC_Integer, "r__true_pip", &ps_r__true_pip, 0, 1);
+	CMD4(CCC_Integer, "r__true_pip_vrs", &ps_r__true_pip_vrs, 0, 1);
 	CMD4(CCC_Integer, "r__svp_show", &ps_r__svp_show, 0, 1);
 	CMD3(CCC_Mask, "r__use_precompiled_shaders", &psDeviceFlags2, rsPrecompiledShaders); //Alundaio
 	CMD3(CCC_Mask, "r__enable_grass_shadow", &psDeviceFlags2, rsGrassShadow); //Alundaio

@@ -764,3 +764,21 @@ void CSkeletonX::_DuplicateIndices(const char* N, IReader* data)
 	m_Indices.create(crc, iCount, (u16*)data->pointer());
 }
 #endif	//	USE_DX10
+
+template <class V>
+static void add_uv_bounds(ref_smem<V>& verts, Fbox2& out)
+{
+	const V* v = *verts;
+	for (u32 i = 0, n = verts.size(); i < n; ++i)
+		out.modify(Fvector2().set(v[i].u, v[i].v));
+}
+
+bool CSkeletonX::GetUVBounds(Fbox2& out)
+{
+	out.invalidate();
+	add_uv_bounds(Vertices1W, out);
+	add_uv_bounds(Vertices2W, out);
+	add_uv_bounds(Vertices3W, out);
+	add_uv_bounds(Vertices4W, out);
+	return out.min.x <= out.max.x && out.min.y <= out.max.y;
+}

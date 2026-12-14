@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "vkCore.h"
 #ifdef __linux__
 #include "../../Common/linux/matrix_inverse.h"
 #endif
@@ -457,6 +458,32 @@ void CRender::RenderScene()
 // the scope twins of the screen-size targets, so the main view's targets and histories stay intact.
 // After TheLostInPlace's xray-monolith-pip (renderViewports); this first step still renders the scope
 // view's own culling and shadows.
+#include "../xrRender/svp_lens.h"
+extern int ps_r__true_pip_vrs;
+
+// Fragment shading rate for the scope pass: the lens shows the view minified, so a shaded block of 2x2 (4x4)
+// pixels still maps to about one lens pixel. GAMMA's lenses magnify their sharp centre about twice the average
+// (wpn_val_tac_pka, average 3.5: 4x4 was visibly blocky there, 2x2 matched 1x1; wpn_scar_siber_m2_custom, about 3:
+// 2x2 a little coarser, kept 1x1). 1 when the lens is unknown. A step back needs a clear drop: the estimate moves
+// a little with the weapon sway and the rate must not flicker.
+static u32 scope_shading_rate(u32 render_h)
+{
+	static u32 s_rate = 1;
+	const svp_lens_info& lens = g_svp_lens;
+	if (!ps_r__true_pip_vrs || lens.minify <= 0.f || Device.dwFrame - lens.frame > 4 || !Device.dwHeight)
+		return s_rate = 1;
+	// the scope view is drawn at the render size, the lens at the screen size (upscalers)
+	const float m = lens.minify * float(render_h) / float(Device.dwHeight);
+	const float back = 0.9f; // hysteresis
+	if (m >= 7.f || (s_rate == 4 && m >= 7.f * back))
+		s_rate = 4;
+	else if (m >= 3.4f || (s_rate >= 2 && m >= 3.4f * back))
+		s_rate = 2;
+	else
+		s_rate = 1;
+	return s_rate;
+}
+
 bool CRender::RenderScopePass()
 {
 	auto* constants = g_pGamePersistent ? g_pGamePersistent->m_pGShaderConstants : nullptr;
@@ -495,6 +522,15 @@ bool CRender::RenderScopePass()
 	constants->hud_params.w = 1.f;
 	svp_rts.Swap();
 
+	xrvk::Core* vk = xrvk::core();
+	const u32 shading_rate = vk->vrs ? scope_shading_rate(h) : 1;
+	static u32 s_logged_rate = 0;
+	if (shading_rate != s_logged_rate)
+	{
+		s_logged_rate = shading_rate;
+		Msg("* [SVP] scope pass shading rate %ux%u (lens minify %.2f)", shading_rate, shading_rate, g_svp_lens.minify);
+	}
+	vk->shading_rate = shading_rate;
 	{
 		PIX_EVENT(SVP_SCENE);
 		RenderScene();
@@ -506,6 +542,7 @@ bool CRender::RenderScopePass()
 		GMBase.RGraph.hasNativeHudAttachments = false;
 	}
 
+	vk->shading_rate = 1;
 	svp_rts.Swap();
 	constants->hud_params.w = hud_w;
 	dlss::EndSecondView();

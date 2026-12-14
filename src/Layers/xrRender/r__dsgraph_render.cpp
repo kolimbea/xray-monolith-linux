@@ -1058,6 +1058,67 @@ void CDSGraphManager::r_dsgraph_render_fg_mask(bool reticles)
 }
 #endif
 
+#if RENDER == R_R4
+#include "svp_lens.h"
+#include "SkeletonX.h"
+svp_lens_info g_svp_lens;
+
+static bool samples_scope_view(ShaderElement* se)
+{
+	for (const auto& pass : se->passes)
+	{
+		if (!pass->T) continue;
+		for (const auto& texture : *pass->T)
+			if (texture.second && texture.second->cName == r2_RT_secondVP)
+				return true;
+	}
+	return false;
+}
+
+// How much smaller than the scope view the lens meshes draw it: the part of the view they sample (GAMMA's lens
+// shaders sample it at the mesh texture coordinates, x squeezed about the centre by the screen aspect) over their
+// size on screen. 0: unknown (no vertex copy, coordinates outside 0..1 that wrap, a corner behind the camera).
+template <class Graph>
+static float scope_lens_minify(Graph& graph)
+{
+	float minify = 0.f;
+	for (auto& item : graph)
+	{
+		if (!item.pSE || !samples_scope_view(item.pSE))
+			continue;
+		auto* skinned = dynamic_cast<CSkeletonX*>(item.pVisual);
+		Fbox2 uv;
+		if (!skinned || !skinned->GetUVBounds(uv) || uv.min.x < -0.001f || uv.min.y < -0.001f || uv.max.x > 1.001f ||
+			uv.max.y > 1.001f)
+			return 0.f;
+		CCustomFOVInitializer projection(item.fov);
+		Fmatrix vp, wvp;
+		vp.mul(RCache.xforms.get_P(), RCache.xforms.get_V());
+		wvp.mul(vp, *item.pMatrix);
+		Fbox2 screen;
+		screen.invalidate();
+		const Fbox& box = item.pVisual->vis.box;
+		for (int i = 0; i < 8; ++i)
+		{
+			Fvector corner;
+			box.getpoint(i, corner);
+			Fvector4 p;
+			wvp.transform(p, corner);
+			if (p.w <= EPS_S)
+				return 0.f;
+			screen.modify(Fvector2().set(p.x * 0.5f, p.y * 0.5f)); // 0..1 of the screen per unit
+		}
+		const float sx = screen.max.x - screen.min.x, sy = screen.max.y - screen.min.y;
+		if (sx <= EPS_S || sy <= EPS_S)
+			return 0.f;
+		const float aspect = float(Device.dwWidth) / float(Device.dwHeight);
+		const float m = std::min((uv.max.x - uv.min.x) / aspect / sx, (uv.max.y - uv.min.y) / sy);
+		minify = minify > 0.f ? std::min(minify, m) : m;
+	}
+	return minify;
+}
+#endif
+
 void CDSGraphManager::r_dsgraph_render_sorted_hud()
 {
 	PROF_EVENT("r_dsgraph_render_sorted_hud", PROF_CAT(Rendering));
@@ -1071,6 +1132,13 @@ void CDSGraphManager::r_dsgraph_render_sorted_hud()
 		HW.pContext->CopyResource(RImplementation.Target->rt_Accumulator->pSurface, RImplementation.Target->rt_Generic_0->pSurface);
 #endif
 	CHudInitializer initializer(true);
+#if RENDER == R_R4
+	if (ps_r__true_pip && !Device.m_SecondViewport.inPass)
+	{
+		g_svp_lens.minify = scope_lens_minify(RGraph.mapHUDSorted.Sorted);
+		g_svp_lens.frame = Device.dwFrame;
+	}
+#endif
 
 	RImplementation.rmNear();
 	r_dsgraph_render_graph_sorted(RGraph.mapHUDSorted.Sorted, true);

@@ -22,19 +22,23 @@ enum VrsPass : int
 struct vrs_scope
 {
 	bool on = false;
+	uint32_t prev = 1; // a coarser rate already set (the r__true_pip scope pass) is kept
 	explicit vrs_scope(int pass)
 	{
 		xrvk::Core* c = xrvk::core();
 		static const bool ab = getenv("XR_VK_AB") != nullptr;
 		on = c->vrs && (ps_r__vrs & pass) && (!ab || c->ab_b);
 		if (on)
-			c->shading_rate = 2;
+		{
+			prev = c->shading_rate;
+			c->shading_rate = prev > 2 ? prev : 2;
+		}
 	}
 	// before a draw that writes the scene colour itself (a composite): 2x2 there coarsens every texture
 	void end()
 	{
 		if (on)
-			xrvk::core()->shading_rate = 1;
+			xrvk::core()->shading_rate = prev;
 		on = false;
 	}
 	~vrs_scope() { end(); }

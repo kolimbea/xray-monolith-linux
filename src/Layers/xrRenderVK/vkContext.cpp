@@ -745,7 +745,7 @@ namespace xrvk
         if ((dirty & kShadingRate) && c->vrs)
         {
             // with shader objects every enabled dynamic state must be set: 1x1 unless a vrs_scope asks for more
-            const uint32_t r = c->shading_rate == 2 ? 2 : 1;
+            const uint32_t r = c->shading_rate >= 4 ? 4 : c->shading_rate == 2 ? 2 : 1; // above the device's rates: clamped by Vulkan
             const VkExtent2D size{r, r};
             const VkFragmentShadingRateCombinerOpKHR keep[2] = {VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR,
                                                                 VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR};
@@ -801,7 +801,7 @@ namespace xrvk
             std::fill(std::begin(bound_vb), std::end(bound_vb), VK_NULL_HANDLE);
             bound_ib = VK_NULL_HANDLE;
         }
-        if (applied_shading_rate != (core()->shading_rate == 2 ? 2u : 1u))
+        if (applied_shading_rate != (core()->shading_rate >= 4 ? 4u : core()->shading_rate == 2 ? 2u : 1u))
             dirty |= kShadingRate;
         const Program *p = bind_program(cb, false);
         if (!p)
