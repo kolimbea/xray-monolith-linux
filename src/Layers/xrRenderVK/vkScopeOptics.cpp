@@ -21,14 +21,27 @@ namespace xrvk
 [[vk::binding(1)]] Texture2D<float4> position;
 [[vk::binding(2)]] [[vk::image_format("rgba8")]] RWTexture2D<float4> dst;
 [[vk::binding(3)]] [[vk::image_format("r32f")]] RWTexture2D<float> tiles;
-struct Consts { float4 a; float4 b; uint4 c; uint4 d; };
+struct Consts { float4 a; float4 b; uint4 c; uint4 d; float4 e; float4 f; float4 g; float4 h; };
 [[vk::push_constant]] Consts pc;
 // a: 1/focus, defocus gain, coc scale, max radius   b: light, step, depth texels per view pixel (x, y)
-// c: bgra, width, height, dof   d: depth width, height, tiles width, height
+// c: bgra, width, height, flags   d: depth size, tiles size (16:16), time, mirage (float bits)
+// e: shadow centre (x, y), penumbra, ring   f: smear (x, y), parallax per diopter (x, y)
+// g: sun uv, veil, halo   h: glare colour, 1/parallax distance
+#define F_DOF 1u
+#define F_SMEAR 2u
+#define F_PARALLAX 4u
+#define F_GLARE 8u
+#define F_MIRAGE 16u
+#define F_SHADOW 32u
+#define F_DEPTH 64u
+
+int2 depth_size() { return int2(pc.d.x & 0xffffu, pc.d.x >> 16); }
+int2 tile_size() { return int2(pc.d.y & 0xffffu, pc.d.y >> 16); }
+int2 last_pixel() { return int2(pc.c.yz) - 1; }
 
 float view_depth(int2 p)
 {
-    int2 q = min(int2((float2(p) + 0.5) * pc.b.zw), int2(pc.d.xy) - 1);
+    int2 q = min(int2((float2(p) + 0.5) * pc.b.zw), depth_size() - 1);
     float z = position.Load(int3(q, 0)).z;
     return z > 0.05 ? z : 1e6; // the sky leaves the position target empty
 }
@@ -60,25 +73,56 @@ void tilemax(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex, uint3 g : 
 }
 
 float3 to_linear(float3 c) { return pow(max(c, 0.0), 2.2); }
+float3 fetch(float2 p) { return to_linear(src.Load(int3(clamp(int2(p), int2(0, 0), last_pixel()), 0)).rgb); }
+
+// where the image of this pixel comes from: parallax moves near and far against the reticle when the eye is off
+// the axis; heat shimmer boils the far field
+float2 displacement(float2 p, float z)
+{
+    float2 s = float2(0.0, 0.0);
+    if (pc.c.w & F_PARALLAX)
+        s += pc.f.zw * (pc.h.w - 1.0 / z);
+    if (pc.c.w & F_MIRAGE)
+    {
+        float t = asfloat(pc.d.z);
+        float amp = asfloat(pc.d.w) * saturate((z - 60.0) / 400.0);
+        float2 q = p / float(pc.c.z);
+        s.y += amp * (sin(q.y * 95.0 + t * 7.1 + 2.0 * sin(q.x * 23.0 + t * 1.7)) + 0.5 * sin(q.y * 173.0 - t * 11.3 + q.x * 41.0));
+        s.x += 0.3 * amp * sin(q.y * 61.0 + t * 5.3);
+    }
+    return s;
+}
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= pc.c.y || id.y >= pc.c.z)
         return;
+    const uint flags = pc.c.w;
     float4 c = src.Load(int3(id.xy, 0));
-    float3 col = to_linear(c.rgb);
-    if (pc.c.w != 0)
+    float zc = (flags & F_DEPTH) ? view_depth(int2(id.xy)) : 1e6;
+    float2 base = float2(id.xy) + 0.5 + displacement(float2(id.xy), zc);
+    float3 col = fetch(base);
+
+    float smear = length(pc.f.xy);
+    if ((flags & F_SMEAR) && smear > 1.5)
+    {
+        // the image runs across the retina while the eye takes it in
+        int n = min(int(smear) + 1, 32);
+        float3 acc = float3(0.0, 0.0, 0.0);
+        for (int i = 0; i < n; ++i)
+            acc += fetch(base + pc.f.xy * ((i + 0.5) / n - 0.5));
+        col = acc / n;
+    }
+    else if (flags & F_DOF)
     {
         int2 t = int2(id.xy) / 8;
         float max_r = 0.0;
         for (int y = -1; y <= 1; ++y)
             for (int x = -1; x <= 1; ++x)
-                max_r = max(max_r, tiles[clamp(t + int2(x, y), int2(0, 0), int2(pc.d.zw) - 1)]);
+                max_r = max(max_r, tiles[clamp(t + int2(x, y), int2(0, 0), tile_size() - 1)]);
         if (max_r > 0.5)
         {
-            const int2 last = int2(pc.c.yz) - 1;
-            float zc = view_depth(int2(id.xy));
             float rc = coc_radius(zc);
             float3 acc = col;
             float total = 1.0;
@@ -86,13 +130,13 @@ void main(uint3 id : SV_DispatchThreadID)
             float angle = 0.0;
             [loop] for (int i = 0; i < 512 && radius < max_r; ++i)
             {
-                int2 p = clamp(int2(float2(id.xy) + 0.5 + float2(cos(angle), sin(angle)) * radius), int2(0, 0), last);
-                float zs = view_depth(p);
+                float2 p = base + float2(cos(angle), sin(angle)) * radius;
+                float zs = view_depth(clamp(int2(p), int2(0, 0), last_pixel()));
                 float rs = coc_radius(zs);
                 if (zs > zc)
                     rs = min(rs, rc * 2.0);
                 float m = smoothstep(radius - 0.5, radius + 0.5, rs);
-                acc += lerp(acc / total, to_linear(src.Load(int3(p, 0)).rgb), m);
+                acc += lerp(acc / total, fetch(p), m);
                 total += 1.0;
                 radius += pc.b.y / radius;
                 angle += 2.39996323; // golden angle
@@ -100,7 +144,29 @@ void main(uint3 id : SV_DispatchThreadID)
             col = acc / total;
         }
     }
-    c.rgb = pow(max(col * pc.b.x, 0.0), 1.0 / 2.2);
+
+    float2 uv = (float2(id.xy) + 0.5) / float2(pc.c.yz);
+    if (flags & F_GLARE)
+    {
+        // the sun is hidden when the scene stands before it at the field's edge nearest to it
+        float2 sp = clamp(pc.g.xy, 0.01, 0.99);
+        float open = 0.0;
+        for (int k = -2; k <= 2; ++k)
+            open += view_depth(int2((sp + float2(k * 0.01, 0.0)) * float2(pc.c.yz))) > 1e5 ? 0.2 : 0.0;
+        float2 d = (uv - pc.g.xy) * float2(float(pc.c.y) / pc.c.z, 1.0);
+        col += pc.h.rgb * open * (pc.g.z + pc.g.w * exp(-length(d) * 6.0));
+    }
+    col *= pc.b.x;
+    if (flags & F_SHADOW)
+    {
+        // the eye sees the exit pupil's light where it overlaps its own pupil: a disc as large as the field moved
+        // with the eye, and only a field as large as the eye relief allows
+        float2 p = (uv - 0.5) * 2.0;
+        float lit = 1.0 - smoothstep(1.0 - pc.e.z, 1.0 + pc.e.z, length(p - pc.e.xy));
+        lit *= 1.0 - smoothstep(pc.e.w - pc.e.z, pc.e.w + pc.e.z, length(p));
+        col *= lit;
+    }
+    c.rgb = pow(max(col, 0.0), 1.0 / 2.2);
     dst[id.xy] = pc.c.x != 0 ? c.bgra : c;
 }
 )hlsl";
@@ -162,7 +228,7 @@ void main(uint3 id : SV_DispatchThreadID)
             dl.bindingCount = 4;
             dl.pBindings = b;
             XRVK_CHECK(vkCreateDescriptorSetLayout(c.device, &dl, nullptr, &g.set_layout));
-            const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 64};
+            const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 128};
             VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
             pl.setLayoutCount = 1;
             pl.pSetLayouts = &g.set_layout;
@@ -284,29 +350,58 @@ void main(uint3 id : SV_DispatchThreadID)
             s_logged_format = true;
             return false;
         }
-        const bool dof = params.dof && depth && external_image(depth, pos) && pos.width && pos.height;
+        const bool has_depth = depth && external_image(depth, pos) && pos.width && pos.height && pos.width < 65536 && pos.height < 65536;
+        const bool dof = params.dof && has_depth;
+        uint32_t flags = 0;
+        if (dof)
+            flags |= 1u;
+        if (params.smear_x != 0.f || params.smear_y != 0.f)
+            flags |= 2u;
+        if (params.parallax && has_depth)
+            flags |= 4u;
+        if (params.glare && has_depth && (params.veil > 0.f || params.halo > 0.f))
+            flags |= 8u;
+        if (params.mirage > 0.f && has_depth)
+            flags |= 16u;
+        if (params.shadow)
+            flags |= 32u;
+        if (has_depth && (flags & (1u | 4u | 8u | 16u)))
+            flags |= 64u;
+        const bool use_depth = (flags & 64u) != 0;
         Core &c = *core();
         ensure_target(g.out, VK_FORMAT_R8G8B8A8_UNORM, img.width, img.height, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
         const uint32_t tw = (img.width + 7) / 8, th = (img.height + 7) / 8;
         ensure_target(g.tile, VK_FORMAT_R32_SFLOAT, tw, th, VK_IMAGE_USAGE_STORAGE_BIT);
 
         const VkImageView src = source_view(img);
-        // the shader declares the position texture even when the blur is off: bind the view itself there
-        const VkImageView pos_view = dof ? source_view(pos) : src;
+        // the shader declares the position texture even when nothing reads it: bind the view itself there
+        const VkImageView pos_view = use_depth ? source_view(pos) : src;
         if (!src || !pos_view)
             return false;
 
+        auto bits = [](float f) {
+            uint32_t u;
+            std::memcpy(&u, &f, 4);
+            return u;
+        };
+        const uint32_t dw = use_depth ? pos.width : 1u, dh = use_depth ? pos.height : 1u;
         struct
         {
             float a[4], b[4];
             uint32_t c[4], d[4];
+            float e[4], f[4], g[4], h[4];
         } pc{{params.inv_focus, params.defocus_gain, params.coc_scale, params.max_radius},
-             {params.light, params.step > 0.25f ? params.step : 0.25f, dof ? float(pos.width) / img.width : 0.f, dof ? float(pos.height) / img.height : 0.f},
-             {bgra ? 1u : 0u, img.width, img.height, dof ? 1u : 0u},
-             {dof ? pos.width : 1u, dof ? pos.height : 1u, tw, th}};
+             {params.light, params.step > 0.25f ? params.step : 0.25f, use_depth ? float(pos.width) / img.width : 0.f, use_depth ? float(pos.height) / img.height : 0.f},
+             {bgra ? 1u : 0u, img.width, img.height, flags},
+             {dw | (dh << 16), tw | (th << 16), bits(params.time), bits(params.mirage)},
+             {params.shadow_x, params.shadow_y, params.penumbra, params.ring},
+             {params.smear_x, params.smear_y, params.parallax_x, params.parallax_y},
+             {params.sun_u, params.sun_v, params.veil, params.halo},
+             {params.glare_r, params.glare_g, params.glare_b, params.inv_parallax}};
+        static_assert(sizeof(pc) == 128, "push constant block");
 
         ID3D11Resource *const textures[2] = {view, depth};
-        record_external(context, textures, dof ? 2u : 1u, [&](VkCommandBuffer cb) {
+        record_external(context, textures, use_depth ? 2u : 1u, [&](VkCommandBuffer cb) {
             to_general(cb, g.out);
             to_general(cb, g.tile);
 

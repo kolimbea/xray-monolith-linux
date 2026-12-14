@@ -605,6 +605,13 @@ int ps_r__true_pip_vrs = 1;
 int ps_r__scope_light = 0;
 int ps_r__scope_dof = 0;
 float ps_r__scope_objective = 0.f;
+// r__true_pip: draw the scope view so narrow that the lens shows k times what the eye sees (GAMMA's lenses minify it)
+int ps_r__scope_true_mag = 0;
+// r__true_pip: the exit pupil's shadow, eye relief ring and smear when the eye leaves the axis (eye); the reticle
+// moving against the target when the eye is off the axis (parallax); the sun's glare and heat shimmer (glare)
+int ps_r__scope_eye = 0;
+int ps_r__scope_parallax = 0;
+int ps_r__scope_glare = 0;
 // dev: with r__true_pip, present the scope view itself instead of the main view
 int ps_r__svp_show = 0;
 
@@ -2224,6 +2231,10 @@ void xrRender_initconsole()
 	CMD4(CCC_Integer, "r__true_pip_vrs", &ps_r__true_pip_vrs, 0, 1);
 	CMD4(CCC_Integer, "r__scope_light", &ps_r__scope_light, 0, 1);
 	CMD4(CCC_Integer, "r__scope_dof", &ps_r__scope_dof, 0, 1);
+	CMD4(CCC_Integer, "r__scope_eye", &ps_r__scope_eye, 0, 1);
+	CMD4(CCC_Integer, "r__scope_parallax", &ps_r__scope_parallax, 0, 1);
+	CMD4(CCC_Integer, "r__scope_glare", &ps_r__scope_glare, 0, 1);
+	CMD4(CCC_Integer, "r__scope_true_mag", &ps_r__scope_true_mag, 0, 1);
 	CMD4(CCC_Float, "r__scope_objective", &ps_r__scope_objective, 0.f, 80.f);
 	CMD4(CCC_Integer, "r__svp_show", &ps_r__svp_show, 0, 1);
 	CMD3(CCC_Mask, "r__use_precompiled_shaders", &psDeviceFlags2, rsPrecompiledShaders); //Alundaio

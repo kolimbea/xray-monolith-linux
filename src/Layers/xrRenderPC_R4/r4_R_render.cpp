@@ -462,7 +462,8 @@ void CRender::RenderScene()
 extern int ps_r__true_pip_vrs;
 
 #include "vkScopeOptics.h"
-extern int ps_r__scope_light, ps_r__scope_dof;
+#include "../../xrEngine/Environment.h"
+extern int ps_r__scope_light, ps_r__scope_dof, ps_r__scope_eye, ps_r__scope_parallax, ps_r__scope_glare;
 extern float ps_r__scope_objective;
 extern Fvector4 ps_s3ds_param_3;
 
@@ -477,7 +478,9 @@ namespace scope_optics
 	constexpr float transmission = 0.90f; // good multicoated riflescopes, 88-92 %
 	constexpr float min_focus = 10.f; // m: the nearest the focus knobs of hunting and sniper scopes go
 	constexpr float accommodation = 1.f; // diopters the eye adds for a target nearer than the knob goes
-	constexpr u32 ring = 3, patch = 5; // readback copies in flight; the depth patch at the centre (median)
+	constexpr u32 ring = 3, patch = 5;
+	constexpr float lag_mm = 4.f; // eye lag behind the scope per rad/s of turn
+	constexpr float eyepiece_radius_mm = 15.f; // a lens radius on screen, as an eye offset // readback copies in flight; the depth patch at the centre (median)
 
 	struct Readback
 	{
@@ -491,6 +494,11 @@ namespace scope_optics
 		float target = -1.f; // m, at the centre of the scope view
 		float inv_focus = 0.f; // diopters
 		float last_time = -100.f;
+		bool depth_ok = false; // the position target is single sampled RGBA16F: the pass may read it
+		Fvector prev_dir{0.f, 0.f, 1.f}, prev_right{1.f, 0.f, 0.f}, prev_up{0.f, 1.f, 0.f};
+		Fvector2 eye{0.f, 0.f}; // mm, the eye from the scope's axis (lag in turns and recoil)
+		float lens_radius = 0.f; // its steady size on screen (eye relief)
+		Fvector2 lens_centre{0.f, 0.f}; // its steady place on screen, lens radii
 	} g;
 
 	float half_to_float(u16 h)
@@ -568,6 +576,7 @@ namespace scope_optics
 			g.lum_full[slot] = true;
 		}
 		g.depth_full[slot] = false;
+		g.depth_ok = false;
 		if (!position)
 			return;
 		D3D11_TEXTURE2D_DESC pd;
@@ -588,6 +597,7 @@ namespace scope_optics
 			g.target = -1.f;
 			return;
 		}
+		g.depth_ok = true;
 		if (!g.depth[slot])
 			g.depth[slot] = staging(patch, patch, pd.Format);
 		if (!g.depth[slot])
@@ -603,16 +613,19 @@ namespace scope_optics
 	{
 		// night vision and thermal sights show a screen, not the scene through glass (3DSS image and reticle types)
 		const int image_type = iFloor(ps_s3ds_param_3.x + 0.5f), reticle_type = iFloor(ps_s3ds_param_3.y + 0.5f);
-		if ((!ps_r__scope_light && !ps_r__scope_dof) || image_type != 0 || reticle_type == 6 || reticle_type == 8 || k < 1.01f)
+		const bool any = ps_r__scope_light || ps_r__scope_dof || ps_r__scope_eye || ps_r__scope_parallax || ps_r__scope_glare;
+		if (!any || image_type != 0 || reticle_type == 6 || reticle_type == 8 || k < 1.01f)
 			return;
 		CRT* view = RImplementation.Target->rt_secondVP._get();
 		CRT* position = RImplementation.Target->rt_Position._get();
-		if (!view || !view->pSurface)
+		if (!view || !view->pSurface || !view->dwHeight)
 			return;
-		readback(ps_r__scope_dof && position ? static_cast<ID3D11Texture2D*>(position->pSurface) : nullptr);
+		const bool want_depth = ps_r__scope_dof || ps_r__scope_parallax || ps_r__scope_glare;
+		readback(want_depth && position ? static_cast<ID3D11Texture2D*>(position->pSurface) : nullptr);
 
-		const float dt = Device.fTimeGlobal - g.last_time;
-		const bool resumed = dt > 1.f; // aimed again: start from the current state, not the old
+		const float dt_raw = Device.fTimeGlobal - g.last_time;
+		const bool resumed = dt_raw > 1.f; // aimed again: start from the current state, not the old
+		const float dt = clampr(dt_raw, 0.001f, 0.1f);
 		g.last_time = Device.fTimeGlobal;
 
 		// scene luminance in cd/m2 from the game's adapted luminance. The game squeezes the 5 decades between a sunny
@@ -623,22 +636,72 @@ namespace scope_optics
 		const float cd = g.lum > 0.f ? _max(4000.f * powf(g.lum / 0.18f, 5.37f), 1e-5f) : 4000.f;
 		const float pupil_target = _min(4.9f - 3.f * tanhf(0.4f * log10f(cd)), 7.f);
 		const float tau = pupil_target < g.pupil ? 0.3f : 3.f;
-		g.pupil = resumed ? pupil_target : g.pupil + (pupil_target - g.pupil) * (1.f - expf(-_min(dt, 1.f) / tau));
+		g.pupil = resumed ? pupil_target : g.pupil + (pupil_target - g.pupil) * (1.f - expf(-dt / tau));
 
 		const float objective = ps_r__scope_objective > 0.f ? ps_r__scope_objective : clampr(14.f + 3.2f * k, 24.f, 56.f);
 		const float exit_pupil = objective / k;
+		const float h = float(view->dwHeight);
+		const float pixel = 2.f * tanf(deg2rad(scope_fov_deg) * 0.5f) / h; // object space angle of a view pixel
 		xrvk::ScopeOptics o;
 		if (ps_r__scope_light)
 			o.light = transmission * _min(1.f, (exit_pupil / g.pupil) * (exit_pupil / g.pupil));
 
-		const float h = float(view->dwHeight);
-		if (ps_r__scope_dof && g.target > 0.f && h > 0.f)
+		// the camera's turn since the last scope frame, rad/s in screen axes (x right, y down)
+		Fvector2 turn{(Device.vCameraDirection.dotproduct(g.prev_right)) / dt, -(Device.vCameraDirection.dotproduct(g.prev_up)) / dt};
+		// a teleport or a level change is not a swing: no human turns faster than ~10 rad/s
+		if (resumed || turn.magnitude() > 10.f)
+			turn.set(0.f, 0.f);
+		g.prev_dir = Device.vCameraDirection;
+		g.prev_right = Device.vCameraRight;
+		g.prev_up = Device.vCameraTop;
+
+		// The head follows the rifle through the cheek weld, a little late: in a swing or the recoil's kick the eye
+		// leaves the axis against the turn, ~4 mm at 1 rad/s, and settles back within a quarter second
+		const Fvector2 eye_target{-lag_mm * turn.x, -lag_mm * turn.y};
+		const float follow = 1.f - expf(-dt / 0.12f);
+		if (resumed)
+			g.eye.set(0.f, 0.f);
+		g.eye.x += (eye_target.x - g.eye.x) * follow;
+		g.eye.y += (eye_target.y - g.eye.y) * follow;
+
+		const svp_lens_info& lens = g_svp_lens;
+		const bool lens_known = lens.radius > 0.f && Device.dwFrame - lens.frame <= 4;
+		if (ps_r__scope_eye)
+		{
+			// the exit pupil's shadow: none while the eye's pupil stays inside the exit pupil, then a crescent
+			const float off = g.eye.magnitude();
+			const float slack = _max(0.f, 0.5f * (exit_pupil - g.pupil));
+			const float shift = _max(0.f, off - slack) / (0.5f * exit_pupil);
+			o.shadow = true;
+			o.shadow_x = off > 1e-4f ? g.eye.x / off * shift : 0.f;
+			o.shadow_y = off > 1e-4f ? g.eye.y / off * shift : 0.f;
+			o.penumbra = 0.12f;
+			// eye relief: the rifle nearer or farther than its steady place (the lens larger or smaller on screen)
+			// narrows the field to a black ring, the more the higher the magnification
+			if (lens_known)
+			{
+				g.lens_radius = resumed || g.lens_radius <= 0.f ? lens.radius : g.lens_radius + (lens.radius - g.lens_radius) * (1.f - expf(-dt / 1.5f));
+				const float relief = _abs(lens.radius / g.lens_radius - 1.f);
+				o.ring = 1.f + o.penumbra - clampr((relief - 0.03f) * k * 0.8f, 0.f, 0.5f);
+			}
+			// smear: the image runs while the eye takes it in (~1/50 s: more smeared micro corrections of the
+			// mouse read as blur, not as motion)
+			o.smear_x = turn.x * 0.02f / pixel;
+			o.smear_y = turn.y * 0.02f / pixel;
+			const float smear = _sqrt(o.smear_x * o.smear_x + o.smear_y * o.smear_y);
+			if (smear > 64.f)
+			{
+				o.smear_x *= 64.f / smear;
+				o.smear_y *= 64.f / smear;
+			}
+		}
+
+		if (ps_r__scope_dof && g.target > 0.f)
 		{
 			// the knob follows the target over a fraction of a second; near targets: the knob's end plus the eye
 			const float near_limit = 1.f / min_focus + accommodation / (k * k);
 			const float want = _min(1.f / g.target, near_limit);
-			g.inv_focus = resumed ? want : g.inv_focus + (want - g.inv_focus) * (1.f - expf(-_min(dt, 1.f) / 0.35f));
-			const float pixel = 2.f * tanf(deg2rad(scope_fov_deg) * 0.5f) / h; // object space angle of a view pixel
+			g.inv_focus = resumed ? want : g.inv_focus + (want - g.inv_focus) * (1.f - expf(-dt / 0.35f));
 			const float aperture = _min(g.pupil, exit_pupil) * 0.001f; // m, the beam that enters the eye
 			const float q = h / 1080.f;
 			o.dof = true;
@@ -648,14 +711,86 @@ namespace scope_optics
 			o.max_radius = 16.f * q;
 			o.step = _max(q, 0.5f);
 		}
+
+		if (ps_r__scope_parallax)
+		{
+			// the eye e off the axis sees the image against the reticle turned by e * k * (1/parallax - 1/d) (the
+			// objective's beam is k times the exit pupil); parallax free at 100 m, or where the focus knob is set
+			// the eye: its lag, plus the lens moving off its steady place on screen (sway, recoil; aimed steadily the eye
+			// is on the axis, wherever the weapon's aim position puts the lens)
+			Fvector2 e = g.eye;
+			if (lens_known)
+			{
+				const float settle = resumed ? 1.f : 1.f - expf(-dt / 1.5f);
+				g.lens_centre.x += (lens.centre_x - g.lens_centre.x) * settle;
+				g.lens_centre.y += (lens.centre_y - g.lens_centre.y) * settle;
+				e.add(Fvector2().set((lens.centre_x - g.lens_centre.x) * eyepiece_radius_mm, (lens.centre_y - g.lens_centre.y) * eyepiece_radius_mm));
+			}
+			o.parallax = true;
+			o.parallax_x = e.x * 0.001f * k / pixel;
+			o.parallax_y = e.y * 0.001f * k / pixel;
+			o.inv_parallax = k >= 6.f && ps_r__scope_dof && g.inv_focus > 0.f ? g.inv_focus : 0.01f;
+		}
+
+		if (ps_r__scope_glare && g_pGamePersistent && g_pGamePersistent->Environment().CurrentEnv)
+		{
+			const CEnvDescriptor& env = *g_pGamePersistent->Environment().CurrentEnv;
+			Fvector to_sun;
+			to_sun.invert(env.sun_dir);
+			const float sun = clampr((env.sun_color.x * 0.2126f + env.sun_color.y * 0.7152f + env.sun_color.z * 0.0722f) / 1.5f, 0.f, 1.f);
+			const float elevation = to_sun.y;
+			if (elevation > 0.f && sun > 0.01f)
+			{
+				// glare: light scattered in the tube and the glass when the sun is in or near the field
+				const float angle = acosf(clampr(Device.vCameraDirection.dotproduct(to_sun), -1.f, 1.f));
+				const float outside = _max(0.f, angle - deg2rad(scope_fov_deg) * 0.5f);
+				Fvector4 sp;
+				Fvector far_point;
+				far_point.mad(Device.vCameraPosition, to_sun, 1000.f);
+				Device.mFullTransform.transform(sp, far_point);
+				if (Device.vCameraDirection.dotproduct(to_sun) > 0.f)
+				{
+					o.glare = true;
+					o.sun_u = sp.x * 0.5f + 0.5f;
+					o.sun_v = -sp.y * 0.5f + 0.5f;
+					o.veil = 0.06f * sun * expf(-outside / 0.1f);
+					o.halo = 0.35f * sun * expf(-outside / 0.05f);
+					const float m = _max(_max(env.sun_color.x, env.sun_color.y), _max(env.sun_color.z, 1e-3f));
+					o.glare_r = env.sun_color.x / m;
+					o.glare_g = env.sun_color.y / m;
+					o.glare_b = env.sun_color.z / m;
+				}
+				// heat shimmer over a sunny, high-sun day: the far field boils by ~0.04 mrad
+				const float heat = clampr((elevation - 0.25f) / 0.5f, 0.f, 1.f) * sun;
+				o.mirage = 4e-5f * heat / pixel;
+				o.time = Device.fTimeGlobal;
+			}
+		}
+
 		static const bool debug = getenv("XR_SCOPE_DEBUG") != nullptr;
 		static u32 s_calls = 0; // the scope pass runs on every other frame number
 		if (debug && ++s_calls % 30 == 0)
-			Msg("* [SVP] optics: x%.2f objective %.0f mm exit pupil %.1f mm, lum %.4f (%.3g cd/m2) eye pupil %.1f mm, light %.2f, target %.1f m focus %.1f m, coc/diopter %.1f px",
-				k, objective, exit_pupil, g.lum, cd, g.pupil, o.light, g.target, g.inv_focus > 0.f ? 1.f / g.inv_focus : -1.f, o.coc_scale);
-		xrvk::scope_optics(HW.pContext, view->pSurface, o.dof ? position->pSurface : nullptr, o);
+			Msg("* [SVP] optics: x%.2f objective %.0f mm exit pupil %.1f mm, lum %.4f (%.3g cd/m2) eye pupil %.1f mm, light %.2f, target %.1f m focus %.1f m, coc/diopter %.1f px; eye %.2f %.2f mm shadow %.2f %.2f ring %.2f smear %.1f %.1f px; parallax %.2f %.2f px/D; glare %.3f %.3f sun %.2f %.2f; mirage %.2f px",
+				k, objective, exit_pupil, g.lum, cd, g.pupil, o.light, g.target, g.inv_focus > 0.f ? 1.f / g.inv_focus : -1.f, o.coc_scale,
+				g.eye.x, g.eye.y, o.shadow_x, o.shadow_y, o.ring, o.smear_x, o.smear_y, o.parallax_x, o.parallax_y, o.veil, o.halo, o.sun_u, o.sun_v, o.mirage);
+		xrvk::scope_optics(HW.pContext, view->pSurface, want_depth && g.depth_ok && position ? position->pSurface : nullptr, o);
 	}
 } // namespace scope_optics
+
+extern int ps_r__scope_true_mag;
+// The vertical minify of the largest lens, smoothed: it changes while the weapon is raised to the eye. 1 = off/unknown.
+static float scope_true_mag_minify()
+{
+	static float s_minify = 1.f, s_time = -100.f;
+	const float dt = Device.fTimeGlobal - s_time;
+	s_time = Device.fTimeGlobal;
+	const svp_lens_info& lens = g_svp_lens;
+	if (!ps_r__scope_true_mag || lens.minify_v <= 1.f || Device.dwFrame - lens.frame > 4)
+		return s_minify = 1.f;
+	const float want = clampr(lens.minify_v, 1.f, 20.f);
+	s_minify = dt > 1.f || s_minify <= 1.f ? want : s_minify + (want - s_minify) * (1.f - expf(-dt / 0.15f));
+	return s_minify;
+}
 
 // vid_restart and shutdown: the readback copies belong to the device
 void scope_optics_release()
@@ -707,16 +842,22 @@ bool CRender::RenderScopePass()
 
 	// same camera and aspect, narrower field of view (CCameraManager builds the stock scope frame the same way)
 	const float k = tanf(deg2rad(fov) * 0.5f) / tanf(deg2rad(scope_fov) * 0.5f);
+	// r__scope_true_mag: the lens draws the whole view in a small disc and so takes the magnification back; a view
+	// narrower by that much shows the target k times larger than the eye sees it, as a real scope does
+	const float lens_minify = scope_true_mag_minify();
+	const float view_fov = lens_minify > 1.f ? rad2deg(2.f * atanf(tanf(deg2rad(scope_fov) * 0.5f) / lens_minify)) : scope_fov;
+	const float view_k = tanf(deg2rad(fov) * 0.5f) / tanf(deg2rad(view_fov) * 0.5f);
 	// once per zoom change, not every few seconds of aiming
 	static float s_logged_scope_fov = -1.f;
-	if (!fsimilar(scope_fov, s_logged_scope_fov, 0.01f))
+	if (!fsimilar(view_fov, s_logged_scope_fov, 0.05f * view_fov))
 	{
-		s_logged_scope_fov = scope_fov;
-		Msg("* [SVP] scope pass: main fov %.2f, scope fov %.2f, x%.2f", fov, scope_fov, k);
+		s_logged_scope_fov = view_fov;
+		Msg("* [SVP] scope pass: main fov %.2f, scope fov %.2f, x%.2f, drawn at fov %.2f (lens minify %.2f)", fov, scope_fov, k,
+			view_fov, lens_minify);
 	}
-	Device.mProject._11 *= k;
-	Device.mProject._22 *= k;
-	Device.fFOV = scope_fov;
+	Device.mProject._11 *= view_k;
+	Device.mProject._22 *= view_k;
+	Device.fFOV = view_fov;
 	Device.mFullTransform.mul(Device.mProject, Device.mView);
 #ifdef __linux__
 	xr_matrix_inverse4x4((float*)&Device.mInvFullTransform, (const float*)&Device.mFullTransform);
@@ -742,7 +883,7 @@ bool CRender::RenderScopePass()
 		PIX_EVENT(SVP_SCENE);
 		RenderScene();
 		RenderToTarget(rtSVP);
-		scope_optics::apply(k, scope_fov);
+		scope_optics::apply(k, view_fov);
 		// effects held back for after the upscale (lasers, native HUD) belong to the view that queued them
 		GMBase.RGraph.mapHUDNativeUi.clear();
 		GMBase.RGraph.mapDlssEffects.clear();
