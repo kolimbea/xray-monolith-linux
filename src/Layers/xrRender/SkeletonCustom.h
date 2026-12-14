@@ -329,13 +329,14 @@ public:
 	BOOL _BCL LL_GetBoneVisible(u16 bone_id)
 	{
 		VERIFY(bone_id<LL_BoneCount());
-		return visimask.is(u64(1) << bone_id);
+		return visimask.is(u64(1) << (bone_id & 63)); // & 63: what x86 shl does; BI_NONE comes from models
+		                                              // without an addon bone (UBSan, Weapon::UpdateAddonsVisibility)
 	}
 
 	const BOOL _BCL LL_GetBoneVisible(u16 bone_id) const
 	{
 		VERIFY(bone_id < LL_BoneCount());
-		return visimask.is(u64(1) << bone_id);
+		return visimask.is(u64(1) << (bone_id & 63));
 	}
 
 	void LL_SetBoneVisible(u16 bone_id, BOOL val, BOOL bRecursive);

@@ -511,7 +511,7 @@ void CKinematics::LL_SetBoneVisible(u16 bone_id, BOOL val, BOOL bRecursive)
 	VERIFY(bone_id < LL_BoneCount());
 	if (bone_id >= LL_BoneCount())
 		return;
-	u64 mask = u64(1) << bone_id;
+	u64 mask = u64(1) << (bone_id & 63); // bones past 64 share bits, as x86 shl did
 	visimask.set(mask, val);
 	if (!visimask.is(mask))
 	{
@@ -544,7 +544,7 @@ void CKinematics::LL_SetBonesVisible(u64 mask)
 	visimask.assign(0);
 	for (u32 bone_id = 0; bone_id < bones->size(); bone_id++)
 	{
-		u64 bm = u64(1) << bone_id;
+		u64 bm = u64(1) << (bone_id & 63);
 		if (mask & bm)
 		{
 			visimask.set(bm, TRUE);
