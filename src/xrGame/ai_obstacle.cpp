@@ -118,7 +118,9 @@ void ai_obstacle::compute_matrix(Fmatrix& result, const Fvector& additional)
 	Fvector last_half_size = Fvector().set(flt_max,flt_max,flt_max);
 	Fmatrix before_scale_matrix = Fidentity;
 	Fmatrix xform = m_object->XFORM();
-	Fvector* points = (Fvector*)_alloca(visible_bone_count * 8 * sizeof(Fvector));
+	// sized by bone_count: with more than 64 bones the visibility mask bits repeat (bone_id & 63), so the loop below
+	// can find more visible bones than LL_VisibleBoneCount counted and wrote past the stack buffer
+	Fvector* points = (Fvector*)_alloca(bone_count * 8 * sizeof(Fvector));
 	Fvector* I = points;
 	for (u16 i = 0; i < bone_count; ++i)
 	{
@@ -148,7 +150,12 @@ void ai_obstacle::compute_matrix(Fmatrix& result, const Fvector& additional)
 			result.transform_tiny(*I, local_points[i]);
 	}
 
-	VERIFY(visible_bone_count);
+	visible_bone_count = u16((I - points) / 8);
+	if (!visible_bone_count)
+	{
+		result.scale(0.f, 0.f, 0.f);
+		return;
+	}
 	if (visible_bone_count == 1)
 	{
 		result.mul_43(before_scale_matrix, Fmatrix().scale(last_half_size.add(additional)));

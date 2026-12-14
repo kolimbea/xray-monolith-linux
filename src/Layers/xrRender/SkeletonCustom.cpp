@@ -244,8 +244,8 @@ void CKinematics::Load(const char* N, IReader* data, u32 dwFlags)
 		L_parents.push_back(buf);
 
 		data->r(&pBone->obb, sizeof(Fobb));
-		visimask.set(u64(1) << ID, TRUE);
-		hidden_bones.set(u64(1) << ID, TRUE);
+		visimask.set(u64(1) << (ID & 63), TRUE);
+		hidden_bones.set(u64(1) << (ID & 63), TRUE);
 	}
 	std::sort(bone_map_N->begin(), bone_map_N->end(), pred_sort_N);
 	std::sort(bone_map_P->begin(), bone_map_P->end(), pred_sort_P);
@@ -481,7 +481,7 @@ void CKinematics::Depart()
 		if (count > 64)
 			Msg("ahtung !!! %d", count);
 #endif // #ifdef DEBUG
-		for (u32 b = 0; b < count; b++) { visimask.set((u64(1) << b), TRUE); hidden_bones.set((u64(1) << b), TRUE); }
+		for (u32 b = 0; b < count; b++) { visimask.set((u64(1) << (b & 63)), TRUE); hidden_bones.set((u64(1) << (b & 63)), TRUE); }
 	}
 	// visibility
 	children.insert(children.end(), children_invisible.begin(), children_invisible.end());
