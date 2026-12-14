@@ -49,6 +49,9 @@ IC void CGameVertexPathManager::setup(
 	);
 	m_evaluator = &parameters;
 	m_evaluator->m_vertex_id = _index_type(-1);
+	// is_accessible reads m_start_is_accessible: test the start against the vertex types, not against the value
+	// left from the previous search (uninitialized on the first one, UBSan: bool load of 91)
+	m_start_is_accessible = true;
 	m_start_is_accessible = is_accessible(_start_node_index);
 }
 
