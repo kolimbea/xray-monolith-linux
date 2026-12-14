@@ -3616,7 +3616,7 @@ float CWeapon::GetSecondVPFovNow() const
 }
 
 extern int ps_r__scope_pip_3dss;
-extern u32 g_scope_3dss_lens_frame, g_scope_pip_3dss_frame;
+extern u32 g_scope_3dss_lens_frame, g_scope_pip_3dss_frame, g_scope_pass_failed_frame;
 
 // r__scope_pip_3dss: a magnifying scope without a lens of its own (3DSS draws its lens from the frame) while
 // the renderer can feed that lens the scope pass. Then the main view keeps the iron sight field of view, as the
@@ -3624,7 +3624,8 @@ extern u32 g_scope_3dss_lens_frame, g_scope_pip_3dss_frame;
 bool weapon_scope_pip_3dss(const CWeapon* w)
 {
 	return ps_r__scope_pip_3dss && Device.m_SecondViewport.singleFrame && w->GetZoomType() == 0 &&
-		!w->IsSecondVPZoomPresent() && w->GetZoomFactor() > 0.f && Device.dwFrame - g_scope_3dss_lens_frame <= 8;
+		!w->IsSecondVPZoomPresent() && w->GetZoomFactor() > 0.f && Device.dwFrame - g_scope_3dss_lens_frame <= 8 &&
+		(g_scope_pass_failed_frame == 0 || Device.dwFrame - g_scope_pass_failed_frame > 600);
 }
 
 void CWeapon::UpdateSecondVP()

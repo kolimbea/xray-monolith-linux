@@ -836,7 +836,7 @@ static u32 scope_shading_rate(u32 render_h)
 }
 
 extern int ps_r__scope_pip_3dss;
-extern u32 g_scope_pip_3dss_frame;
+extern u32 g_scope_pip_3dss_frame, g_scope_pass_failed_frame;
 // r__scope_pip_3dss: the frame number the main view drawing after a scope pass for a 3DSS scope carries
 static u32 s_pip_3dss_frame = 0;
 
@@ -863,11 +863,18 @@ bool CRender::RenderScopePass()
 {
 	auto* constants = g_pGamePersistent ? g_pGamePersistent->m_pGShaderConstants : nullptr;
 	const float scope_fov = constants ? constants->hud_params.y : 0.f;
-	if (scope_fov <= 0.f || scope_fov >= 180.f || Device.fFOV <= 0.f)
+	if (!(scope_fov > 0.f && scope_fov < 180.f) || !(Device.fFOV > 0.f))
+	{
+		g_scope_pass_failed_frame = Device.dwFrame;
 		return false;
+	}
 	const u32 w = dlss::RenderWidth(), h = dlss::RenderHeight();
 	if (!svp_rts.Matches(Target, w, h, 1.f) && !svp_rts.Build(Target, w, h, 1.f))
+	{
+		// the game then gives the main view its stock zoom back (weapon_scope_pip_3dss)
+		g_scope_pass_failed_frame = Device.dwFrame;
 		return false;
+	}
 
 	auto& vp = Device.m_SecondViewport;
 	const Fmatrix project = Device.mProject, full = Device.mFullTransform, inv_full = Device.mInvFullTransform;

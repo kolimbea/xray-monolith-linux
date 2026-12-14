@@ -486,6 +486,7 @@ extern float g_scope_objective_mm; // defined by the renderer (xrRender_console.
 extern Fvector g_scope_aim_dir;
 bool weapon_scope_pip_3dss(const CWeapon* w); // Weapon.cpp
 extern u32 g_scope_aim_frame;
+extern u32 g_scope_3dss_lens_frame;
 static float scope_objective_mm(CWeapon* weapon)
 {
 	static const struct
@@ -534,6 +535,20 @@ static Fvector2 scope_hold_sway(CActor* actor, float dt)
 {
 	static float s_weight = 0.f, s_phase = 0.f, s_pulse = 0.f;
 	CWeapon* weapon = smart_cast<CWeapon*>(actor->inventory().ActiveItem());
+	// a new weapon must show its own 3DSS lens before it runs as PiP (the stamp is of the last weapon's lens)
+	static u16 s_weapon_id = u16(-1);
+	const u16 weapon_id = weapon ? weapon->ID() : u16(-1);
+	if (weapon_id != s_weapon_id)
+	{
+		s_weapon_id = weapon_id;
+		g_scope_3dss_lens_frame = 0;
+	}
+	// a gap in the calls (a vehicle, a level load): start over, not a jump of the weapon
+	static u32 s_last_frame = 0;
+	const bool resumed = Device.dwFrame - s_last_frame > 4;
+	s_last_frame = Device.dwFrame;
+	if (resumed)
+		s_weight = 0.f;
 	g_scope_objective_mm = weapon && weapon->IsZoomed() ? scope_objective_mm(weapon) : 0.f;
 	if (weapon && weapon->IsZoomed() && (weapon->IsSecondVPZoomPresent() || weapon_scope_pip_3dss(weapon)))
 	{
@@ -557,7 +572,7 @@ static Fvector2 scope_hold_sway(CActor* actor, float dt)
 	static float s_lag_h = 0.f, s_lag_p = 0.f, s_yaw = 0.f, s_pitch = 0.f;
 	CCameraBase* eye = actor->cam_FirstEye();
 	const float yaw = eye->yaw, pitch = eye->pitch;
-	if (s_weight < 1e-3f || dt <= 0.f || dt > 0.25f)
+	if (resumed || s_weight < 1e-3f || dt <= 0.f || dt > 0.25f)
 		s_lag_h = s_lag_p = 0.f;
 	else
 	{

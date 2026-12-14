@@ -473,7 +473,8 @@ void CActor::IR_OnMouseMove(int dx, int dy)
 	// through a scope drawn as PiP the eye sees the scope's field, not the main view's: turn as slowly as
 	// the zoomed main view stock turned
 	float fov = C->f_fov;
-	if (Device.dwFrame - g_scope_eye_fov_frame <= 4 && g_scope_eye_fov > 0.f)
+	CWeapon* aimed = smart_cast<CWeapon*>(inventory().ActiveItem());
+	if (aimed && aimed->IsZoomed() && Device.dwFrame - g_scope_eye_fov_frame <= 4 && g_scope_eye_fov > 0.f)
 		fov = _min(fov, g_scope_eye_fov);
     float scale = (fov / g_fov) * (psMouseSens * sens_multiple) * psMouseSensScale / 50.f / LookFactor;
 	if (dx)

@@ -228,6 +228,22 @@ extern int ps_r__scope_pip_3dss;
 extern u32 g_scope_3dss_lens_frame;
 bool scope_pip_3dss_inputs(ID3DBaseTexture* twins[3]); // r4_R_render.cpp
 
+template <class Items>
+static bool lens_reads_frame(const Items& items)
+{
+	for (const auto& item : items)
+	{
+		if (!item.pSE)
+			continue;
+		for (const auto& pass : item.pSE->passes)
+			if (pass->T)
+				for (const auto& texture : *pass->T)
+					if (texture.second && texture.second->cName == "$user$generic_temp")
+						return true;
+	}
+	return false;
+}
+
 void CRenderTarget::phase_3DSSReticle()
 {
 	HW.pContext->CopyResource(rt_Generic_2->pTexture->surface_peek(), RImplementation.Target->rt_Position->pTexture->surface_peek());
@@ -250,8 +266,10 @@ void CRenderTarget::phase_3DSSReticle()
 	if (!Device.m_SecondViewport.IsSVPFrame())
 	{
 		const auto& graph = RImplementation.GMBase.RGraph;
+		// only lenses that magnify the frame behind them (riflescopes): reflex sights draw a dot on their glass and
+		// need no scope pass
 		if (ps_r__scope_pip_3dss && !RImplementation.o.dx10_msaa &&
-			(!graph.mapScopeHUDSorted.empty() || !graph.mapScopeCamAttachedSorted.empty()))
+			(lens_reads_frame(graph.mapScopeHUDSorted) || lens_reads_frame(graph.mapScopeCamAttachedSorted)))
 			g_scope_3dss_lens_frame = Device.dwFrame;
 		ID3DBaseTexture* twins[3];
 		if (scope_pip_3dss_inputs(twins))

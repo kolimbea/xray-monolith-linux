@@ -618,6 +618,8 @@ int ps_r__scope_axis = 0; // r__scope_axis: the scope view looks along that dire
 // inputs); xrGame sets g_scope_pip_3dss_frame while it runs such a scope that way.
 int ps_r__scope_pip_3dss = 0;
 u32 g_scope_3dss_lens_frame = 0, g_scope_pip_3dss_frame = 0;
+// the last frame the scope pass could not run (no targets: VRAM; bad field of view): the game zooms as stock then
+u32 g_scope_pass_failed_frame = 0;
 // The field of view seen through the scope lens (degrees) and the frame it was set on, for the mouse (xrGame)
 float g_scope_eye_fov = 0.f;
 u32 g_scope_eye_fov_frame = 0;
