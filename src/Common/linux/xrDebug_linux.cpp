@@ -194,7 +194,9 @@ void xrDebug::gather_info(const char* expression, const char* description, const
 
 void xrDebug::do_exit(const std::string& message)
 {
-	xrLogger::FlushLog();
+	// written out now: FlushLog only asks the log thread, and _exit below (or right away with XR_NO_MSGBOX) came
+	// first, so "check your log file" pointed at a log without the shader compiler's error
+	xrLogger::CloseLog();
 	MessageBox(NULL, message.c_str(), "Error", MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
 	_exit(1);
 }
@@ -236,7 +238,7 @@ void xrDebug::backend(const char* expression, const char* description, const cha
 	if (handler)
 		handler();
 
-	xrLogger::FlushLog();
+	xrLogger::CloseLog(); // the crash report copies the log file: everything queued must be in it
 	save_crash_log();
 	MessageBox(NULL, assertion_info, "Fatal Error", MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
 
