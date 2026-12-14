@@ -566,6 +566,26 @@ void CResourceManager::Evict()
 // the GPU has memory to spare, textures are uploaded ahead of use, up to 1 ms of each frame, oldest first
 // in name order: first sight no longer waits or pops in, and the host copies are freed. Uploads stop at 75 %
 // of the driver's VRAM budget (r__tex_promote_vram) so the game's own allocations never spill into system memory.
+#if defined(USE_DX11) && defined(__linux__)
+#include <malloc.h>
+// Free system memory in MB (MemAvailable), or -1 when unknown
+static long long system_available_mb()
+{
+	FILE* f = fopen("/proc/meminfo", "r");
+	if (!f)
+		return -1;
+	char line[128];
+	long long kb = -1;
+	while (fgets(line, sizeof(line), f))
+		if (sscanf(line, "MemAvailable: %lld kB", &kb) == 1)
+			break;
+	fclose(f);
+	return kb < 0 ? -1 : kb / 1024;
+}
+#endif
+
+extern int ps_r__tex_staging_low_ram_mb;
+
 void CResourceManager::PromoteStagedTextures()
 {
 #if defined(USE_DX11)
@@ -577,10 +597,60 @@ void CResourceManager::PromoteStagedTextures()
 		no_adapter = true;
 	if (no_adapter)
 		return;
+	// VRAM is full, so staged textures stay in system memory (GAMMA on a 4 GB card: 6.4 GB in 2200 of them). When
+	// system memory runs low too (below r__tex_staging_low_ram_mb free), drop the copies of the ones not drawn for
+	// r__tex_evict_age_frames: a later Apply loads them from disk again (apply_load), as after an eviction.
+	auto drop_idle_staged = [this]()
+	{
+#if defined(__linux__)
+		if (!ps_r__tex_staging_low_ram_mb)
+			return;
+		static u32 last_check = 0;
+		const u32 frame = RDEVICE.dwFrame;
+		if (frame >= last_check && frame - last_check < 300) // dwFrame starts again at a level load
+			return;
+		last_check = frame;
+		const long long avail = system_available_mb();
+		if (avail < 0 || avail >= ps_r__tex_staging_low_ram_mb)
+			return;
+		const u32 max_age = u32(ps_r__tex_evict_age_frames);
+		u64 freed = 0;
+		u32 dropped = 0;
+		creationGuard.Enter();
+		for (auto& it : m_textures)
+		{
+			CTexture* tex = it.second;
+			if (!tex || !tex->flags.bLoadedAsStaging || tex->flags.bLoading || tex->flags.bUser || tex->bNoEvict ||
+				!tex->pSurface || frame - tex->dwLastUsedFrame < max_age)
+				continue;
+			LPCSTR name = it.first;
+			if (strstr(name, "$user$") || strstr(name, "$null") || !strncmp(name, "ui\\", 3) || !strncmp(name, "ui/", 3))
+				continue;
+			freed += tex->flags.MemoryUsage;
+			++dropped;
+			tex->Unload();
+			// enough for now: the next check sees the new free memory
+			if (avail + (long long)(freed >> 20) >= ps_r__tex_staging_low_ram_mb + 512)
+				break;
+		}
+		creationGuard.Leave();
+		// the copies were malloc'd among other blocks: hand the freed pages back to the system
+		if (dropped)
+		{
+			malloc_trim(0);
+			Msg("* textures: system memory low (%lld MB free), dropped %u idle staged textures (%llu MB)", avail,
+				dropped, (unsigned long long)(freed >> 20));
+		}
+#endif
+	};
 	DXGI_QUERY_VIDEO_MEMORY_INFO local = {};
-	if (FAILED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local)) || !local.Budget ||
-		local.CurrentUsage * 100 >= local.Budget * UINT64(ps_r__tex_promote_vram))
+	if (FAILED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local)) || !local.Budget)
 		return;
+	if (local.CurrentUsage * 100 >= local.Budget * UINT64(ps_r__tex_promote_vram))
+	{
+		drop_idle_staged();
+		return;
+	}
 
 	static xr_string cursor;
 	const auto start = std::chrono::steady_clock::now();
