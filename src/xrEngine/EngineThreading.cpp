@@ -22,6 +22,12 @@ void XRay::Engine::GameThreadStarting(u32 frame) { g_game_frame_started.store(fr
 
 void XRay::Engine::WaitGameThreadBody()
 {
+	// a machine where the game thread keeps missing the deadline would lose 100 ms on every aimed frame: after a
+	// few timeouts the scope pass stops waiting (the once-per-frame guards may then see two frame numbers, as before
+	// the wait existed)
+	static std::atomic<u32> s_timeouts{0};
+	if (s_timeouts.load(std::memory_order_relaxed) >= 3)
+		return;
 	const u32 frame = g_game_frame_started.load(std::memory_order_acquire);
 	if (frame == u32(-1) || g_game_frame_done.load(std::memory_order_acquire) == frame)
 		return;
@@ -32,10 +38,9 @@ void XRay::Engine::WaitGameThreadBody()
 	{
 		if (std::chrono::steady_clock::now() > deadline)
 		{
-			// counted, so that a machine where it happens every aimed frame shows it in its log
-			static u32 timeouts = 0;
-			if (timeouts++ % 100 == 0)
-				Msg("! [SVP] the game thread took over 100 ms: the scope pass went on without it (%u times)", timeouts);
+			const u32 timeouts = s_timeouts.fetch_add(1, std::memory_order_relaxed) + 1;
+			Msg("! [SVP] the game thread took over 100 ms: the scope pass went on without it (%u times%s)", timeouts,
+				timeouts >= 3 ? ", no longer waiting" : "");
 			return;
 		}
 		std::this_thread::yield();

@@ -238,7 +238,8 @@ static bool lens_reads_frame(const Items& items)
 		for (const auto& pass : item.pSE->passes)
 			if (pass->T)
 				for (const auto& texture : *pass->T)
-					if (texture.second && texture.second->cName == "$user$generic_temp")
+					if (texture.second && (texture.second->cName == "$user$generic_temp" ||
+											  texture.second->cName == "$user$scene_final")) // SSS 24's lens configs
 						return true;
 	}
 	return false;

@@ -3588,6 +3588,9 @@ float CWeapon::GetSecondVPFov() const
 	return GetSecondVPZoomFactor() * g_fov;
 }
 
+extern int ps_r__scope_pip_3dss;
+extern u32 g_scope_3dss_lens_frame, g_scope_pip_3dss_frame, g_scope_pass_failed_frame;
+
 // r__true_pip: the zoom wheel of a lens scope magnifies the scope view alone. Stock Monolith narrows the main
 // camera instead and leaves the lens at its fixed scope_lense_fov, so the whole screen zooms. With the scope
 // drawn in the frame itself the main view now stays at the lowest magnification and the wheel's zoom goes to
@@ -3595,7 +3598,8 @@ float CWeapon::GetSecondVPFov() const
 bool CWeapon::WheelZoomsScopeOnly() const
 {
 	return Device.m_SecondViewport.singleFrame && m_bHandleZoomParameters && m_zoom_params.m_bUseDynamicZoom &&
-		m_zoomtype == 0 && IsSecondVPZoomPresent() && IsScopeAttached();
+		m_zoomtype == 0 && IsSecondVPZoomPresent() && IsScopeAttached() &&
+		(g_scope_pass_failed_frame == 0 || Device.dwFrame - g_scope_pass_failed_frame > 600); // no scope pass: stock zoom
 }
 
 bool weapon_scope_pip_3dss(const CWeapon* w); // below
@@ -3615,8 +3619,6 @@ float CWeapon::GetSecondVPFovNow() const
 	return atanf(tanf(lens * half) * tanf(now * half) / tanf(widest * half)) / half;
 }
 
-extern int ps_r__scope_pip_3dss;
-extern u32 g_scope_3dss_lens_frame, g_scope_pip_3dss_frame, g_scope_pass_failed_frame;
 
 // r__scope_pip_3dss: a magnifying scope without a lens of its own (3DSS draws its lens from the frame) while
 // the renderer can feed that lens the scope pass. Then the main view keeps the iron sight field of view, as the
