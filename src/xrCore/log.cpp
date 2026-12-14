@@ -203,12 +203,19 @@ void xrLogger::SimpleMessage(LPCSTR Message, u32 MessageSize /*= 0*/)
 		msgToLog = c + "[" + timeInHMSMMM() + "] " + t;
 	}
 
-	xrCriticalSectionGuard guard(&logDataGuard);
-	if (bIsAlive)
+	bool queued = false;
 	{
-		logData->emplace(LogRecord(msgToLog.c_str(), (u32)msgToLog.size()));
-		UnpauseLogging();
+		xrCriticalSectionGuard guard(&logDataGuard);
+		if (bIsAlive)
+		{
+			logData->emplace(LogRecord(msgToLog.c_str(), (u32)msgToLog.size()));
+			queued = true;
+		}
 	}
+	// outside logDataGuard: in immediate mode this prints and takes LogPrintGuard(), which the log thread holds while
+	// it takes logDataGuard
+	if (queued)
+		UnpauseLogging();
 	
 }
 
@@ -356,6 +363,8 @@ void xrLogger::InternalPrintRecord()
 
 	{
 		xrCriticalSectionGuard g(&logDataGuard);
+		if (logData->empty()) // another thread took the record between the caller's check and here
+			return;
 		theRecord = logData->front();
 		logData->pop();
 	}
@@ -413,8 +422,19 @@ void xrLogger::InternalPrintRecord()
 	}
 }
 
+// The log thread, InternalCloseLog and immediate mode (after a crash) all print; the file writer, tempLogData and
+// the record order are not thread safe, so one thread prints at a time (recursive: a log callback may log).
+// Made on first use (xr_alloc is not ready during static init) and never destroyed: the log thread may still
+// print while static destructors run at exit.
+static xrCriticalSection& LogPrintGuard()
+{
+	static xrCriticalSection* guard = new xrCriticalSection;
+	return *guard;
+}
+
 void xrLogger::InternalPrintAllRecords()
 {
+	xrCriticalSectionGuard printGuard(LogPrintGuard());
 	while (true)
 	{
 		{
@@ -441,7 +461,8 @@ void xrLogger::LogThreadEntry()
 	{
 		if (!bIsAlive)
 		{
-			CloseHandle(hLogThread);
+			// hLogThread stays open: InternalCloseLog sets it once more to wake this thread, possibly after it
+			// returned (on Linux the event is freed memory once closed); the process is exiting anyway
 			return;
 		}
 		
