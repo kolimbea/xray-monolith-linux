@@ -201,13 +201,8 @@ namespace xrvk
             c->features.imageCubeArray ? view(tc->img, VK_IMAGE_VIEW_TYPE_CUBE_ARRAY, 6) : VK_NULL_HANDLE;
         null.views[VK_IMAGE_VIEW_TYPE_3D] = view(t3->img, VK_IMAGE_VIEW_TYPE_3D, 1);
         null.ms_view = view(tm->img, VK_IMAGE_VIEW_TYPE_2D, 1);
-        {
-            // the multisampled one cannot be uploaded: clear it
-            std::lock_guard<std::mutex> g(c->upload_lock);
-            const VkClearColorValue cv{};
-            const VkImageSubresourceRange r{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            vkCmdClearColorImage(c->upload_cmd(), tm->img.image, VK_IMAGE_LAYOUT_GENERAL, &cv, 1, &r);
-        }
+        // the multisampled one cannot be uploaded: as a render target create_texture2d already cleared it to zero
+        // (a second clear here was a write-after-write hazard, sync validation)
         std::vector<uint8_t> zero_bytes(65536, 0);
         D3D11_BUFFER_DESC bd{65536, D3D11_USAGE_DEFAULT,
                              D3D11_BIND_VERTEX_BUFFER | D3D11_BIND_INDEX_BUFFER | D3D11_BIND_CONSTANT_BUFFER | D3D11_BIND_SHADER_RESOURCE |
