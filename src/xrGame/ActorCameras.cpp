@@ -10,6 +10,8 @@
 
 #include "Weapon.h"
 #include "ActorCondition.h"
+#include "xr_level_controller.h"
+#include "../xrEngine/xr_input.h"
 #include "Inventory.h"
 
 //#include "SleepEffector.h"
@@ -481,6 +483,9 @@ float firstPersonDeathHeadScale = 3.f;
 // 0 = unknown, the renderer then estimates it from the magnification. GAMMA's configs carry no optics data: the
 // real scopes behind its sections (published specs), matched in the scope's and the weapon's section names.
 extern float g_scope_objective_mm; // defined by the renderer (xrRender_console.cpp), which reads it
+extern Fvector g_scope_aim_dir;
+bool weapon_scope_pip_3dss(const CWeapon* w); // Weapon.cpp
+extern u32 g_scope_aim_frame;
 static float scope_objective_mm(CWeapon* weapon)
 {
 	static const struct
@@ -521,18 +526,24 @@ static float scope_objective_mm(CWeapon* weapon)
 
 // g_scope_breath: a rifle held by hand is never still. Breathing lifts and lowers it (a 4 s cycle with the natural
 // pause after the exhale, when shooters take the shot), the pulse knocks it, the muscles tremble; standing more than
-// crouching, much more while walking or out of breath. Applied to the first person camera while aimed through a
-// scope, so the shot goes where the reticle wanders and a real magnification (r__scope_true_mag) magnifies it.
-// Angles in radians: standing ~1 mrad of breath, ~0.4 mrad of tremor, 0.1 mrad of pulse.
+// crouching, much more while walking or out of breath.
+// Applied to the weapon model (player_hud), not the camera.
 int g_scope_breath = 0;
+Fvector2 g_hud_sway = {0.f, 0.f}; // yaw, pitch of the weapon model off the camera, radians (player_hud.cpp)
 static Fvector2 scope_hold_sway(CActor* actor, float dt)
 {
 	static float s_weight = 0.f, s_phase = 0.f, s_pulse = 0.f;
 	CWeapon* weapon = smart_cast<CWeapon*>(actor->inventory().ActiveItem());
 	g_scope_objective_mm = weapon && weapon->IsZoomed() ? scope_objective_mm(weapon) : 0.f;
+	if (weapon && weapon->IsZoomed() && (weapon->IsSecondVPZoomPresent() || weapon_scope_pip_3dss(weapon)))
+	{
+		// where the shot goes: the barrel's axis with g_aimpos_zoom on, the screen centre otherwise
+		g_scope_aim_dir = weapon->GetPick().defs.dir;
+		g_scope_aim_frame = Device.dwFrame;
+	}
 	// 3DSS scopes built into a weapon have no scope addon status: a second viewport lens marks them
-	const bool aimed = g_scope_breath && weapon && weapon->IsZoomed() &&
-		(weapon->IsScopeAttached() || weapon->IsSecondVPZoomPresent());
+	// any aimed weapon: iron sights, red dots and scopes alike
+	const bool aimed = g_scope_breath && weapon && weapon->IsZoomed();
 	static const bool debug = getenv("XR_SCOPE_DEBUG") != nullptr;
 	static u32 s_calls = 0;
 	const bool log_now = debug && ++s_calls % 30 == 0;
@@ -540,15 +551,66 @@ static Fvector2 scope_hold_sway(CActor* actor, float dt)
 		Msg("* [scope] hold: off (breath %d weapon %d zoomed %d scope %d lens %d)", g_scope_breath, weapon != nullptr,
 			weapon && weapon->IsZoomed(), weapon && weapon->IsScopeAttached(), weapon && weapon->IsSecondVPZoomPresent());
 	s_weight += ((aimed ? 1.f : 0.f) - s_weight) * (1.f - expf(-dt / 0.4f));
+	// the rifle's inertia: it follows a turn of the head late, so a red dot or reticle trails behind the turn and
+	// settles back. Its own angle in the camera's frame (setHPB: h = -yaw, p = -pitch) keeps what the camera turned
+	// and relaxes in tau, longer for a heavier weapon (an SMG ~40 ms, a 6 kg rifle ~70 ms)
+	static float s_lag_h = 0.f, s_lag_p = 0.f, s_yaw = 0.f, s_pitch = 0.f;
+	CCameraBase* eye = actor->cam_FirstEye();
+	const float yaw = eye->yaw, pitch = eye->pitch;
+	if (s_weight < 1e-3f || dt <= 0.f || dt > 0.25f)
+		s_lag_h = s_lag_p = 0.f;
+	else
+	{
+		const float tau = 0.025f + 0.008f * clampr(weapon ? weapon->Weight() : 3.f, 0.5f, 12.f);
+		const float keep = expf(-dt / tau);
+		s_lag_h = (s_lag_h + angle_difference_signed(yaw, s_yaw)) * keep;
+		s_lag_p = (s_lag_p + angle_difference_signed(pitch, s_pitch)) * keep;
+		const float lag = _sqrt(s_lag_h * s_lag_h + s_lag_p * s_lag_p), most = 0.06f;
+		if (lag > most)
+			s_lag_h *= most / lag, s_lag_p *= most / lag;
+	}
+	s_yaw = yaw;
+	s_pitch = pitch;
 	if (s_weight < 1e-3f)
 		return {0.f, 0.f};
 	const u32 state = actor->MovingState();
 	float stance = (state & mcCrouch) ? ((state & mcAccel) ? 0.45f : 0.6f) : 1.f;
 	if (state & (mcFwd | mcBack | mcLStrafe | mcRStrafe))
 		stance *= 2.f;
-	const float tired = 1.f + 1.5f * (1.f - clampr(actor->conditions().GetPower(), 0.f, 1.f));
-	// faster breathing and heart when tired
-	s_phase = fmodf(s_phase + dt * (0.7f + 0.3f * tired) / 4.f, 1.f);
+	const float power = clampr(actor->conditions().GetPower(), 0.f, 1.f);
+	float tired = 1.f + 1.5f * (1.f - power);
+	// holding the breath (the walk key, Shift, while aimed): the chest stops for a few seconds, less when out of
+	// breath; then the muscles shake more and more, and past the limit the shooter must breathe and gasps a while
+	static float s_held = 0.f, s_gasp = 0.f, s_still = 0.f;
+	bool key = false;
+	for (int i = 0; i < 2; ++i)
+	{
+		const int dik = get_action_dik(kACCEL, i);
+		key = key || (dik && pInput->iGetAsyncKeyState(dik));
+	}
+	const float limit = 4.f + 5.f * power; // seconds
+	const bool holding = key && s_gasp <= 0.f && s_weight > 0.5f;
+	if (holding)
+	{
+		s_held += dt;
+		if (s_held > limit + 2.f) // can't any longer
+		{
+			s_gasp = 3.f + 2.f * (1.f - power);
+			s_held = limit;
+		}
+	}
+	else
+	{
+		s_held = _max(0.f, s_held - dt * 0.8f);
+		s_gasp = _max(0.f, s_gasp - dt);
+	}
+	s_still += ((holding ? 1.f : 0.f) - s_still) * (1.f - expf(-dt / 0.5f));
+	const float strain = holding ? clampr((s_held - 0.6f * limit) / (0.4f * limit + 2.f), 0.f, 1.f) : 0.f;
+	if (s_gasp > 0.f)
+		tired += 1.f;
+	// faster breathing and heart when tired; the breath stands still while held
+	if (!holding)
+		s_phase = fmodf(s_phase + dt * (0.7f + 0.3f * tired) / 4.f, 1.f);
 	s_pulse = fmodf(s_pulse + dt * 1.2f * (0.8f + 0.2f * tired), 1.f);
 	const float p = s_phase * 4.f; // seconds into a 4 s cycle
 	auto smooth = [](float x) { x = clampr(x, 0.f, 1.f); return x * x * (3.f - 2.f * x); };
@@ -559,10 +621,15 @@ static Fvector2 scope_hold_sway(CActor* actor, float dt)
 	const float tremor_y = 0.5f * sinf(t * 3.77f + 0.5f) + 0.3f * sinf(t * 9.1f + 2.5f) + 0.2f * sinf(t * 16.6f);
 	const float k = stance * tired * s_weight;
 	if (log_now)
-		Msg("* [scope] hold: weight %.2f stance %.2f tired %.2f breath %.2f beat %.2f objective %.0f mm", s_weight, stance,
-			tired, breath, beat, g_scope_objective_mm);
-	return {k * (0.3e-3f * (breath - 0.5f) + 0.4e-3f * tremor_y),
-		k * (0.9e-3f * (breath - 0.5f) + 0.4e-3f * tremor_p) + tired * s_weight * 0.1e-3f * beat};
+		Msg("* [scope] hold: weight %.2f stance %.2f tired %.2f breath %.2f beat %.2f objective %.0f mm lag %.1f %.1f mrad, "
+			"held %.1f of %.1f s gasp %.1f", s_weight, stance, tired, breath, beat, g_scope_objective_mm, 1000.f * s_lag_h,
+			1000.f * s_lag_p, s_held, limit, s_gasp);
+	// standing unsupported, an average shooter's hold wanders a few mrad (10-20 MOA), breathing mostly up and down
+	const float chest = 1.f - s_still;									  // breathing left
+	const float shake = (1.f - 0.5f * s_still) * (1.f + 2.5f * strain * strain); // held: steadier, then shaking
+	return {k * (0.8e-3f * (breath - 0.5f) * chest + 1.0e-3f * tremor_y * shake) + s_weight * s_lag_h,
+		k * (2.4e-3f * (breath - 0.5f) * chest + 1.0e-3f * tremor_p * shake) + tired * s_weight * 0.3e-3f * beat +
+			s_weight * s_lag_p};
 }
 
 void CActor::cam_Update(float dt, float fFOV)
@@ -676,9 +743,9 @@ void CActor::cam_Update(float dt, float fFOV)
 
 	if (this == Level().CurrentControlEntity())
 	{
-		const Fvector2 sway = scope_hold_sway(this, dt);
-		dangle.x += sway.y;
-		dangle.y += sway.x;
+		// the rifle sways, not the head: player_hud turns the weapon model by it (sights, lenses and, with
+		// g_aimpos_zoom on, the shot follow the barrel), the world seen beside it stays still
+		g_hud_sway = scope_hold_sway(this, dt);
 	}
 
 	CCameraBase* C = cam_Active();

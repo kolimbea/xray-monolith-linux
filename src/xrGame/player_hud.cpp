@@ -1670,6 +1670,8 @@ void player_hud::update_ik_shoulder_reference(const Fmatrix& camera)
 	}
 }
 
+extern Fvector2 g_hud_sway;
+
 void player_hud::update(const Fmatrix& cam_trans)
 {
 	update_bare_hands();
@@ -1828,6 +1830,13 @@ void player_hud::update(const Fmatrix& cam_trans)
 	m_attach_offset_2.setHPB(m2rot.x, m2rot.y, m2rot.z);
 	m_attach_offset_2.translate_over(m2pos);
 
+	// g_scope_breath: the hold's sway turns the weapon about the eye (ActorCameras.cpp)
+	if (!fis_zero(g_hud_sway.x) || !fis_zero(g_hud_sway.y))
+	{
+		Fmatrix sway;
+		sway.setHPB(g_hud_sway.x, g_hud_sway.y, 0.f);
+		trans.mulB_43(sway);
+	}
 	m_transform_prev = m_transform;
 	m_transform.mul(trans, m_attach_offset);
 	m_transform_2_prev = m_transform_2;

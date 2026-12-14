@@ -3598,8 +3598,12 @@ bool CWeapon::WheelZoomsScopeOnly() const
 		m_zoomtype == 0 && IsSecondVPZoomPresent() && IsScopeAttached();
 }
 
+bool weapon_scope_pip_3dss(const CWeapon* w); // below
+
 float CWeapon::GetSecondVPFovNow() const
 {
+	if (weapon_scope_pip_3dss(this)) // the field of view stock zooms the whole screen to (CActor::currentFOV)
+		return GetZoomFactor() * 0.75f;
 	const float lens = GetSecondVPZoomFactor();
 	if (!WheelZoomsScopeOnly() || !IsZoomed())
 		return lens;
@@ -3611,13 +3615,29 @@ float CWeapon::GetSecondVPFovNow() const
 	return atanf(tanf(lens * half) * tanf(now * half) / tanf(widest * half)) / half;
 }
 
+extern int ps_r__scope_pip_3dss;
+extern u32 g_scope_3dss_lens_frame, g_scope_pip_3dss_frame;
+
+// r__scope_pip_3dss: a magnifying scope without a lens of its own (3DSS draws its lens from the frame) while
+// the renderer can feed that lens the scope pass. Then the main view keeps the iron sight field of view, as the
+// eye sees beside a real scope, and the scope pass gets the field of view the whole screen used to zoom to.
+bool weapon_scope_pip_3dss(const CWeapon* w)
+{
+	return ps_r__scope_pip_3dss && Device.m_SecondViewport.singleFrame && w->GetZoomType() == 0 &&
+		!w->IsSecondVPZoomPresent() && w->GetZoomFactor() > 0.f && Device.dwFrame - g_scope_3dss_lens_frame <= 8;
+}
+
 void CWeapon::UpdateSecondVP()
 {
 	if (!(ParentIsActor() && (m_pInventory != NULL) && (m_pInventory->ActiveItem() == this)))
 		return;
 
 	CActor* pActor = smart_cast<CActor*>(H_Parent());
-	Device.m_SecondViewport.SetSVPActive(m_zoomtype == 0 && pActor->cam_Active() == pActor->cam_FirstEye() && IsSecondVPZoomPresent() && m_zoom_params.m_fZoomRotationFactor > 0.05f);
+	const bool pip_3dss = weapon_scope_pip_3dss(this);
+	Device.m_SecondViewport.SetSVPActive(m_zoomtype == 0 && pActor->cam_Active() == pActor->cam_FirstEye() &&
+		(IsSecondVPZoomPresent() || pip_3dss) && m_zoom_params.m_fZoomRotationFactor > 0.05f);
+	if (pip_3dss && IsZoomed())
+		g_scope_pip_3dss_frame = Device.dwFrame;
 }
 
 Fmatrix CWeapon::RayTransform()

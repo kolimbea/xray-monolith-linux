@@ -607,6 +607,20 @@ int ps_r__scope_dof = 0;
 float ps_r__scope_objective = 0.f;
 // The objective of the scope in use, mm, set by xrGame (ActorCameras.cpp) from its table of real scopes; 0 = unknown
 float g_scope_objective_mm = 0.f;
+// The direction the shot of the aimed scoped weapon goes, world space, set by xrGame (ActorCameras.cpp) from the
+// weapon's pick; g_scope_aim_frame = Device.dwFrame when set (0 = none). With g_aimpos_zoom on it is the barrel's axis.
+Fvector g_scope_aim_dir = {0.f, 0.f, 1.f};
+u32 g_scope_aim_frame = 0;
+int ps_r__scope_axis = 0; // r__scope_axis: the scope view looks along that direction instead of the camera's
+// r__scope_pip_3dss: true PiP for 3DSS scopes, which have no lens of their own (no scope_lense_fov). Stock, the
+// whole screen zooms and the lens shows a piece of it; here the main view stays unzoomed and the lens shows the
+// scope pass. The renderer sets g_scope_3dss_lens_frame while the main view draws 3DSS lenses (and can swap their
+// inputs); xrGame sets g_scope_pip_3dss_frame while it runs such a scope that way.
+int ps_r__scope_pip_3dss = 0;
+u32 g_scope_3dss_lens_frame = 0, g_scope_pip_3dss_frame = 0;
+// The field of view seen through the scope lens (degrees) and the frame it was set on, for the mouse (xrGame)
+float g_scope_eye_fov = 0.f;
+u32 g_scope_eye_fov_frame = 0;
 // r__true_pip: draw the scope view so narrow that the lens shows k times what the eye sees (GAMMA's lenses minify it)
 int ps_r__scope_true_mag = 0;
 // r__true_pip: the exit pupil's shadow, eye relief ring and smear when the eye leaves the axis (eye); the reticle
@@ -2236,6 +2250,8 @@ void xrRender_initconsole()
 	CMD4(CCC_Integer, "r__scope_eye", &ps_r__scope_eye, 0, 1);
 	CMD4(CCC_Integer, "r__scope_parallax", &ps_r__scope_parallax, 0, 1);
 	CMD4(CCC_Integer, "r__scope_glare", &ps_r__scope_glare, 0, 1);
+	CMD4(CCC_Integer, "r__scope_axis", &ps_r__scope_axis, 0, 1);
+	CMD4(CCC_Integer, "r__scope_pip_3dss", &ps_r__scope_pip_3dss, 0, 1);
 	CMD4(CCC_Integer, "r__scope_true_mag", &ps_r__scope_true_mag, 0, 1);
 	CMD4(CCC_Float, "r__scope_objective", &ps_r__scope_objective, 0.f, 80.f);
 	CMD4(CCC_Integer, "r__svp_show", &ps_r__svp_show, 0, 1);

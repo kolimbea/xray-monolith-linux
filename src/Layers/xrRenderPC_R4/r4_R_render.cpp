@@ -466,6 +466,11 @@ extern int ps_r__true_pip_vrs;
 extern int ps_r__scope_light, ps_r__scope_dof, ps_r__scope_eye, ps_r__scope_parallax, ps_r__scope_glare;
 extern float ps_r__scope_objective;
 extern float g_scope_objective_mm;
+extern Fvector g_scope_aim_dir;
+extern u32 g_scope_aim_frame;
+extern int ps_r__scope_axis;
+extern float g_scope_eye_fov;
+extern u32 g_scope_eye_fov_frame;
 extern Fvector4 ps_s3ds_param_3;
 
 // Riflescope optics in the scope view (xrvk::scope_optics). The eye looks through a scope as through a telescope of
@@ -610,14 +615,15 @@ namespace scope_optics
 		g.depth_full[slot] = true;
 	}
 
-	void apply(float k, float scope_fov_deg)
+	// view: the scope pass's image the lens shows. A 3DSS lens (r__scope_pip_3dss) samples it around the screen
+	// centre and draws the exit pupil's shadow itself: no shadow or ring here then.
+	void apply(float k, float scope_fov_deg, CRT* view, bool lens_3dss)
 	{
 		// night vision and thermal sights show a screen, not the scene through glass (3DSS image and reticle types)
 		const int image_type = iFloor(ps_s3ds_param_3.x + 0.5f), reticle_type = iFloor(ps_s3ds_param_3.y + 0.5f);
 		const bool any = ps_r__scope_light || ps_r__scope_dof || ps_r__scope_eye || ps_r__scope_parallax || ps_r__scope_glare;
 		if (!any || image_type != 0 || reticle_type == 6 || reticle_type == 8 || k < 1.01f)
 			return;
-		CRT* view = RImplementation.Target->rt_secondVP._get();
 		CRT* position = RImplementation.Target->rt_Position._get();
 		if (!view || !view->pSurface || !view->dwHeight)
 			return;
@@ -675,13 +681,13 @@ namespace scope_optics
 			const float off = g.eye.magnitude();
 			const float slack = _max(0.f, 0.5f * (exit_pupil - g.pupil));
 			const float shift = _max(0.f, off - slack) / (0.5f * exit_pupil);
-			o.shadow = true;
+			o.shadow = !lens_3dss;
 			o.shadow_x = off > 1e-4f ? g.eye.x / off * shift : 0.f;
 			o.shadow_y = off > 1e-4f ? g.eye.y / off * shift : 0.f;
 			o.penumbra = 0.12f;
 			// eye relief: the rifle nearer or farther than its steady place (the lens larger or smaller on screen)
 			// narrows the field to a black ring, the more the higher the magnification
-			if (lens_known)
+			if (lens_known && !lens_3dss)
 			{
 				g.lens_radius = resumed || g.lens_radius <= 0.f ? lens.radius : g.lens_radius + (lens.radius - g.lens_radius) * (1.f - expf(-dt / 1.5f));
 				const float relief = _abs(lens.radius / g.lens_radius - 1.f);
@@ -829,6 +835,30 @@ static u32 scope_shading_rate(u32 render_h)
 	return s_rate;
 }
 
+extern int ps_r__scope_pip_3dss;
+extern u32 g_scope_pip_3dss_frame;
+// r__scope_pip_3dss: the frame number the main view drawing after a scope pass for a 3DSS scope carries
+static u32 s_pip_3dss_frame = 0;
+
+// The scope pass's copies of the 3DSS lens inputs (frame, positions, heat), for the main view after it: the
+// stock targets hold the main view's, their twins keep what the scope pass wrote until its next run
+bool scope_pip_3dss_inputs(ID3DBaseTexture* twins[3])
+{
+	if (!ps_r__scope_pip_3dss || s_pip_3dss_frame != Device.dwFrame || !RImplementation.svp_rts.Built() ||
+		RImplementation.svp_rts.Swapped())
+		return false;
+	const char* names[] = {"$user$generic_temp$svp", r2_RT_generic2 "$svp", r2_RT_heat "$svp"};
+	const auto& targets = DEV->RenderTargets();
+	for (u32 i = 0; i < 3; ++i)
+	{
+		const auto it = targets.find(names[i]);
+		if (it == targets.end() || !it->second || !it->second->pSurface)
+			return false;
+		twins[i] = it->second->pSurface;
+	}
+	return true;
+}
+
 bool CRender::RenderScopePass()
 {
 	auto* constants = g_pGamePersistent ? g_pGamePersistent->m_pGShaderConstants : nullptr;
@@ -858,6 +888,50 @@ bool CRender::RenderScopePass()
 		Msg("* [SVP] scope pass: main fov %.2f, scope fov %.2f, x%.2f, drawn at fov %.2f (lens minify %.2f)", fov, scope_fov, k,
 			view_fov, lens_minify);
 	}
+	// r__scope_axis: a scope shows where it points, not where the head looks. The weapon model sways, lags behind
+	// turns and kicks on its own; the view follows the direction the shot takes (the barrel with g_aimpos_zoom on)
+	const Fmatrix view = Device.mView, inv_view = Device.mInvView;
+	const Fvector cam_dir = Device.vCameraDirection, cam_top = Device.vCameraTop, cam_right = Device.vCameraRight;
+	if (ps_r__scope_axis && Device.dwFrame - g_scope_aim_frame <= 2 && g_scope_aim_dir.square_magnitude() > 0.5f &&
+		g_scope_aim_dir.dotproduct(cam_dir) > 0.94f) // within 20 degrees: anything else is a stale or odd pick
+	{
+		Fvector dir = g_scope_aim_dir, top, right;
+		dir.normalize();
+		// the hold's sway and the weapon's inertia pass; the HUD recoil animation's kick (a few degrees within
+		// ~0.1 s, on top of the camera's own recoil) is mostly filtered out
+		static float s_yaw = 0.f, s_pitch = 0.f, s_time = 0.f;
+		const float now = Device.fTimeGlobal, dt = now - s_time;
+		s_time = now;
+		const float yaw = dir.dotproduct(cam_right), pitch = dir.dotproduct(cam_top);
+		if (dt <= 0.f || dt > 0.25f)
+			s_yaw = yaw, s_pitch = pitch;
+		else
+		{
+			const float a = 1.f - expf(-dt / 0.12f);
+			s_yaw += (yaw - s_yaw) * a;
+			s_pitch += (pitch - s_pitch) * a;
+		}
+		dir.mad(cam_dir, cam_right, s_yaw).mad(cam_top, s_pitch).normalize();
+		right.crossproduct(cam_top, dir).normalize();
+		top.crossproduct(dir, right);
+		Device.vCameraDirection = dir;
+		Device.vCameraTop = top;
+		Device.vCameraRight = right;
+		Device.mView.build_camera_dir(Device.vCameraPosition, dir, top);
+		Device.mInvView.invert(Device.mView);
+		static u32 s_axis_calls = 0;
+		if (getenv("XR_SCOPE_DEBUG") && ++s_axis_calls % 30 == 0)
+			Msg("* [SVP] scope axis off the camera by %.2f mrad (yaw %.2f, pitch %.2f)",
+				1000.f * acosf(_min(1.f, dir.dotproduct(cam_dir))), 1000.f * dir.dotproduct(cam_right),
+				1000.f * dir.dotproduct(cam_top));
+	}
+	// the field of view the eye sees through the lens, for the mouse (CActor::IR_OnMouseMove): the main view no
+	// longer zooms with true magnification or a 3DSS scope run as PiP
+	{
+		const float minify = lens_minify > 1.f ? 1.f : (g_svp_lens.minify > 1.f && Device.dwFrame - g_svp_lens.frame <= 4 ? g_svp_lens.minify : 1.f);
+		g_scope_eye_fov = rad2deg(2.f * atanf(tanf(deg2rad(view_fov) * 0.5f) * minify));
+		g_scope_eye_fov_frame = Device.dwFrame;
+	}
 	Device.mProject._11 *= view_k;
 	Device.mProject._22 *= view_k;
 	Device.fFOV = view_fov;
@@ -867,6 +941,7 @@ bool CRender::RenderScopePass()
 #else
 	D3DXMatrixInverse((D3DXMATRIX*)&Device.mInvFullTransform, 0, (D3DXMATRIX*)&Device.mFullTransform);
 #endif
+	RCache.set_xform_view(Device.mView);
 	RCache.set_xform_project(Device.mProject);
 	vp.inPass = true;
 	dlss::BeginSecondView();
@@ -886,7 +961,9 @@ bool CRender::RenderScopePass()
 		PIX_EVENT(SVP_SCENE);
 		RenderScene();
 		RenderToTarget(rtSVP);
-		scope_optics::apply(k, view_fov);
+		// a 3DSS lens reads the frame copy its pass made (phase_3DSSReticle), the others the copy above
+		const bool lens_3dss = Device.dwFrame - g_scope_pip_3dss_frame <= 2;
+		scope_optics::apply(k, view_fov, lens_3dss ? Target->rt_Generic_temp._get() : Target->rt_secondVP._get(), lens_3dss);
 		// effects held back for after the upscale (lasers, native HUD) belong to the view that queued them
 		GMBase.RGraph.mapHUDNativeUi.clear();
 		GMBase.RGraph.mapDlssEffects.clear();
@@ -899,16 +976,24 @@ bool CRender::RenderScopePass()
 	constants->hud_params.w = hud_w;
 	dlss::EndSecondView();
 	vp.inPass = false;
+	Device.mView = view;
+	Device.mInvView = inv_view;
+	Device.vCameraDirection = cam_dir;
+	Device.vCameraTop = cam_top;
+	Device.vCameraRight = cam_right;
 	Device.fFOV = fov;
 	Device.mProject = project;
 	Device.mFullTransform = full;
 	Device.mInvFullTransform = inv_full;
 	RCache.set_xform_project(Device.mProject);
+	RCache.set_xform_view(Device.mView);
 	// once-per-frame caches (light visibility, details, bones) keyed on dwFrame hold the scope view now: the
 	// main view takes the next number, as after a stock scope frame (scope N, main N + 1). The game thread runs
 	// beside the render: it finishes its frame on N first (its once-per-frame guards would otherwise see two numbers)
 	XRay::Engine::WaitGameThreadBody();
 	++Device.dwFrame;
+	// the game ran a 3DSS scope this way on the frame the scope pass drew (it does not advance during it)
+	s_pip_3dss_frame = Device.dwFrame - g_scope_pip_3dss_frame <= 2 ? Device.dwFrame : 0;
 	return true;
 }
 

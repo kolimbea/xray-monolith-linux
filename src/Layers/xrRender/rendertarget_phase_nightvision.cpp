@@ -224,6 +224,10 @@ void CRenderTarget::phase_heatvision()
 //--DSR-- HeatVision_start
 
 #if defined(USE_DX11)	//  Redotix99: for 3D Shader Based Scopes 		(sorry for using the nightvision phase file)
+extern int ps_r__scope_pip_3dss;
+extern u32 g_scope_3dss_lens_frame;
+bool scope_pip_3dss_inputs(ID3DBaseTexture* twins[3]); // r4_R_render.cpp
+
 void CRenderTarget::phase_3DSSReticle()
 {
 	HW.pContext->CopyResource(rt_Generic_2->pTexture->surface_peek(), RImplementation.Target->rt_Position->pTexture->surface_peek());
@@ -238,8 +242,27 @@ void CRenderTarget::phase_3DSSReticle()
 
 	// The lenses draw into generic0, so they read the frame from its copy: SSS 24's lens shader
 	// configs name the frame $user$scene_final, which is generic0 itself outside this pass
+	// r__scope_pip_3dss: in the main view the lenses read the scope pass's frame, positions and heat, which
+	// its own pass through here left in the scope twins of these targets (see r4_R_render.cpp)
+	ID3DBaseTexture* color = rt_Generic_temp->pSurface;
+	ID3DBaseTexture* position = rt_Generic_2->pSurface;
+	ID3DBaseTexture* heat = rt_Heat->pSurface;
+	if (!Device.m_SecondViewport.IsSVPFrame())
+	{
+		const auto& graph = RImplementation.GMBase.RGraph;
+		if (ps_r__scope_pip_3dss && !RImplementation.o.dx10_msaa &&
+			(!graph.mapScopeHUDSorted.empty() || !graph.mapScopeCamAttachedSorted.empty()))
+			g_scope_3dss_lens_frame = Device.dwFrame;
+		ID3DBaseTexture* twins[3];
+		if (scope_pip_3dss_inputs(twins))
+		{
+			color = twins[0];
+			position = twins[1];
+			heat = twins[2];
+		}
+	}
 	ScopeInputs inputs;
-	scope_inputs_begin(inputs, rt_Generic_temp->pSurface, rt_Generic_2->pSurface, rt_Heat->pSurface);
+	scope_inputs_begin(inputs, color, position, heat);
 	RImplementation.render_Reticle();
 	scope_inputs_end(inputs);
 };
