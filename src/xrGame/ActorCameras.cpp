@@ -530,6 +530,10 @@ static float scope_objective_mm(CWeapon* weapon)
 // crouching, much more while walking or out of breath.
 // Applied to the weapon model (player_hud), not the camera.
 int g_scope_breath = 0;
+// strengths for the launcher's sliders, 1 = as tuned: breathing, muscle tremor, pulse, the weapon's inertia (its lag
+// time), how long the breath can be held; 0 turns that part off
+float g_scope_sway_breath = 1.f, g_scope_sway_tremor = 1.f, g_scope_sway_pulse = 1.f, g_scope_inertia = 1.f,
+	  g_scope_hold_time = 1.f;
 Fvector2 g_hud_sway = {0.f, 0.f}; // yaw, pitch of the weapon model off the camera, radians (player_hud.cpp)
 static Fvector2 scope_hold_sway(CActor* actor, float dt)
 {
@@ -572,11 +576,11 @@ static Fvector2 scope_hold_sway(CActor* actor, float dt)
 	static float s_lag_h = 0.f, s_lag_p = 0.f, s_yaw = 0.f, s_pitch = 0.f;
 	CCameraBase* eye = actor->cam_FirstEye();
 	const float yaw = eye->yaw, pitch = eye->pitch;
-	if (resumed || s_weight < 1e-3f || dt <= 0.f || dt > 0.25f)
+	if (resumed || s_weight < 1e-3f || dt <= 0.f || dt > 0.25f || g_scope_inertia <= 0.f)
 		s_lag_h = s_lag_p = 0.f;
 	else
 	{
-		const float tau = 0.025f + 0.008f * clampr(weapon ? weapon->Weight() : 3.f, 0.5f, 12.f);
+		const float tau = g_scope_inertia * (0.025f + 0.008f * clampr(weapon ? weapon->Weight() : 3.f, 0.5f, 12.f));
 		const float keep = expf(-dt / tau);
 		s_lag_h = (s_lag_h + angle_difference_signed(yaw, s_yaw)) * keep;
 		s_lag_p = (s_lag_p + angle_difference_signed(pitch, s_pitch)) * keep;
@@ -603,8 +607,8 @@ static Fvector2 scope_hold_sway(CActor* actor, float dt)
 		const int dik = get_action_dik(kACCEL, i);
 		key = key || (dik && pInput->iGetAsyncKeyState(dik));
 	}
-	const float limit = 4.f + 5.f * power; // seconds
-	const bool holding = key && s_gasp <= 0.f && s_weight > 0.5f;
+	const float limit = (4.f + 5.f * power) * g_scope_hold_time; // seconds
+	const bool holding = key && s_gasp <= 0.f && s_weight > 0.5f && g_scope_hold_time > 0.f;
 	if (holding)
 	{
 		s_held += dt;
@@ -643,8 +647,10 @@ static Fvector2 scope_hold_sway(CActor* actor, float dt)
 	// mostly up and down
 	const float chest = 1.f - s_still;									  // breathing left
 	const float shake = (1.f - 0.5f * s_still) * (1.f + 2.5f * strain * strain); // held: steadier, then shaking
-	return {k * (0.3e-3f * (breath - 0.5f) * chest + 0.6e-3f * tremor_y * shake) + s_weight * s_lag_h,
-		k * (1.0e-3f * (breath - 0.5f) * chest + 0.6e-3f * tremor_p * shake) + tired * s_weight * 0.3e-3f * beat +
+	const float kb = k * g_scope_sway_breath, kt = k * g_scope_sway_tremor;
+	return {kb * 0.3e-3f * (breath - 0.5f) * chest + kt * 0.6e-3f * tremor_y * shake + s_weight * s_lag_h,
+		kb * 1.0e-3f * (breath - 0.5f) * chest + kt * 0.6e-3f * tremor_p * shake +
+			g_scope_sway_pulse * tired * s_weight * 0.3e-3f * beat +
 			s_weight * s_lag_p};
 }
 

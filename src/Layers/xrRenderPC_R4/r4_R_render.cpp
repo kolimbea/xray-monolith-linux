@@ -465,6 +465,7 @@ extern int ps_r__true_pip_vrs;
 #include "../../xrEngine/Environment.h"
 extern int ps_r__scope_light, ps_r__scope_dof, ps_r__scope_eye, ps_r__scope_parallax, ps_r__scope_glare;
 extern float ps_r__scope_objective;
+extern float ps_r__scope_eye_k, ps_r__scope_dof_k, ps_r__scope_glare_k;
 extern float g_scope_objective_mm;
 extern Fvector g_scope_aim_dir;
 extern u32 g_scope_aim_frame;
@@ -666,7 +667,7 @@ namespace scope_optics
 
 		// The head follows the rifle through the cheek weld, a little late: in a swing or the recoil's kick the eye
 		// leaves the axis against the turn, ~4 mm at 1 rad/s, and settles back within a quarter second
-		const Fvector2 eye_target{-lag_mm * turn.x, -lag_mm * turn.y};
+		const Fvector2 eye_target{-lag_mm * ps_r__scope_eye_k * turn.x, -lag_mm * ps_r__scope_eye_k * turn.y};
 		const float follow = 1.f - expf(-dt / 0.12f);
 		if (resumed)
 			g.eye.set(0.f, 0.f);
@@ -695,8 +696,8 @@ namespace scope_optics
 			}
 			// smear: the image runs while the eye takes it in (~1/50 s: more smeared micro corrections of the
 			// mouse read as blur, not as motion)
-			o.smear_x = turn.x * 0.02f / pixel;
-			o.smear_y = turn.y * 0.02f / pixel;
+			o.smear_x = turn.x * 0.02f * ps_r__scope_eye_k / pixel;
+			o.smear_y = turn.y * 0.02f * ps_r__scope_eye_k / pixel;
 			const float smear = _sqrt(o.smear_x * o.smear_x + o.smear_y * o.smear_y);
 			if (smear > 64.f)
 			{
@@ -716,7 +717,7 @@ namespace scope_optics
 			o.dof = true;
 			o.inv_focus = g.inv_focus;
 			o.defocus_gain = k * k;
-			o.coc_scale = aperture / k / pixel;
+			o.coc_scale = aperture / k / pixel * ps_r__scope_dof_k;
 			o.max_radius = 16.f * q;
 			o.step = _max(q, 0.5f);
 		}
@@ -762,8 +763,8 @@ namespace scope_optics
 					o.glare = true;
 					o.sun_u = sp.x * 0.5f + 0.5f;
 					o.sun_v = -sp.y * 0.5f + 0.5f;
-					o.veil = 0.06f * sun * expf(-outside / 0.1f);
-					o.halo = 0.35f * sun * expf(-outside / 0.05f);
+					o.veil = 0.06f * ps_r__scope_glare_k * sun * expf(-outside / 0.1f);
+					o.halo = 0.35f * ps_r__scope_glare_k * sun * expf(-outside / 0.05f);
 					const float m = _max(_max(env.sun_color.x, env.sun_color.y), _max(env.sun_color.z, 1e-3f));
 					o.glare_r = env.sun_color.x / m;
 					o.glare_g = env.sun_color.y / m;
@@ -771,7 +772,7 @@ namespace scope_optics
 				}
 				// heat shimmer over a sunny, high-sun day: the far field boils by ~0.04 mrad
 				const float heat = clampr((elevation - 0.25f) / 0.5f, 0.f, 1.f) * sun;
-				o.mirage = 4e-5f * heat / pixel;
+				o.mirage = 4e-5f * ps_r__scope_glare_k * heat / pixel;
 				o.time = Device.fTimeGlobal;
 			}
 		}

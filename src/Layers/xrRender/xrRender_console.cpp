@@ -605,6 +605,9 @@ int ps_r__true_pip_vrs = 1;
 int ps_r__scope_light = 0;
 int ps_r__scope_dof = 0;
 float ps_r__scope_objective = 0.f;
+// strengths of the scope effects, 1 = as measured/tuned (eye: the eye's lag and smear; dof: the blur; glare: sun veil,
+// halo and heat shimmer), for the launcher's sliders
+float ps_r__scope_eye_k = 1.f, ps_r__scope_dof_k = 1.f, ps_r__scope_glare_k = 1.f;
 // The objective of the scope in use, mm, set by xrGame (ActorCameras.cpp) from its table of real scopes; 0 = unknown
 float g_scope_objective_mm = 0.f;
 // The direction the shot of the aimed scoped weapon goes, world space, set by xrGame (ActorCameras.cpp) from the
@@ -2256,6 +2259,9 @@ void xrRender_initconsole()
 	CMD4(CCC_Integer, "r__scope_pip_3dss", &ps_r__scope_pip_3dss, 0, 1);
 	CMD4(CCC_Integer, "r__scope_true_mag", &ps_r__scope_true_mag, 0, 1);
 	CMD4(CCC_Float, "r__scope_objective", &ps_r__scope_objective, 0.f, 80.f);
+	CMD4(CCC_Float, "r__scope_eye_k", &ps_r__scope_eye_k, 0.f, 3.f);
+	CMD4(CCC_Float, "r__scope_dof_k", &ps_r__scope_dof_k, 0.f, 3.f);
+	CMD4(CCC_Float, "r__scope_glare_k", &ps_r__scope_glare_k, 0.f, 3.f);
 	CMD4(CCC_Integer, "r__svp_show", &ps_r__svp_show, 0, 1);
 	CMD3(CCC_Mask, "r__use_precompiled_shaders", &psDeviceFlags2, rsPrecompiledShaders); //Alundaio
 	CMD3(CCC_Mask, "r__enable_grass_shadow", &psDeviceFlags2, rsGrassShadow); //Alundaio
