@@ -1,4 +1,6 @@
 #include "stdafx.h"
+
+extern u32 g_scope_pip_3dss_frame; // xrRender_console.cpp
 #include "../xrRender/vrs_scope.h"
 #ifdef XR_DX12_BRIDGE
 #include "Dlss/FrameGeneration.h"
@@ -722,6 +724,15 @@ void CRenderTarget::phase_combine()
 	{
 		PIX_EVENT(phase_3DSSReticle);
 		phase_3DSSReticle(); // Redotix99: for 3D Shader Based Scopes
+	}
+	else if (scope_3D_fake_enabled && Device.m_SecondViewport.IsSVPFrame() &&
+		Device.dwFrame - g_scope_pip_3dss_frame <= 2)
+	{
+		// r__scope_pip_3dss with an upscaler: the lenses are drawn after reconstruction (phase_dlss_scope), but the
+		// scope pass is not reconstructed: keep its frame and positions in the scope twins for them, as
+		// phase_3DSSReticle does without an upscaler
+		HW.pContext->CopyResource(rt_Generic_temp->pTexture->surface_peek(), rt_Generic_0->pTexture->surface_peek());
+		HW.pContext->CopyResource(rt_Generic_2->pTexture->surface_peek(), rt_Position->pTexture->surface_peek());
 	}
 
 	//Compute blur textures

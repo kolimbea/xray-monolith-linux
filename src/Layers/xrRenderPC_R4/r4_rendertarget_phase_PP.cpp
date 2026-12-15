@@ -161,6 +161,11 @@ void CRenderTarget::phase_dlss_native_depth(float jitterX, float jitterY, bool l
 // Redotix99's 3D shader scopes at display resolution, after reconstruction.
 // The lens shaders are unchanged: their scene inputs are pointed at display-
 // resolution copies for the draw, and screen_res is already the display size.
+extern int ps_r__scope_pip_3dss;
+extern u32 g_scope_3dss_lens_frame;
+bool scope_3dss_lens_reads_frame(); // rendertarget_phase_nightvision.cpp
+bool scope_pip_3dss_inputs(ID3DBaseTexture* twins[3]); // r4_R_render.cpp
+
 void CRenderTarget::phase_dlss_scope(float jitterX, float jitterY)
 {
 	const u32 w = Device.dwWidth, h = Device.dwHeight;
@@ -200,9 +205,16 @@ void CRenderTarget::phase_dlss_scope(float jitterX, float jitterY)
 	// Reticles mark stencil 254 and cutouts test it.
 	HW.pContext->ClearDepthStencilView(HW.pBaseZB, D3D_CLEAR_STENCIL, 1.f, 0);
 
+	// r__scope_pip_3dss: the lenses read the scope pass's frame (render-sized, the lens samples it by UV); positions
+	// and heat stay the main view's at display size, as the thermal modes Load them by display pixel
+	ID3DBaseTexture* color = rt_dlss_scope_color->pSurface;
+	ID3DBaseTexture* twins[3];
+	if (!Device.m_SecondViewport.IsSVPFrame() && ps_r__scope_pip_3dss && scope_3dss_lens_reads_frame())
+		g_scope_3dss_lens_frame = Device.dwFrame;
+	if (!Device.m_SecondViewport.IsSVPFrame() && scope_pip_3dss_inputs(twins))
+		color = twins[0];
 	ScopeInputs inputs;
-	scope_inputs_begin(inputs, rt_dlss_scope_color->pSurface, rt_dlss_display_position->pSurface,
-		rt_dlss_scope_heat->pSurface);
+	scope_inputs_begin(inputs, color, rt_dlss_display_position->pSurface, rt_dlss_scope_heat->pSurface);
 
 #ifdef XR_DX12_BRIDGE
 	// Reflex sight reticles over black, for frame generation's HUD-less image.
