@@ -125,6 +125,8 @@ struct ECORE_API R_constant : public xr_resource
 	u8 components = 0;
 	// false while no stage reads the constant, which only DX10 and DX11 reflection reports
 	bool used = true;
+	// a value was written into the constant buffer at least once (the shader audit, r_shader_audit)
+	bool written = false;
 
 	R_constant_load ps;
 	R_constant_load vs;
@@ -205,6 +207,8 @@ public:
 	typedef xr_vector<cb_table_record> cb_table;
 	cb_table m_CBTable;
 #endif	//	USE_DX10
+	// a pass with this table was applied at least once (the shader audit, r_shader_audit)
+	bool drawn = false;
 private:
 	void fatal(LPCSTR s, LPCSTR name);
 

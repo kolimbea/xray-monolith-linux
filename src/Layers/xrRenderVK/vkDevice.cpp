@@ -96,20 +96,27 @@ void ID3D11Device::GetImmediateContext(ID3D11DeviceContext **ppImmediateContext)
 }
 
 // The annotation interface is answered as "no capture tool attached" (what D3D11 does without one).
-INT ID3DUserDefinedAnnotation::BeginEvent(LPCWSTR)
+// With the frame capture on (XR_VK_CAPTURE) it listens, to name the render phase of each scope.
+INT ID3DUserDefinedAnnotation::BeginEvent(LPCWSTR name)
 {
-    return -1;
+    if (!xrvk::capture_listening())
+        return -1;
+    xrvk::capture_begin_event(name);
+    return 0;
 }
 INT ID3DUserDefinedAnnotation::EndEvent()
 {
-    return -1;
+    if (!xrvk::capture_listening())
+        return -1;
+    xrvk::capture_end_event();
+    return 0;
 }
 void ID3DUserDefinedAnnotation::SetMarker(LPCWSTR)
 {
 }
 WINBOOL ID3DUserDefinedAnnotation::GetStatus()
 {
-    return FALSE;
+    return xrvk::capture_listening() ? TRUE : FALSE;
 }
 
 // Device loss is fatal in the backend (xrvk::fail), so a live device was never removed.

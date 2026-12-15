@@ -11,6 +11,7 @@
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <string>
 #include <vector>
 
 #include "vkCore.h"
@@ -77,6 +78,7 @@ namespace xrvk
         Slice dynamic;                     // DYNAMIC textures: data of the Map in progress
         uint32_t dynamic_sub = UINT32_MAX; // its subresource
         uint64_t written = 0, read = 0;    // context hazard epochs (vkContext.cpp)
+        std::string name;                  // the engine's debug name (render targets), for the frame capture
         uint64_t created = 0;              // recording value of the frame the image was created in
         uint64_t copied = 0;               // STAGING: recording value of the last GPU copy into it (Map waits on it)
 
@@ -497,6 +499,14 @@ namespace xrvk
         } stats;
 
         bool is_attachment(const Image *img) const;
+        // frame capture (vkCapture.cpp, XR_VK_CAPTURE)
+        uint64_t scope_draws_start = 0;
+        std::string scope_phase; // the engine's render phase when the scope began (it ends lazily, in the next phase)
+        void capture_scope_begin();
+        void capture_scope_end(VkCommandBuffer cb, uint32_t draws);
+        bool capture_pending() const;
+        void capture_process();
+        void capture_present();
         void begin_rendering();
         void end_rendering(VkCommandBuffer cb); // closes open query slots, then vkCmdEndRendering
         void begin_query_slot(VkCommandBuffer cb, Query *q);
@@ -516,6 +526,11 @@ namespace xrvk
     };
 
     // ID3DUserDefinedAnnotation of the immediate context (a separate object here).
+    // the engine's PIX_EVENT scopes, for the frame capture (vkCapture.cpp)
+    bool capture_listening();
+    void capture_begin_event(const wchar_t *name);
+    void capture_end_event();
+
     struct Annotation final : public ID3DUserDefinedAnnotation
     {
         bool has_interface(REFIID riid) const override;

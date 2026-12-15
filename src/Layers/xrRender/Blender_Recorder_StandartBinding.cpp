@@ -732,6 +732,20 @@ static class cl_inv_v : public R_constant_setup
 	}
 } binder_inv_v;
 
+// SSS 24 temporal AO/IL/SSS (screenspace_docc.h): previous view space -> current view space, to find pixels the
+// reprojection uncovered. Bound by the SSS 24 engines (CnRJay's); without it the matrix reads 0.
+static class cl_prev_to_curr : public R_constant_setup
+{
+	virtual void setup(R_constant* C)
+	{
+		Fmatrix inv_prev;
+		inv_prev.invert(Device.mView_prev);
+		Fmatrix prev_to_curr;
+		prev_to_curr.mul_43(RCache.xforms.m_v, inv_prev);
+		RCache.set_c(C, prev_to_curr);
+	}
+} binder_prev_to_curr;
+
 static class pp_image_corrections : public R_constant_setup
 {
 	virtual void setup(R_constant* C)
@@ -1572,6 +1586,7 @@ void CBlender_Compile::SetMapping()
 	r_Constant("m_inv_V", &binder_inv_v);
 
 	r_Constant("m_v_prev", &binder_v_prev);
+	r_Constant("m_prev_to_curr", &binder_prev_to_curr);
 	r_Constant("m_p_prev", &binder_p_prev);
 	r_Constant("m_wv_prev", &binder_wv_prev);
 	r_Constant("m_vp_prev", &binder_vp_prev);

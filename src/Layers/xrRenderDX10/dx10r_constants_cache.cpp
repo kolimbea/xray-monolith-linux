@@ -5,6 +5,8 @@
 
 dx10ConstantBuffer& R_constants::GetCBuffer(R_constant* C, BufferType BType)
 {
+	// every write of a constant comes through here
+	C->written = true;
 	if (BType == BT_PixelBuffer)
 	{
 		//	Decode index

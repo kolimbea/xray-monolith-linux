@@ -13,6 +13,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <mutex>
+#include <unordered_map>
 #ifdef XR_NGX
 #include "../../../sdk/DLSS/include/nvsdk_ngx_vk.h"
 #endif
@@ -40,8 +42,19 @@ namespace xrvk
         VKAPI_ATTR VkBool32 VKAPI_CALL on_debug(VkDebugUtilsMessageSeverityFlagBitsEXT severity, VkDebugUtilsMessageTypeFlagsEXT,
                                                 const VkDebugUtilsMessengerCallbackDataEXT *data, void *)
         {
+            // A broken state repeats every draw: each message id is logged 5 times, then every 1000th time
+            // with its count, so a long run keeps the distinct problems readable.
+            static std::mutex lock;
+            static std::unordered_map<int32_t, uint64_t> seen;
+            uint64_t n;
+            {
+                std::lock_guard<std::mutex> g(lock);
+                n = ++seen[data ? data->messageIdNumber : 0];
+            }
+            if (n > 5 && n % 1000)
+                return VK_FALSE;
             const char *tag = severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT ? "! vk validation error" : "~ vk validation";
-            log("%s: %s", tag, data && data->pMessage ? data->pMessage : "");
+            log("%s (x%llu): %s", tag, (unsigned long long)n, data && data->pMessage ? data->pMessage : "");
             return VK_FALSE;
         }
 
@@ -172,7 +185,14 @@ namespace xrvk
         }
 
         const char *v = getenv("XR_VK_VALIDATION");
-        g_validation = v && *v == '1';
+        // XR_VK_VALIDATION=1: the Khronos validation layer; =gpu adds GPU-assisted validation (out-of-bounds
+        // descriptor, buffer and texel reads in shaders); =sync adds synchronization validation (hazards).
+        g_validation = v && (*v == '1' || !strcmp(v, "gpu") || !strcmp(v, "sync"));
+        std::vector<VkValidationFeatureEnableEXT> vfeatures;
+        if (g_validation && !strcmp(v, "gpu"))
+            vfeatures = {VK_VALIDATION_FEATURE_ENABLE_GPU_ASSISTED_EXT, VK_VALIDATION_FEATURE_ENABLE_GPU_ASSISTED_RESERVE_BINDING_SLOT_EXT};
+        else if (g_validation && !strcmp(v, "sync"))
+            vfeatures = {VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT};
         std::vector<const char *> layers;
         if (g_validation)
         {
@@ -187,6 +207,8 @@ namespace xrvk
             {
                 layers.push_back("VK_LAYER_KHRONOS_validation");
                 ext.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+                if (!vfeatures.empty())
+                    ext.push_back(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
             }
             else
             {
@@ -205,6 +227,14 @@ namespace xrvk
         ci.ppEnabledExtensionNames = ext.data();
         ci.enabledLayerCount = uint32_t(layers.size());
         ci.ppEnabledLayerNames = layers.data();
+        VkValidationFeaturesEXT vf{VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT};
+        if (g_validation && !vfeatures.empty())
+        {
+            vf.enabledValidationFeatureCount = uint32_t(vfeatures.size());
+            vf.pEnabledValidationFeatures = vfeatures.data();
+            ci.pNext = &vf;
+            log("* vk: validation with %s", v);
+        }
         XRVK_CHECK(vkCreateInstance(&ci, nullptr, &g_instance));
 
         if (g_validation)

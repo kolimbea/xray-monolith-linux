@@ -249,6 +249,8 @@ public:
 	void PinShader(const ref_shader& S);
 	void ReleasePinnedShaders();
 	void Dump(bool bBrief);
+	// logs what the shaders of the passes drawn so far read but the engine never provided (r_shader_audit)
+	void ShaderAudit(bool full);
 
 private:
 #ifdef USE_DX11

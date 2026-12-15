@@ -925,6 +925,7 @@ HRESULT IDXGISwapChain::Present(UINT sync_interval, UINT flags)
         return (SDL_GetWindowFlags(sc->window) & SDL_WINDOW_MINIMIZED) ? DXGI_STATUS_OCCLUDED : S_OK;
     Core &c = *core();
     auto lk = impl(static_cast<Device *>(sc->device)->immediate)->guard(); // the frame's commands are the context's
+    impl(static_cast<Device *>(sc->device)->immediate)->capture_present(); // XR_VK_CAPTURE (vkCapture.cpp)
     // minimised or no surface: still execute the frame's work
     auto unshown = [&] {
         c.submit();

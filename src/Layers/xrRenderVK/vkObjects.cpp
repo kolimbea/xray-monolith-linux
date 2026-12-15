@@ -42,10 +42,16 @@ void ID3D11DeviceChild::GetDevice(ID3D11Device **ppDevice)
     *ppDevice = xrvk_device;
 }
 
-// The engine only attaches debug names (WKPDID_D3DDebugObjectName, dx10DebugName.h) for graphics debuggers.
-// Nothing in the backend reads private data back, so it is accepted and dropped.
-HRESULT ID3D11DeviceChild::SetPrivateData(REFGUID, UINT, const void *)
+// The engine attaches debug names (WKPDID_D3DDebugObjectName, dx10DebugName.h) to its render targets; the
+// frame capture (vkCapture.cpp) reports targets by them. Other private data is accepted and dropped.
+HRESULT ID3D11DeviceChild::SetPrivateData(REFGUID guid, UINT size, const void *data)
 {
+    // WKPDID_D3DDebugObjectName, spelled out: DEFINE_GUID only declares it here
+    static const GUID debug_name = {0x429b8c22, 0x9188, 0x4b0c, {0x87, 0x42, 0xac, 0xb0, 0xbf, 0x85, 0xc2, 0x00}};
+    if (!memcmp(&guid, &debug_name, sizeof(GUID)) && data && size)
+        if (auto *r = dynamic_cast<ID3D11Resource *>(this))
+            if (xrvk::Image *img = xrvk::image_of(r))
+                img->name.assign(static_cast<const char *>(data), size);
     return S_OK;
 }
 

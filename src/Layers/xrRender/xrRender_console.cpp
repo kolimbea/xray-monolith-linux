@@ -1293,6 +1293,19 @@ public:
 	}
 };
 
+// Mod shaders (SSS, Atmospherics) read constants and textures an engine has to provide; one this engine does
+// not provide reads 0 or black without any error. Lists them for the passes drawn since the start.
+class CCC_ShaderAudit : public IConsole_Command
+{
+public:
+	CCC_ShaderAudit(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; };
+
+	virtual void Execute(LPCSTR args)
+	{
+		dxRenderDeviceRender::Instance().Resources->ShaderAudit(args && strstr(args, "full"));
+	}
+};
+
 //	Allow real-time fog config reload
 #if	(RENDER == R_R3) || (RENDER == R_R4)
 #ifdef	DEBUG
@@ -1680,6 +1693,7 @@ void xrRender_initconsole()
 
 	CMD4(CCC_Integer, "rs_skeleton_update", &psSkeletonUpdate, 2, 128);
 	CMD1(CCC_DumpResources,		"dump_resources");
+	CMD1(CCC_ShaderAudit,		"r_shader_audit");
 
 	CMD4(CCC_Float, "r__dtex_range", &r__dtex_range, 5, 175);
 

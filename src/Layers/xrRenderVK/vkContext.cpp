@@ -262,6 +262,7 @@ namespace xrvk
             }
         vkCmdEndRendering(cb);
         rendering = false;
+        capture_scope_end(cb, uint32_t(stats.draws - scope_draws_start));
     }
 
     VkCommandBuffer Context::outside_rendering()
@@ -284,6 +285,10 @@ namespace xrvk
     void Context::begin_rendering()
     {
         ++stats.renderings;
+        if (capture_pending())
+            capture_process();
+        scope_draws_start = stats.draws;
+        capture_scope_begin();
         // D3D11 drivers submit long frames in parts, so the GPU works while the CPU still records and a
         // read of a query (the R4 light occlusion tests read theirs in the same frame) waits only for the
         // tail. Between rendering scopes is the cheap point to cut: no scope or query slot is open.

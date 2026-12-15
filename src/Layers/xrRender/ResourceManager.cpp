@@ -528,6 +528,62 @@ void CResourceManager::_GetMemoryUsage(u32& m_base, u32& c_base, u32& m_lmaps, u
 	}
 }
 
+extern xr_set<shared_str> g_audit_textures_with_surface; // dx10SH_Texture.cpp
+
+// args "full": also every pass that misses a constant some other pass gets (mostly constants of a shared
+// header the shader does not read: this backend's reflection marks every cbuffer member as read)
+void CResourceManager::ShaderAudit(bool full)
+{
+	// constants written in any drawn pass: a name the engine never writes anywhere is one it does not provide
+	xr_set<shared_str> written;
+	for (SPass* P : v_passes)
+		if (P->constants && P->constants->drawn)
+			for (const ref_constant& C : P->constants->table)
+				if (C->written)
+					written.insert(C->name);
+	// one line per shader pair and finding: the same pair is compiled into many passes
+	xr_set<xr_string> lines;
+	u32 drawn = 0;
+	for (SPass* P : v_passes)
+	{
+		if (!P->constants || !P->constants->drawn)
+			continue;
+		++drawn;
+		string512 who;
+		xr_sprintf(who, "vs '%s' ps '%s'", P->vs ? P->vs->cName.c_str() : "-", P->ps ? P->ps->cName.c_str() : "-");
+		for (const ref_constant& C : P->constants->table)
+		{
+			if (!C->used)
+				continue;
+			string1024 line;
+			line[0] = 0;
+			if (C->type == RC_dx10texture)
+			{
+				const ref_texture* bound = nullptr;
+				if (P->T)
+					for (const auto& t : *P->T)
+						if (t.first == C->samp.index)
+							bound = &t.second;
+				if (!bound || !*bound)
+					xr_sprintf(line, "%s: texture '%s' has no texture bound (reads black)", who, C->name.c_str());
+				else if ((*bound)->cName.c_str()[0] == '$' && !(*bound)->surface_peek() &&
+					!g_audit_textures_with_surface.count((*bound)->cName))
+					xr_sprintf(line, "%s: texture '%s' is render target '%s', which this engine never created (reads black)", who,
+						C->name.c_str(), (*bound)->cName.c_str());
+			}
+			else if (C->type <= RC_uint && !C->written && !written.count(C->name))
+				xr_sprintf(line, "%s: constant '%s' is never set by the engine (reads 0)", who, C->name.c_str());
+			else if (full && C->type <= RC_uint && !C->written)
+				xr_sprintf(line, "%s: constant '%s' was not set in this pass (reads 0; if the shader reads it)", who, C->name.c_str());
+			if (line[0])
+				lines.insert(line);
+		}
+	}
+	for (const xr_string& l : lines)
+		Msg("! [shader audit] %s", l.c_str());
+	Msg("* [shader audit] %u of %u passes drawn so far, %u findings", drawn, u32(v_passes.size()), u32(lines.size()));
+}
+
 void CResourceManager::_DumpMemoryUsage()
 {
 	xr_multimap<u32, std::pair<u32, shared_str>> mtex;

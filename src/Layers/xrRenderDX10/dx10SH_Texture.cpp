@@ -81,8 +81,18 @@ CTexture::~CTexture()
 	DEV->_DeleteTexture(this);
 }
 
+// names of textures that ever had a surface (the shader audit, CResourceManager::ShaderAudit): render targets
+// the engine sets only for part of a frame have none when the audit looks
+xr_set<shared_str> g_audit_textures_with_surface;
+static xrCriticalSection g_audit_textures_lock;
+
 void CTexture::surface_set(ID3DBaseTexture* surf)
 {
+	if (surf && cName.size())
+	{
+		xrCriticalSectionGuard g(g_audit_textures_lock);
+		g_audit_textures_with_surface.insert(cName);
+	}
 	PROF_WAIT_LOADING()
 	while (flags.bLoading)
 	{

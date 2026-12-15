@@ -568,6 +568,7 @@ IC void CBackend::set_Constants(R_constant_table* C)
 #endif
 	StateManager.UnmapConstants();
 	if (0 == C) return;
+	C->drawn = true;
 
 	PGO(Msg("PGO:c-table"));
 
