@@ -24,6 +24,14 @@ bool CConsole::GetBool(LPCSTR cmd) const
 	{
 		return (ci->GetValue() != 0);
 	}
+	// any other on/off command (r_vrs): its status. Without this a menu checkbox bound to it read as off always
+	if (cc)
+	{
+		IConsole_Command::TStatus status;
+		status[0] = 0;
+		cc->Status(status);
+		return !xr_strcmp(status, "1") || !stricmp(status, "on") || !stricmp(status, "true");
+	}
 	return false;
 }
 
