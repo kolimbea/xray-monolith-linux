@@ -534,6 +534,9 @@ int g_scope_breath = 0;
 // time), how long the breath can be held; 0 turns that part off
 float g_scope_sway_breath = 1.f, g_scope_sway_tremor = 1.f, g_scope_sway_pulse = 1.f, g_scope_inertia = 1.f,
 	  g_scope_hold_time = 1.f;
+// the key that holds the breath while aimed, by its bind name (kLSHIFT, mouse4...); "default" (or empty) = the
+// walk key (accel)
+string64 g_scope_breath_key = "default";
 Fvector2 g_hud_sway = {0.f, 0.f}; // yaw, pitch of the weapon model off the camera, radians (player_hud.cpp)
 static Fvector2 scope_hold_sway(CActor* actor, float dt)
 {
@@ -602,11 +605,25 @@ static Fvector2 scope_hold_sway(CActor* actor, float dt)
 	// breath; then the muscles shake more and more, and past the limit the shooter must breathe and gasps a while
 	static float s_held = 0.f, s_gasp = 0.f, s_still = 0.f;
 	bool key = false;
-	for (int i = 0; i < 2; ++i)
+	if (g_scope_breath_key[0] && xr_strcmp(g_scope_breath_key, "default"))
 	{
-		const int dik = get_action_dik(kACCEL, i);
-		key = key || (dik && pInput->iGetAsyncKeyState(dik));
+		// resolved when the name changes: an unknown name is logged once and holds nothing
+		static string64 s_name = "";
+		static int s_dik = 0;
+		if (xr_strcmp(s_name, g_scope_breath_key))
+		{
+			xr_strcpy(s_name, g_scope_breath_key);
+			const _keyboard* kb = keyname_to_ptr(s_name);
+			s_dik = kb ? kb->dik : 0;
+		}
+		key = s_dik && pInput->iGetAsyncKeyState(s_dik);
 	}
+	else
+		for (int i = 0; i < 2; ++i)
+		{
+			const int dik = get_action_dik(kACCEL, i);
+			key = key || (dik && pInput->iGetAsyncKeyState(dik));
+		}
 	const float limit = (4.f + 5.f * power) * g_scope_hold_time; // seconds
 	const bool holding = key && s_gasp <= 0.f && s_weight > 0.5f && g_scope_hold_time > 0.f;
 	if (holding)

@@ -217,6 +217,7 @@ extern BOOL legs_in_demo_record;
 extern BOOL legs_in_low_crouch;
 extern int g_scope_breath;
 extern float g_scope_sway_breath, g_scope_sway_tremor, g_scope_sway_pulse, g_scope_inertia, g_scope_hold_time;
+extern string64 g_scope_breath_key;
 extern BOOL legs_attach_to_camera;
 extern BOOL g_item_spawn_placement;
 extern BOOL legs_render_attachments_shadow;
@@ -2947,6 +2948,7 @@ void CCC_RegisterCommands()
     CMD4(CCC_Float, "g_scope_sway_pulse", &g_scope_sway_pulse, 0.f, 3.f);
     CMD4(CCC_Float, "g_scope_inertia", &g_scope_inertia, 0.f, 3.f);
     CMD4(CCC_Float, "g_scope_hold_time", &g_scope_hold_time, 0.f, 3.f);
+    CMD3(CCC_String, "g_scope_breath_key", g_scope_breath_key, sizeof(g_scope_breath_key));
     CMD4(CCC_Integer, "g_legs_attach_to_camera", &legs_attach_to_camera, 0, 1);
     CMD4(CCC_Integer, "g_item_spawn_placement", &g_item_spawn_placement, 0, 1);
     CMD4(CCC_Integer, "g_legs_render_attachments_shadow", &legs_render_attachments_shadow, 0, 1);

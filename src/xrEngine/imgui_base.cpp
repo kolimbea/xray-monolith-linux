@@ -23,6 +23,119 @@ namespace xr_imgui
 {
     static bool imgui_demo = false;
     static bool imgui_metrics = false;
+    static bool scope_window = false;
+
+    // the launcher's "Realistic scope" settings in game: applied at once through the console commands and
+    // saved to user.ltx (cfg_save) when a switch is flipped or a slider let go
+    static void ShowScopeWindow(bool* open)
+    {
+        ImGui::SetNextWindowSize(ImVec2(520, 0), ImGuiCond_FirstUseEver);
+        if (!ImGui::Begin("Realistic scope", open))
+        {
+            ImGui::End();
+            return;
+        }
+        struct Flag
+        {
+            const char* key;
+            const char* label;
+        };
+        static const Flag flags[] = {{"r__true_pip", "Scope picture every frame (true PiP)"},
+            {"r__scope_pip_3dss", "3DSS scopes as PiP"}, {"r__scope_true_mag", "True magnification"},
+            {"r__scope_axis", "Scope view along the barrel"}, {"g_scope_breath", "Breathing and weapon sway"},
+            {"r__scope_eye", "Eye behind the scope (exit pupil shadow, smear)"}, {"r__scope_light", "Light through the scope"},
+            {"r__scope_dof", "Focus depth"}, {"r__scope_parallax", "Parallax"}, {"r__scope_glare", "Sun glare"}};
+        struct Strength
+        {
+            const char* key;
+            const char* label;
+            float def, most;
+            const char* format;
+        };
+        static const Strength strengths[] = {{"g_scope_sway_breath", "Breathing sway", 1.f, 3.f, "%.2f"},
+            {"g_scope_sway_tremor", "Hand tremor", 1.f, 3.f, "%.2f"}, {"g_scope_sway_pulse", "Pulse", 1.f, 3.f, "%.2f"},
+            {"g_scope_inertia", "Weapon inertia", 1.f, 3.f, "%.2f"},
+            {"g_scope_hold_time", "Breath hold time (walk key)", 1.f, 3.f, "%.2f"},
+            {"r__scope_eye_k", "Eye lag and smear", 1.f, 3.f, "%.2f"}, {"r__scope_dof_k", "Focus blur", 1.f, 3.f, "%.2f"},
+            {"r__scope_glare_k", "Glare strength", 1.f, 3.f, "%.2f"},
+            {"r__scope_objective", "Objective, mm (0 = auto)", 0.f, 80.f, "%.0f"}};
+
+        string256 cmd;
+        bool save = false;
+        bool all = true;
+        for (const Flag& f : flags)
+            all = all && Console->GetBool(f.key);
+        if (ImGui::Checkbox("Realistic scope (every part)", &all))
+        {
+            for (const Flag& f : flags)
+            {
+                xr_sprintf(cmd, "%s %d", f.key, all ? 1 : 0);
+                Console->ExecuteCommand(cmd, false);
+            }
+            save = true;
+        }
+        ImGui::Separator();
+        for (const Flag& f : flags)
+        {
+            bool on = Console->GetBool(f.key);
+            if (ImGui::Checkbox(f.label, &on))
+            {
+                xr_sprintf(cmd, "%s %d", f.key, on ? 1 : 0);
+                Console->ExecuteCommand(cmd, false);
+                save = true;
+            }
+        }
+        ImGui::Separator();
+        ImGui::TextDisabled("Strength: 1.00 = as tuned, 0 = off");
+        for (const Strength& s : strengths)
+        {
+            float lo = 0.f, hi = 0.f;
+            float v = Console->GetFloat(s.key, lo, hi);
+            if (ImGui::SliderFloat(s.label, &v, 0.f, s.most, s.format, ImGuiSliderFlags_AlwaysClamp))
+            {
+                xr_sprintf(cmd, "%s %.3f", s.key, v);
+                Console->ExecuteCommand(cmd, false);
+            }
+            if (ImGui::IsItemDeactivatedAfterEdit())
+                save = true;
+        }
+        {
+            // the key that holds the breath while aimed: a bind key name, "default" = the walk key
+            static const char* const keys[][2] = {{"default", "Walk key (default)"}, {"kLSHIFT", "Left Shift"},
+                {"kLMENU", "Left Alt"}, {"kLCONTROL", "Left Ctrl"}, {"kCAPITAL", "Caps Lock"}, {"kSPACE", "Space"},
+                {"kZ", "Z"}, {"kX", "X"}, {"kC", "C"}, {"kV", "V"}, {"mouse3", "Mouse 3 (wheel)"},
+                {"mouse4", "Mouse 4"}, {"mouse5", "Mouse 5"}};
+            const char* now = Console->GetString("g_scope_breath_key");
+            now = now && now[0] ? now : "default";
+            const char* now_label = now;
+            for (const auto& k : keys)
+                if (!xr_strcmp(now, k[0]))
+                    now_label = k[1];
+            if (ImGui::BeginCombo("Breath hold key", now_label))
+            {
+                for (const auto& k : keys)
+                    if (ImGui::Selectable(k[1], !xr_strcmp(now, k[0])))
+                    {
+                        xr_sprintf(cmd, "g_scope_breath_key %s", k[0]);
+                        Console->ExecuteCommand(cmd, false);
+                        save = true;
+                    }
+                ImGui::EndCombo();
+            }
+        }
+        if (ImGui::Button("Reset strengths"))
+        {
+            for (const Strength& s : strengths)
+            {
+                xr_sprintf(cmd, "%s %.3f", s.key, s.def);
+                Console->ExecuteCommand(cmd, false);
+            }
+            save = true;
+        }
+        if (save)
+            Console->ExecuteCommand("cfg_save", false);
+        ImGui::End();
+    }
 
     ide::ide()
         : keyboard_code_page(CP_ACP), m_backend_data(nullptr), m_input(false), m_render(nullptr), m_shown(false), firstframe(true)
@@ -180,6 +293,7 @@ namespace xr_imgui
             ShowMain();
             if (imgui_demo)     ImGui::ShowDemoWindow(&imgui_demo);
             if (imgui_metrics)  ImGui::ShowMetricsWindow(&imgui_metrics);
+            if (scope_window)   ShowScopeWindow(&scope_window);
         }
 
         if (io.WantSetMousePos)
@@ -237,6 +351,9 @@ namespace xr_imgui
 
                 if (ImGui::MenuItem("Performance"))
                     Console->Execute("gpu_timeline");
+
+                if (ImGui::MenuItem("Realistic scope", nullptr, scope_window))
+                    scope_window = !scope_window;
 
                 g_pGamePersistent->ImGui_OnRender("MenuFile");
 
