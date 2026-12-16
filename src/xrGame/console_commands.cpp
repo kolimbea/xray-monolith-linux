@@ -441,6 +441,21 @@ static void full_memory_stats(bool assert = true)
 #endif // DEBUG
 }
 
+// dbg_mouse_move <dx> <dy>: the actor turns as for that mouse motion (tests measure the look sensitivity,
+// which a script cannot reach otherwise)
+class CCC_DbgMouseMove : public IConsole_Command
+{
+public:
+	CCC_DbgMouseMove(LPCSTR N) : IConsole_Command(N) {}
+	virtual void Execute(LPCSTR args)
+	{
+		int dx = 0, dy = 0;
+		if (sscanf(args, "%d %d", &dx, &dy) < 1 || !Actor())
+			return;
+		Actor()->IR_OnMouseMove(dx, dy);
+	}
+};
+
 class CCC_MemStats : public IConsole_Command
 {
 public:
@@ -3526,6 +3541,7 @@ void CCC_RegisterCommands()
     CMD1(CCC_MovePathQueryPosThreshold, "movement_manager_move_along_path_query_pos_threshold");
 
     CMD1(CCC_Particle_TEST,     "g_ps_test");
+    CMD1(CCC_DbgMouseMove, "dbg_mouse_move");
     CMD4(CCC_Integer, "show_actor_body", &showActorBody, 0, 2);
     CMD4(CCC_Integer, "disable_actor_body_rotation_delay", &disableActorBodyRotationDelay, 0, 1);
 }
