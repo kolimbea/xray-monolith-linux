@@ -209,6 +209,8 @@ namespace xrvk
             Core *c = core();
             mix(c->shader_binary_uuid, sizeof(c->shader_binary_uuid));
             mix(&c->shader_binary_version, sizeof(c->shader_binary_version));
+            // the binaries are made against the program's set layout, which differs between the two descriptor paths
+            mix(&c->descriptor_sets, sizeof(c->descriptor_sets));
             for (const VkShaderCreateInfoEXT &i : infos)
             {
                 mix(&i.stage, sizeof(i.stage));
@@ -311,13 +313,13 @@ namespace xrvk
                     descriptors += r.count;
                 }
             }
-            if (descriptors > c->max_push_descriptors)
+            if (!c->descriptor_sets && descriptors > c->max_push_descriptors)
             {
                 log("! vk: program needs %u descriptors, the push-descriptor limit is %u", descriptors, c->max_push_descriptors);
                 return nullptr;
             }
             VkDescriptorSetLayoutCreateInfo sli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-            sli.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+            sli.flags = c->descriptor_sets ? 0 : VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
             sli.bindingCount = uint32_t(p->bindings.size());
             sli.pBindings = p->bindings.data();
             XRVK_CHECK(vkCreateDescriptorSetLayout(c->device, &sli, nullptr, &p->set_layout));

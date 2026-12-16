@@ -544,6 +544,10 @@ namespace xrvk
             nv ? (dv >> 14) & 0xff : VK_API_VERSION_MINOR(dv), nv ? (dv >> 6) & 0xff : VK_API_VERSION_PATCH(dv),
             c.memory_budget ? "memory budget on" : "no memory budget extension");
         log("* vk: variable rate shading %s", c.vrs ? "available (r__vrs)" : "unavailable");
+        c.descriptor_sets = c.props.vendorID == 0x8086 && c.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+        if (const char *s = getenv("XR_VK_DESCRIPTOR_SETS"))
+            c.descriptor_sets = atoi(s) != 0;
+        log("* vk: program descriptors: %s", c.descriptor_sets ? "descriptor sets" : "push descriptors");
         return c;
     }
 

@@ -237,6 +237,12 @@ namespace xrvk
                 vkDestroyImageView(c->device, v, nullptr);
         if (null.ms_view)
             vkDestroyImageView(c->device, null.ms_view, nullptr);
+        if (set_pool)
+            vkDestroyDescriptorPool(c->device, set_pool, nullptr);
+        for (const auto &u : used_set_pools)
+            vkDestroyDescriptorPool(c->device, u.second, nullptr);
+        for (VkDescriptorPool fp : free_set_pools)
+            vkDestroyDescriptorPool(c->device, fp, nullptr);
         if (null.sampler)
             vkDestroySampler(c->device, null.sampler, nullptr);
         if (null.texel)
@@ -456,6 +462,9 @@ namespace xrvk
             return true;
         const bool graphics = bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS;
         const bool all = !graphics || p != pushed_program;
+        // descriptor sets: every binding is written to a new set, and only when one of them changed
+        const bool sets = c->descriptor_sets;
+        bool changed = all;
         if (writes.size() < n)
         {
             writes.resize(n);
@@ -577,7 +586,9 @@ namespace xrvk
                     const bool same = texel        ? pushed_texels[i] == texel
                                       : is_image ? pi.sampler == img.sampler && pi.imageView == img.imageView && pi.imageLayout == img.imageLayout
                                                  : pb.buffer == buf.buffer && pb.offset == buf.offset && pb.range == buf.range;
-                    if (same)
+                    if (!same)
+                        changed = true;
+                    else if (!sets)
                         continue;
                 }
                 pushed_images[i] = img;
@@ -606,11 +617,91 @@ namespace xrvk
             }
             ++count;
         }
+        if (sets)
+        {
+            if (changed && count)
+            {
+                const VkDescriptorSet set = allocate_set(p->set_layout);
+                if (!set)
+                    return false;
+                for (uint32_t i = 0; i < count; ++i)
+                    writes[i].dstSet = set;
+                vkUpdateDescriptorSets(c->device, count, writes.data(), 0, nullptr);
+                vkCmdBindDescriptorSets(cb, bind_point, p->layout, 0, 1, &set, 0, nullptr);
+            }
+        }
+        else if (count)
+            c->ext.push_descriptor_set(cb, bind_point, p->layout, 0, count, writes.data());
         if (graphics)
             pushed_program = p;
-        if (count)
-            c->ext.push_descriptor_set(cb, bind_point, p->layout, 0, count, writes.data());
         return true;
+    }
+
+    VkDescriptorSet Context::allocate_set(VkDescriptorSetLayout layout)
+    {
+        Core *c = core();
+        for (int attempt = 0; attempt < 2; ++attempt)
+        {
+            if (!set_pool)
+            {
+                const uint64_t done = c->completed_value();
+                for (size_t i = 0; i < used_set_pools.size();)
+                {
+                    if (used_set_pools[i].first <= done)
+                    {
+                        vkResetDescriptorPool(c->device, used_set_pools[i].second, 0);
+                        free_set_pools.push_back(used_set_pools[i].second);
+                        used_set_pools[i] = used_set_pools.back();
+                        used_set_pools.pop_back();
+                    }
+                    else
+                        ++i;
+                }
+                if (!free_set_pools.empty())
+                {
+                    set_pool = free_set_pools.back();
+                    free_set_pools.pop_back();
+                }
+                else
+                {
+                    // ~1000 draws of a typical program (a dozen textures, samplers and constant buffers)
+                    constexpr uint32_t kSets = 1024;
+                    const VkDescriptorPoolSize sizes[] = {
+                        {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kSets * 16},     {VK_DESCRIPTOR_TYPE_SAMPLER, kSets * 8},
+                        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kSets * 8},     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kSets * 2},
+                        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kSets * 2},      {VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, kSets * 2},
+                        {VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, kSets * 2}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSets * 2},
+                    };
+                    VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+                    pi.maxSets = kSets;
+                    pi.poolSizeCount = uint32_t(std::size(sizes));
+                    pi.pPoolSizes = sizes;
+                    if (vkCreateDescriptorPool(c->device, &pi, nullptr, &set_pool) != VK_SUCCESS)
+                    {
+                        log_once("set_pool", "! vk: %s", "vkCreateDescriptorPool failed, draws without descriptors are skipped");
+                        set_pool = VK_NULL_HANDLE;
+                        return VK_NULL_HANDLE;
+                    }
+                }
+            }
+            VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+            ai.descriptorPool = set_pool;
+            ai.descriptorSetCount = 1;
+            ai.pSetLayouts = &layout;
+            VkDescriptorSet set = VK_NULL_HANDLE;
+            const VkResult r = vkAllocateDescriptorSets(c->device, &ai, &set);
+            if (r == VK_SUCCESS)
+                return set;
+            if (r != VK_ERROR_OUT_OF_POOL_MEMORY && r != VK_ERROR_FRAGMENTED_POOL)
+            {
+                log_once("set_alloc", "! vk: %s", "vkAllocateDescriptorSets failed, draws without descriptors are skipped");
+                return VK_NULL_HANDLE;
+            }
+            // full: the frames recorded so far may still read its sets
+            used_set_pools.push_back({c->recording_value(), set_pool});
+            set_pool = VK_NULL_HANDLE;
+        }
+        return VK_NULL_HANDLE;
     }
 
     void Context::bind_vertex_input(VkCommandBuffer cb)

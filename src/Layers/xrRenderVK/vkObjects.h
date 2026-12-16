@@ -473,6 +473,12 @@ namespace xrvk
         std::vector<VkDescriptorImageInfo> pushed_images;
         std::vector<VkDescriptorBufferInfo> pushed_buffers;
         std::vector<VkBufferView> pushed_texels;
+        // Core::descriptor_sets: the pool sets are allocated from now, and full pools with the timeline value of
+        // the last frame that may use them (reset and reused once the GPU passed it)
+        VkDescriptorPool set_pool = VK_NULL_HANDLE;
+        std::vector<std::pair<uint64_t, VkDescriptorPool>> used_set_pools;
+        std::vector<VkDescriptorPool> free_set_pools;
+        VkDescriptorSet allocate_set(VkDescriptorSetLayout layout);
         NullResources null;
         // programs by stage module ids, without the device cache's lock and shared_ptr copies
         struct ProgramKeyHash

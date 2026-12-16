@@ -69,6 +69,11 @@ namespace xrvk
         bool memory_budget = false;
         bool ngx = false; // the device extensions NVIDIA NGX needs are enabled (vkCore.cpp create_device)
         uint32_t max_push_descriptors = 0; // VK_KHR_push_descriptor limit per set
+        // Program descriptors in allocated sets instead of push descriptors. On discrete Intel (Mesa ANV) a push
+        // after a draw copies the whole previous set out of write-combined VRAM with the CPU (~17 us a draw over
+        // PCIe); a full set written to a new descriptor set is writes only. On for discrete Intel GPUs,
+        // XR_VK_DESCRIPTOR_SETS=0/1 forces it off/on (tests on other GPUs).
+        bool descriptor_sets = false;
         // XR_VK_AB=1: an A/B switch flipped every statistics window (600 presents), so two variants alternate
         // inside one run and GPU clock drift between runs does not decide a comparison; b = the variant
         bool ab_b = false;
