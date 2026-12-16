@@ -7,6 +7,10 @@
 
 #include "Blender_BmmD.h"
 
+#if RENDER == R_R4
+LPCSTR ssfx_terrain_heights(LPCSTR r, LPCSTR g, LPCSTR b, LPCSTR a);
+#endif
+
 //////////////////////////////////////////////////////////////////////
 // Construction/Destruction
 //////////////////////////////////////////////////////////////////////
@@ -276,6 +280,12 @@ void CBlender_BmmD::Compile(CBlender_Compile& C)
 			C.r_dx10Texture("s_height_g", strconcat(sizeof(mask), mask, oG_Name, "_height"));
 			C.r_dx10Texture("s_height_b", strconcat(sizeof(mask), mask, oB_Name, "_height"));
 			C.r_dx10Texture("s_height_a", strconcat(sizeof(mask), mask, oA_Name, "_height"));
+		}
+		// SSS 24 Release: the four heights packed in one texture
+		if (RImplementation.o.ssfx_terrain)
+		{
+			if (LPCSTR heights = ssfx_terrain_heights(oR_Name, oG_Name, oB_Name, oA_Name))
+				C.r_dx10Texture("s_terrain_h", heights);
 		}
 #endif
 

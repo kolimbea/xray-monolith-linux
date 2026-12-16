@@ -1,4 +1,6 @@
 #include "stdafx.h"
+
+void ssfx_terrain_heights_build();
 #include "vkCore.h"
 #ifdef __linux__
 #include "../../Common/linux/matrix_inverse.h"
@@ -189,6 +191,7 @@ void CRender::RenderScene()
 	ViewBase.CreateFromMatrix(Device.mFullTransform, FRUSTUM_P_LRTB + FRUSTUM_P_FAR);
     HOM.MT_RENDER();
 
+	ssfx_terrain_heights_build();
 	Target->phase_scene_prepare();
 
 

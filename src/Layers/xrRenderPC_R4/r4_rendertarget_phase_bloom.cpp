@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "../xrRender/vrs_scope.h"
+#include "../xrRender/dxRenderDeviceRender.h"
 
 #include "../../xrEngine/IGame_Persistent.h"
 #include "../../xrEngine/Environment.h"
@@ -552,4 +553,183 @@ void CRenderTarget::phase_ssfx_bloom()
 
 	// Restore Viewport
 	set_viewport_size(HW.pContext, RenderScreenWidth(), RenderScreenHeight());
+}
+
+// SSS 24 Release terrain: deffer_terrain_high_flat_d.ps reads the four layer heights packed in one texture,
+// s_terrain_h (r,g,b,a = height of layer r,g,b,a), which the SSS 24 engine builds with the mod's own
+// ssfx_terrain_build.ps. Same here: one packed target per set of four layers, drawn once by that shader on the
+// first frame its textures are loaded, with mips for the terrain's SampleGrad. Off when the mod has no build
+// shader, so older terrain shaders (s_height_r..a) cost nothing.
+namespace
+{
+class CBlender_ssfx_terrain_build : public IBlender
+{
+public:
+	CBlender_ssfx_terrain_build() { description.CLS = 0; }
+	virtual LPCSTR getComment() { return "SSFX terrain heights build"; }
+	virtual BOOL canBeDetailed() { return FALSE; }
+	virtual BOOL canBeLMAPped() { return FALSE; }
+
+	virtual void Compile(CBlender_Compile& C)
+	{
+		IBlender::Compile(C);
+		static const char* height_slot[4] = {"s_height1", "s_height2", "s_height3", "s_height4"};
+		static const char* detail_slot[4] = {"s_dt_r", "s_dt_g", "s_dt_b", "s_dt_a"};
+		C.r_Pass("stub_screen_space", "ssfx_terrain_build", FALSE, FALSE, FALSE);
+		for (u32 i = 0; i < 4 && i < C.L_textures.size(); ++i)
+		{
+			string_path height;
+			C.r_dx10Texture(height_slot[i], strconcat(sizeof(height), height, C.L_textures[i].c_str(), "_height"));
+			// TERRAIN_GTR_COMPATIBILITY reads the height from the alpha of the layer's colour texture
+			C.r_dx10Texture(detail_slot[i], C.L_textures[i].c_str());
+		}
+		C.r_dx10Sampler("smp_linear");
+		C.r_End();
+	}
+};
+
+struct terrain_heights
+{
+	shared_str layers; // "r,g,b,a" detail texture names
+	shared_str name; // $user$ target bound as s_terrain_h
+	ref_rt rt;
+	ref_shader shader;
+	bool built = false;
+};
+
+xrCriticalSection terrain_heights_lock;
+xr_vector<terrain_heights> terrain_heights_list;
+volatile bool terrain_heights_pending = false;
+u32 terrain_heights_made = 0; // names are never reused, a freed target may still be named by a dying shader
+CBlender_ssfx_terrain_build terrain_heights_blender;
+
+bool terrain_heights_supported()
+{
+	static int supported = -1;
+	if (supported < 0)
+	{
+		string_path fn;
+		supported = FS.exist(fn, "$game_shaders$", "r3\\ssfx_terrain_build", ".ps") ? 1 : 0;
+		Msg("- SSS TERRAIN HEIGHT BUILD SHADER %i", supported);
+	}
+	return supported == 1;
+}
+
+// the texture's size once it is loaded (0 while it still loads)
+u32 terrain_heights_size(LPCSTR tex, u32& h)
+{
+	string_path name;
+	strconcat(sizeof(name), name, tex, "_height");
+	CTexture* t = dxRenderDeviceRender::Instance().Resources->_CreateTexture(name);
+	if (!t || t->flags.bLoading || !t->surface_peek())
+		return h = 0;
+	h = t->get_Height();
+	return t->get_Width();
+}
+}
+
+// called by the terrain blender: the name of the packed heights of these four layers, or nullptr when the
+// installed shaders do not build them
+LPCSTR ssfx_terrain_heights(LPCSTR r, LPCSTR g, LPCSTR b, LPCSTR a)
+{
+	if (!terrain_heights_supported())
+		return nullptr;
+	string1024 key;
+	xr_sprintf(key, "%s,%s,%s,%s", r, g, b, a);
+	xrCriticalSectionGuard guard(terrain_heights_lock);
+	for (const terrain_heights& t : terrain_heights_list)
+		if (!xr_strcmp(t.layers, key))
+			return t.name.c_str();
+	string64 name;
+	xr_sprintf(name, "$user$ssfx_terrain_h_%u", terrain_heights_made++);
+	terrain_heights& t = terrain_heights_list.emplace_back();
+	t.layers = key;
+	t.name = name;
+	terrain_heights_pending = true;
+	return t.name.c_str();
+}
+
+// draws the packed heights not built yet; at the start of a frame, before the scene targets are set
+void ssfx_terrain_heights_build()
+{
+	// a level's targets go when no terrain shader names them any more (the target itself holds one reference)
+	if (!terrain_heights_list.empty() && !(Device.dwFrame % 512))
+	{
+		xrCriticalSectionGuard guard(terrain_heights_lock);
+		for (u32 i = 0; i < terrain_heights_list.size();)
+		{
+			terrain_heights& t = terrain_heights_list[i];
+			if (t.built && t.rt->pTexture->dwReference <= 1)
+			{
+				Msg("* ssfx terrain heights %s freed", t.name.c_str());
+				terrain_heights_list.erase(terrain_heights_list.begin() + i);
+			}
+			else
+				++i;
+		}
+	}
+	if (!terrain_heights_pending)
+		return;
+	xrCriticalSectionGuard guard(terrain_heights_lock);
+	bool waiting = false;
+	for (terrain_heights& t : terrain_heights_list)
+	{
+		if (t.built)
+			continue;
+		// the shader holds the layer textures and starts their loading
+		if (!t.shader)
+			t.shader.create(&terrain_heights_blender, "ssfx_terrain_build", t.layers.c_str());
+		// the biggest of the four height textures sets the size, as the build shader scales by it
+		string1024 layers;
+		xr_strcpy(layers, t.layers.c_str());
+		u32 w = 0, h = 0;
+		bool loaded = true;
+		for (u32 i = 0; i < 4; ++i)
+		{
+			string_path tex;
+			_GetItem(layers, int(i), tex);
+			u32 th = 0;
+			const u32 tw = terrain_heights_size(tex, th);
+			loaded = loaded && tw;
+			w = _max(w, tw);
+			h = _max(h, th);
+		}
+		if (!loaded)
+		{
+			waiting = true;
+			continue;
+		}
+		t.rt.create(t.name.c_str(), w, h, D3DFMT_A8R8G8B8, 1, false, true);
+
+		for (u32 o = 0; o < 4; ++o)
+			RCache.set_RT(o ? nullptr : t.rt->pRT, o);
+		RCache.set_ZB(nullptr);
+		D3D_VIEWPORT vp = {};
+		vp.Width = float(w);
+		vp.Height = float(h);
+		vp.MaxDepth = 1;
+		HW.pContext->RSSetViewports(1, &vp);
+
+		// stub_screen_space maps screen pixels to the viewport
+		u32 offset = 0;
+		const float sw = float(RenderScreenWidth());
+		const float sh = float(RenderScreenHeight());
+		FVF::TL* pv = (FVF::TL*)RCache.Vertex.Lock(4, RImplementation.Target->bus_quad()->vb_stride, offset);
+		pv->set(0, sh, EPS_S, 1.0f, 0, 0.0f, 1.0f); pv++;
+		pv->set(0, 0, EPS_S, 1.0f, 0, 0.0f, 0.0f); pv++;
+		pv->set(sw, sh, EPS_S, 1.0f, 0, 1.0f, 1.0f); pv++;
+		pv->set(sw, 0, EPS_S, 1.0f, 0, 1.0f, 0.0f); pv++;
+		RCache.Vertex.Unlock(4, RImplementation.Target->bus_quad()->vb_stride);
+
+		RCache.set_Element(t.shader->E[0]);
+		RCache.set_CullMode(CULL_NONE);
+		RCache.set_Stencil(FALSE);
+		RCache.set_Geometry(RImplementation.Target->bus_quad());
+		RCache.Render(D3DPT_TRIANGLELIST, offset, 0, 4, 0, 2);
+		RCache.set_RT(nullptr, 0);
+		HW.pContext->GenerateMips(t.rt->pTexture->get_SRView());
+		t.built = true;
+		Msg("* ssfx terrain heights %s %ux%u: %s", t.name.c_str(), w, h, t.layers.c_str());
+	}
+	terrain_heights_pending = waiting;
 }
