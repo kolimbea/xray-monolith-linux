@@ -12,7 +12,7 @@
 #include "restriction_space.h"
 #include "ai_space.h"
 #include "../xrServerEntities/script_engine.h"
-#include "../xrServerEntities/xrServer_Objects_ALife_Smartcovers.h"
+#include "../xrServerEntities/xrServer_Objects_Alife_Smartcovers.h"
 
 extern u16 script_server_object_version();
 

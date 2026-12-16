@@ -113,7 +113,7 @@ CObjectFactory* get_object_factory()
 
 #include "inventory_item_object.h"
 #include "Flashlight.h"
-#include "grenadelauncher.h"
+#include "GrenadeLauncher.h"
 
 #pragma optimize("s",on)
 void CObjectFactory::script_register(lua_State* L)

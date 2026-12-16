@@ -11,6 +11,12 @@
 #include <AL/efx.h>
 #include <atomic>
 #include <AL/alext.h>
+// the system OpenAL (Linux) lacks the bundled OpenAL's loudness meter: the same declaration, and
+// alcGetProcAddress finds no such function there, so level.get_output_loudness() reports false
+#ifndef ALC_DMN_output_loudness
+#define ALC_DMN_output_loudness 1
+typedef ALCboolean(ALC_APIENTRY* LPALCGETOUTPUTLOUDNESSDMN)(ALCdevice* device, ALCfloat* values);
+#endif
 
 BOOL reverb_overwrite = FALSE;
 
