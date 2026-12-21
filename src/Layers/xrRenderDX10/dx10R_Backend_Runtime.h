@@ -359,6 +359,22 @@ IC void CBackend::Render_Instanced(D3DPRIMITIVETYPE T, u32 baseV, u32 countV, u3
 	constants.flush();
 	HW.pContext->DrawIndexedInstanced(iIndexCount, instances, startI, baseV, 0);
 }
+
+IC void CBackend::Render_IndexedIndirect(D3DPRIMITIVETYPE T, ID3D11Buffer* args, UINT offset)
+{
+	const D3D_PRIMITIVE_TOPOLOGY Topology = TranslateTopology(T);
+
+	stat.calls++;
+
+	ApplyPrimitieTopology(Topology);
+	SRVSManager.Apply();
+	ApplyRTandZB();
+	ApplyVertexLayout();
+	StateManager.Apply();
+	//	State manager may alter constants
+	constants.flush();
+	HW.pContext->DrawIndexedInstancedIndirect(args, offset);
+}
 #endif
 
 IC void CBackend::Render(D3DPRIMITIVETYPE T, u32 startV, u32 PC)

@@ -5,12 +5,30 @@
 #include	"GameObject.h"
 #include	"game_object_space.h"
 #include	"../Include/xrRender/KinematicsAnimated.h"
+#include <mutex>
+#include <set>
+#include <string>
+
+void LogMissingAnimation(LPCSTR model, LPCSTR motion)
+{
+	if (!model || !*model) model = "<unknown>";
+	if (!motion || !*motion) motion = "<unnamed>";
+	static std::mutex lock;
+	static std::set<std::pair<std::string, std::string>> reported;
+	{
+		std::lock_guard<std::mutex> guard(lock);
+		if (!reported.emplace(model, motion).second) return;
+	}
+	Msg("! Missing or invalid animation [%s] for model [%s]", motion, model);
+}
 
 CBlend* PlayMotionByParts(IKinematicsAnimated* sa, MotionID motion_ID, BOOL bMixIn, PlayCallback Callback,
                           LPVOID CallbackParam)
 {
 	CBlend* ret = 0;
-	CMotionDef* md = sa->LL_GetMotionDef(motion_ID);
+	CMotionDef* md = sa && motion_ID.valid() ? sa->LL_GetMotionDef(motion_ID) : nullptr;
+	if (!md)
+		return nullptr;
 
 	if (md->bone_or_part != BI_NONE)
 		return sa->LL_PlayCycle(md->bone_or_part, motion_ID, bMixIn, Callback, CallbackParam);
@@ -27,10 +45,13 @@ CBlend* PlayMotionByParts(IKinematicsAnimated* sa, MotionID motion_ID, BOOL bMix
 
 CBlend* anim_script_callback::play_cycle(IKinematicsAnimated* sa, const shared_str& anim)
 {
+	if (!sa || !anim.size())
+		return nullptr;
 	MotionID m = sa->LL_MotionID(*anim);
-	if(!m.valid( ))
-		return NULL;
-	if (sa->LL_GetMotionDef(m)->StopAtEnd())
+	CMotionDef* md = m.valid() ? sa->LL_GetMotionDef(m) : nullptr;
+	if (!md)
+		return nullptr;
+	if (md->StopAtEnd())
 	{
 		on_end = false;
 		on_begin = false;

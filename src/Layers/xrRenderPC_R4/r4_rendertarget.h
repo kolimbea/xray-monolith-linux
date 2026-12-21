@@ -113,6 +113,8 @@ public:
 
 	//--DSR-- HeatVision_start
 	ref_rt rt_Heat;
+	// realistic shader set only, never with MSAA (xrCore/ShaderSet.h)
+	ref_rt rt_Material;
 	//--DSR-- HeatVision_end
 
 	//
@@ -174,6 +176,7 @@ public:
 	ref_rt rt_smap_depth; // 24(32) bit,	depth
 	ref_rt rt_smap_depth_minmax; //	is used for min/max sm
 	ref_rt rt_smap_depth_far; // copy of the far sun cascade's map for the frames that reuse it (r4_sun_cascade_cache)
+	ref_rt rt_smap_depth_far_scope; // the scope view's own copy; made on its first far map, dropped when the scope idles
 	//	TODO: DX10: CHeck if we need old-style SMAP
 	//	IDirect3DSurface9*			rt_smap_ZB;		//
 
@@ -219,6 +222,9 @@ public:
 	ref_rt rt_ssfx_motion_vectors;
 
 	ref_rt rt_ssfx_prevPos;
+	// MSAA + SSR only: single-sample resolves of rt_ssfx_motion_vectors / rt_ssfx_prevPos
+	ref_rt rt_ssfx_motion_vectors_r;
+	ref_rt rt_ssfx_prevPos_r;
 	ref_rt rt_ssfx_pos_special;
 
 	ref_shader s_ssfx_water;
@@ -587,6 +593,7 @@ public:
 
 	bool need_to_render_sunshafts();
 	bool use_minmax_sm_this_frame();
+	void create_smap_depth_far_scope();
 
 	BOOL enable_scissor(light* L); // true if intersects near plane
 	void enable_dbt_bounds(light* L);

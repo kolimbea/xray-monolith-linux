@@ -16,6 +16,9 @@ struct VmaAllocation_T;
 typedef VmaAllocator_T *VmaAllocator;
 typedef VmaAllocation_T *VmaAllocation;
 
+// XR_OPT_STATS (vkObjects.h; undefined counts as 0 here, the header must not define it: xr_overlay_stats.h tests
+// #ifdef) adds diagnostic counters to Core, changing its layout, so it must be defined globally.
+
 namespace xrvk
 {
     // Log sink; the renderer points it at the engine log (Msg), the default writes to stderr.
@@ -50,6 +53,88 @@ namespace xrvk
         uint64_t done_value = 0;           // timeline value signalled by the slot's last submitted part
         VkQueryPool timestamps = VK_NULL_HANDLE; // (start, end) per timed part
         uint32_t timed = 0;                      // parts whose two timestamps were written
+        // r__gpu_pass_stats (GpuPasses): one timestamp per pass boundary, pass_keys[i] = the label of the interval
+        // starting at timestamp i (GpuPasses::kEnd: the part ends there). The pool exists once the stats were on.
+        VkQueryPool pass_ts = VK_NULL_HANDLE;
+        std::vector<uint16_t> pass_keys;
+        bool pass_open = false;      // the last timestamp of the recording part starts an interval
+        bool pass_overflow = false;  // more than GpuPasses::kMarks boundaries: the frame is not counted
+        bool pass_frame_end = false; // the slot's use ended with a presented frame (not flush_and_wait mid-frame)
+    };
+
+    // r__gpu_pass_stats: GPU time per named render pass. The renderer brackets passes with gpu_pass_begin/end on its
+    // render thread; passes nest and are reported by path ("sun/smap"), each with the time outside its children, and
+    // a pass with children also as a group total. A boundary records nothing itself: the next command buffer request
+    // (Core::cmd(), made under the context lock by every recording call) first writes one ALL_COMMANDS timestamp. So a
+    // frame's timestamps are in command stream order and its intervals never overlap; time with no pass open is
+    // "(unmarked)". A part's first timestamp waits for the previous submission, so idle time between parts is not
+    // counted. Read back without waiting when the frame slot is reused (next_frame() already waited for it); the slots
+    // of one presented frame (flush_and_wait splits a frame over several) are summed into one sample, and every 600
+    // samples one "* vk gpu passes:" line goes to the log.
+    // Off (the default): no query pool, no timestamp; a boundary is one test of a plain bool (inline below) and
+    // Core::cmd() tests one more.
+    void gpu_pass_stats(bool on); // the console command; may run before the device exists
+    bool gpu_pass_stats();
+    // Once per CRender::Render, on the render thread: takes the console switch over for this frame and closes every
+    // pass left open (the pass spanning the end of the previous frame). The switch changes only here, so the
+    // begin/end calls of one frame always pair.
+    void gpu_pass_frame();
+    namespace gpu_pass_detail
+    {
+        extern bool active; // render thread only (gpu_pass_frame)
+        void begin(const char *name);
+        void end();
+    } // namespace gpu_pass_detail
+    // name: a string that outlives the pass (a literal)
+    inline void gpu_pass_begin(const char *name)
+    {
+        if (gpu_pass_detail::active)
+            gpu_pass_detail::begin(name);
+    }
+    inline void gpu_pass_end()
+    {
+        if (gpu_pass_detail::active)
+            gpu_pass_detail::end();
+    }
+    struct GpuPassScope
+    {
+        explicit GpuPassScope(const char *name)
+        {
+            gpu_pass_begin(name);
+        }
+        ~GpuPassScope()
+        {
+            gpu_pass_end();
+        }
+        GpuPassScope(const GpuPassScope &) = delete;
+        GpuPassScope &operator=(const GpuPassScope &) = delete;
+    };
+    struct GpuPasses
+    {
+        static constexpr uint32_t kMarks = 1024; // timestamps per frame slot
+        static constexpr uint32_t kKeys = 192;   // labels; 0: no pass open, 1: every label past kKeys
+        static constexpr uint32_t kLabel = 64;   // a path longer than this is cut
+        static constexpr uint16_t kEnd = 0xffff;
+        static constexpr int kDepth = 8;         // deeper passes count to their ancestor at this depth
+        static constexpr uint32_t kWindow = 600; // presented frames per log line
+        std::atomic<bool> on{false};             // timestamps are written; changed at a frame end in next_frame()
+        // render thread: the open passes and the labels made of them. A label is its parent's key and a name.
+        uint16_t stack[kDepth + 1] = {}; // stack[d]: key of the open path of depth d (stack[0] = 0)
+        int depth = 0;
+        const char *names[kKeys] = {};
+        uint16_t parent[kKeys] = {};
+        char labels[kKeys][kLabel] = {};
+        std::atomic<uint32_t> count{0};
+        std::atomic<uint32_t> key{0};   // label of the innermost open pass
+        std::atomic<bool> dirty{false}; // key changed since the last timestamp
+        // next_frame: the presented frame being summed from its slots, and the window of finished frames
+        double cur_ms[kKeys] = {};
+        double cur_frame_ms = 0;
+        bool cur_any = false, cur_not_ready = false, cur_overflow = false, cur_truncated = false;
+        double ms[kKeys] = {};
+        double frame_ms = 0; // Frame::timestamps of the same frames (what "* vk stats" calls GPU ms)
+        uint32_t window = 0, frames = 0, not_ready = 0, overflow = 0, truncated = 0;
+        std::vector<uint64_t> results; // readback buffer, kMarks
     };
     class HostHeap;
 
@@ -69,6 +154,7 @@ namespace xrvk
         bool memory_budget = false;
         bool ngx = false; // the device extensions NVIDIA NGX needs are enabled (vkCore.cpp create_device)
         uint32_t max_push_descriptors = 0; // VK_KHR_push_descriptor limit per set
+        uint32_t max_dynamic_uniform_buffers = 0; // maxDescriptorSetUniformBuffersDynamic
         // Program descriptors in allocated sets instead of push descriptors. On discrete Intel (Mesa ANV) a push
         // after a draw copies the whole previous set out of write-combined VRAM with the CPU (~17 us a draw over
         // PCIe); a full set written to a new descriptor set is writes only. On for discrete Intel GPUs,
@@ -81,6 +167,12 @@ namespace xrvk
         // fragment size (1 or 2, square) the engine asks for the next draws (xrRender vrs_scope)
         bool vrs = false;
         uint32_t shading_rate = 1;
+        // r__scope_scissor: while clip_gen is odd, draws into targets of exactly clip_size are scissored to clip_rect
+        // (the scope pass of a 3DSS lens only needs the part of the frame the lens samples); clip_gen changes on
+        // every set and clear so contexts reset their scissors
+        uint32_t clip_gen = 0;
+        VkExtent2D clip_size{};
+        VkRect2D clip_rect{};
         // identity of the driver's shader binaries (VK_EXT_shader_object): a cached binary is valid only for these
         uint8_t shader_binary_uuid[VK_UUID_SIZE] = {};
         uint32_t shader_binary_version = 0;
@@ -167,8 +259,44 @@ namespace xrvk
         // adds (sign 1) or removes (-1) a live allocation of `kind`
         void track(int kind, VmaAllocation a, int sign);
         // performance counters, accumulated until read (frame statistics)
+        // gpu_ms / gpu_samples: complete slots only. A slot with more parts than Frame::kTimedParts has no GPU total
+        // and counts in gpu_incomplete instead (cumulative; "* vk stats" prints its delta per window).
         double gpu_ms = 0, wait_ms = 0;
         uint32_t gpu_samples = 0, submits = 0, query_polls = 0; // query_polls: GetData answered "not ready"
+        uint64_t gpu_incomplete = 0;
+#if XR_OPT_STATS
+        // Wait and submission accounting for the XR_OPT_STATS suffix of "* vk stats", reset with the window. Written
+        // by the thread recording/presenting with the immediate context (as wait_ms), except the device idle pair.
+        // Waits that never overlap: wait_ms (frame slot waits, flush_and_wait's included, and the r_low_latency
+        // wait), fw_idle_ms and idle_ns. fw_ms is inclusive: fw_slot_ms (already in wait_ms) + fw_idle_ms + CPU work.
+        struct OptStats
+        {
+            // Context::kPartDraws: Core::flush() of a part with at least this many draws is counted as the
+            // automatic cut of Context::begin_rendering (a GetData/Flush landing past it is counted there too)
+            static constexpr uint32_t kAutoCutDraws = 512;
+            uint64_t flushes = 0, flush_cuts = 0;           // Core::flush() calls that submitted a part
+            uint64_t fw_calls = 0, fw_submits = 0;          // flush_and_wait calls, those that submitted a part
+            double fw_ms = 0, fw_slot_ms = 0, fw_idle_ms = 0; // inclusive; its next_frame slot wait; vkQueueWaitIdle
+            // wait_idle (vkDeviceWaitIdle) on any thread; the reader takes them with exchange(0), reset() skips them
+            std::atomic<uint64_t> idle_calls{0}, idle_ns{0};
+            uint64_t slots = 0, untimed_parts = 0, unanswered = 0; // slots read back; parts past kTimedParts; no result
+            uint32_t peak_parts = 0;                               // most parts in one slot
+            void reset()
+            {
+                flushes = flush_cuts = fw_calls = fw_submits = 0;
+                fw_ms = fw_slot_ms = fw_idle_ms = 0;
+                slots = untimed_parts = unanswered = 0;
+                peak_parts = 0;
+            }
+        } opt;
+#endif
+        GpuPasses passes;
+        void pass_stamp(VkCommandBuffer cb, uint16_t key); // one timestamp into the frame slot being recorded
+        void pass_collect(Frame &f, double frame_ms, bool truncated); // frame_ms < 0: the slot's GPU time is unknown
+        void pass_latch();                                            // applies the console command at a frame end
+        void pass_log();
+        uint64_t timestamp_mask() const; // timestamp_bits as a mask for differences
+        bool mid_frame = false;          // next_frame() called by flush_and_wait (the frame goes on)
         // Runs `fn` (destroying Vulkan objects) once the GPU finished every frame recorded so far.
         // Thread-safe.
         void defer(std::function<void()> fn);

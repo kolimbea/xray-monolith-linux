@@ -25,4 +25,19 @@ namespace xrvk
     // descriptors and dynamic state behind.
     void record_external(ID3D11DeviceContext *context, ID3D11Resource *const *textures, uint32_t count,
                          const std::function<void(VkCommandBuffer)> &record);
+    // A region of subresource 0 of one texture into subresource 0 of another (CopySubresourceRegion's arguments).
+    struct ImageRegionCopy
+    {
+        ID3D11Resource *dst = nullptr;
+        uint32_t dst_x = 0, dst_y = 0;
+        ID3D11Resource *src = nullptr;
+        uint32_t src_x = 0, src_y = 0, width = 0, height = 0;
+    };
+    // Records the copies on the frame's command buffer with one end of the rendering scope and one transfer barrier
+    // pair for all of them, where a CopySubresourceRegion each costs both every time. No barrier separates the copies:
+    // no copy may read or write another one's destination region. Copies between formats of different texel sizes and
+    // copies naming a buffer or a staging texture are dropped.
+    void copy_image_regions(ID3D11DeviceContext *context, const ImageRegionCopy *copies, uint32_t count);
+    // Device memory of a texture's image (its allocation, alignment included); 0 for buffers and staging textures.
+    uint64_t image_memory_bytes(ID3D11Resource *texture);
 } // namespace xrvk

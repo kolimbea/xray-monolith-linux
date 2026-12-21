@@ -40,6 +40,7 @@ protected:
 	bool m_sounds_enabled;
 	bool m_nextFireMode;
 	bool m_needReload;
+	bool m_shotgunUnjam = false;
 	bool m_bUseStrictReloadMark = false;
     bool m_pendingShot;
 	// General
@@ -74,6 +75,8 @@ protected:
 	void __stdcall UpdateSoundsPositions();
 
 	bool TryReload();
+	void RestoreShotgunAmmo(CSE_Abstract* DC);
+	bool TryStartShotgunUnjam();
 
 private:
 	LPCSTR empty_click_layer;

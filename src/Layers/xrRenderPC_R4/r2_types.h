@@ -79,6 +79,8 @@
 
 #define		r2_RT_scopert		"$user$scopeRT" //crookr
 #define		r2_RT_heat			"$user$heat" //--DSR-- HeatVision
+// material of the realistic shader set (G-buffer slot 4): metal, porosity, class, cavity
+#define		r2_RT_xrn_material	"$user$xrn_material"
 
 #define		r2_RT_smaa_edgetex "$user$smaa_edgetex"
 #define		r2_RT_smaa_blendtex "$user$smaa_blendtex"
@@ -124,6 +126,9 @@
 #define		r2_RT_ssfx_motion_vectors	"$user$ssfx_motion_vectors" // Motion vectors
 
 #define		r2_RT_ssfx_prevPos		"$user$ssfx_prev_p" // Prev Position
+// Single-sample resolves of the two targets above, made for the SSR shaders under MSAA
+#define		r2_RT_ssfx_motion_vectors_r	"$user$ssfx_motion_vectors_r"
+#define		r2_RT_ssfx_prevPos_r		"$user$ssfx_prev_p_r"
 #define		r2_RT_ssfx_pos_special	"$user$ssfx_pos_special" // SSS24 position: packed normal, no-HUD depth, depth, mat ID
 
 #define		JITTER(a) r2_jitter #a

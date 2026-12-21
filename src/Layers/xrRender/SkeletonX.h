@@ -123,6 +123,7 @@ public:
 	}
 
 	virtual void SetParent(CKinematics* K) { Parent = K; }
+	CKinematics* GetParent() const { return Parent; }
 	virtual void AfterLoad(CKinematics* parent, u16 child_idx) =0;
 	virtual void EnumBoneVertices(SEnumVerticesCallback& C, u16 bone_id) =0;
 	virtual BOOL PickBone(IKinematics::pick_result& r, float dist, const Fvector& start, const Fvector& dir,

@@ -1,0 +1,19 @@
+// bloom_luminance_1.ps: X-Ray Native Realistic exposure metering, first reduction (frame -> 64x64).
+// x: mean log2 luminance, y: mean luminance of the four taps. The log-average (geometric mean) meters a scene
+// the way a camera's average metering does (E. Reinhard et al., "Photographic tone reproduction for digital
+// images", SIGGRAPH 2002): a bright window or sky no longer darkens a whole interior. The plain mean is kept to
+// bound how far the log-average may lift dark scenes (bloom_luminance_3.ps).
+#include "common.h"
+
+float xrn_luminance(float2 tc)
+{
+	const float3 c = s_image.SampleLevel(smp_rtlinear, tc, 0).rgb;
+	return max(dot(c, LUMINANCE_VECTOR * def_hdr), 1e-4);
+}
+
+float4 main(p_build I) : SV_Target
+{
+	const float4 l = float4(xrn_luminance(I.Tex0), xrn_luminance(I.Tex1), xrn_luminance(I.Tex2), xrn_luminance(I.Tex3));
+	// clamp the logs: a sun disk or a black pixel must not dominate the mean
+	return float4(dot(clamp(log2(l), -10.0, 8.0), 0.25), dot(l, 0.25), 0.0, 0.0);
+}

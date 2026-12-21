@@ -346,21 +346,10 @@ void CKinematicsAnimated::LL_CloseCycle(u16 part, u8 mask_channel /*= (1<<0)*/)
 
 float CKinematicsAnimated::get_animation_length(MotionID motion_ID)
 {
-	VERIFY(motion_ID.slot<m_Motions.size());
-
-	SMotionsSlot& slot = m_Motions[motion_ID.slot];
-
-	VERIFY(LL_GetBoneRoot() < slot.bone_motions.size());
-
-	MotionVec* bone_motions = slot.bone_motions[LL_GetBoneRoot()];
-
-	VERIFY(motion_ID.idx < bone_motions->size());
-
-	CMotionDef* const m_def = slot.motions.motion_def(motion_ID.idx);
-
-	float const anim_speed = m_def ? m_def->Speed() : 1.f;
-
-	return bone_motions->at(motion_ID.idx).GetLength() / anim_speed;
+	CMotionDef* def = LL_GetMotionDef(motion_ID);
+	CMotion* root = def ? LL_GetRootMotion(motion_ID) : nullptr;
+	const float speed = def ? def->Speed() : 0.f;
+	return root && speed > EPS ? root->GetLength() / speed : 0.f;
 }
 
 void CKinematicsAnimated::IBlendSetup(CBlend& B, u16 part, u8 channel, MotionID motion_ID, BOOL bMixing,
@@ -431,7 +420,7 @@ CBlend* CKinematicsAnimated::LL_PlayCycle(u16 part, MotionID motion_ID, BOOL bMi
                                           LPVOID CallbackParam, u8 channel/*=0*/)
 {
 	// validate and unroll
-	if (!motion_ID.valid()) return 0;
+	if (!LL_GetRootMotion(motion_ID)) return nullptr;
 	if (BI_NONE == part)
 	{
 		for (u16 i = 0; i < MAX_PARTS; i++)
@@ -440,7 +429,7 @@ CBlend* CKinematicsAnimated::LL_PlayCycle(u16 part, MotionID motion_ID, BOOL bMi
 		return 0;
 	}
 	if (part >= MAX_PARTS) return 0;
-	if (0 == m_Partition->part(part)) return 0;
+	if (!m_Partition || !m_Partition->part(part)) return 0;
 
 	//	shared_motions* s_mots	= &m_Motions[motion.slot];
 	//	CMotionDef* m_def		= s_mots->motion_def(motion.idx);
@@ -473,9 +462,7 @@ CBlend* CKinematicsAnimated::LL_PlayCycle(u16 part, MotionID motion_ID, BOOL bMi
 CBlend* CKinematicsAnimated::LL_PlayCycle(u16 part, MotionID motion_ID, BOOL bMixIn, PlayCallback Callback,
                                           LPVOID CallbackParam, u8 channel /*=0*/)
 {
-	VERIFY(motion_ID.valid());
-	CMotionDef* m_def = m_Motions[motion_ID.slot].motions.motion_def(motion_ID.idx);
-	VERIFY(m_def);
+	CMotionDef* m_def = LL_GetMotionDef(motion_ID);
 	if (!m_def) return NULL;
 	return LL_PlayCycle(part, motion_ID, bMixIn,
 	                    m_def->Accrue(), m_def->Falloff(), m_def->Speed(), m_def->StopAtEnd(),
@@ -497,11 +484,7 @@ CBlend* CKinematicsAnimated::PlayCycle(LPCSTR N, BOOL bMixIn, PlayCallback Callb
 CBlend* CKinematicsAnimated::PlayCycle(MotionID motion_ID, BOOL bMixIn, PlayCallback Callback, LPVOID CallbackParam,
                                        u8 channel /*= 0*/)
 {
-	VERIFY(motion_ID.valid());
-	if (!motion_ID.valid()) return NULL;
-
-	CMotionDef* m_def = m_Motions[motion_ID.slot].motions.motion_def(motion_ID.idx);
-	VERIFY(m_def);
+	CMotionDef* m_def = LL_GetMotionDef(motion_ID);
 	if (!m_def) return NULL;
 	return LL_PlayCycle(m_def->bone_or_part, motion_ID, bMixIn,
 	                    m_def->Accrue(), m_def->Falloff(), m_def->Speed(), m_def->StopAtEnd(),
@@ -511,9 +494,7 @@ CBlend* CKinematicsAnimated::PlayCycle(MotionID motion_ID, BOOL bMixIn, PlayCall
 CBlend* CKinematicsAnimated::PlayCycle(u16 partition, MotionID motion_ID, BOOL bMixIn, PlayCallback Callback,
                                        LPVOID CallbackParam, u8 channel, float speed)
 {
-	VERIFY(motion_ID.valid());
-	CMotionDef* m_def = m_Motions[motion_ID.slot].motions.motion_def(motion_ID.idx);
-	VERIFY(m_def);
+	CMotionDef* m_def = LL_GetMotionDef(motion_ID);
 	if (!m_def) return NULL;
 	return LL_PlayCycle(partition, motion_ID, bMixIn,
 	                    m_def->Accrue(), m_def->Falloff(), m_def->Speed() * speed, m_def->StopAtEnd(),
@@ -546,9 +527,7 @@ MotionID CKinematicsAnimated::ID_FX(LPCSTR N)
 
 CBlend* CKinematicsAnimated::PlayFX(MotionID motion_ID, float power_scale)
 {
-	VERIFY(motion_ID.valid());
-	CMotionDef* m_def = m_Motions[motion_ID.slot].motions.motion_def(motion_ID.idx);
-	VERIFY(m_def);
+	CMotionDef* m_def = LL_GetMotionDef(motion_ID);
 	if (!m_def) return NULL;
 	return LL_PlayFX(m_def->bone_or_part, motion_ID,
 	                 m_def->Accrue(), m_def->Falloff(),

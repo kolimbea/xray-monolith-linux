@@ -1,0 +1,151 @@
+// ssfx_ao.ps: X-Ray Native Realistic ambient occlusion (GTAO) in the engine's SSFX AO pass.
+// Ground-truth based AO: J. Jimenez, X. Wu, A. Pesce, A. Jarabo, "Practical Realtime Strategies for Accurate
+// Indirect Occlusion", SIGGRAPH 2016 course: per slice the two horizon angles, then the cosine-weighted visibility
+// integral against the normal projected into the slice. Pass interface (inputs, ao_setup, output in .w) is the
+// engine's; the shader is ours. Runs at 1/ao_setup.x resolution; ssfx_ao_blur.ps denoises.
+#include "common.h"
+
+uniform float4 ao_setup;       // x: resolution divider, y: intensity, w: radius (mod settings)
+uniform float4 ssfx_ao_setup2; // x: max distance
+Texture2D s_motion_vectors;    // xy: motion in uv since the last frame, z: HUD mask
+Texture2D jitter0;
+Texture2D ssfx_ao;             // last frame's output of this pass (engine copy): accumulated AO in .w
+Texture2D s_prev_pos;          // last frame's position buffer (.z = view depth)
+// s_diffuse (albedo, gamma-encoded; declared by common.h) is bound to this pass by the engine for the multi-bounce
+
+// Temporal accumulation (exponential history as in temporal AA: B. Karis, "High-quality temporal supersampling",
+// SIGGRAPH 2014; GTAO's own temporal filter, Jimenez et al. 2016): the per-pixel noise changes every frame, so
+// about 1/(1-XRN_AO_HISTORY) frames of samples average out. History is dropped where the surface was not
+// visible last frame (depth mismatch), off screen, or on the HUD.
+#define XRN_AO_HISTORY 0.88
+
+// Light bouncing between nearby surfaces brightens occluded areas of light materials (snow, concrete) more than dark
+// ones: Jimenez et al. 2016 fitted multi-bounce term, with the albedo's luminance
+float xrn_ao_multibounce(float ao, float albedo)
+{
+	const float a = 2.0404 * albedo - 0.3324;
+	const float b = -4.7951 * albedo + 0.6417;
+	const float c = 2.7552 * albedo + 0.6903;
+	return max(ao, ((ao * a + b) * ao + c) * ao);
+}
+float xrn_ao_temporal(float ao, float2 tc, float z, float2 motion)
+{
+	const float2 prev_tc = tc - motion;
+	[branch] if (any(prev_tc < 0.0) || any(prev_tc > 1.0))
+		return ao;
+	const float prev_z = s_prev_pos.SampleLevel(smp_nofilter, prev_tc, 0).z;
+	const float docc = abs(prev_z - z) / max(z, 0.1);
+	const float w = XRN_AO_HISTORY * saturate(1.0 - docc * 20.0); // full trust below 1 %, none above 5 %
+	const float hist = ssfx_ao.SampleLevel(smp_nofilter, prev_tc / ao_setup.x, 0).w;
+	return lerp(ao, hist, w);
+}
+sampler smp_jitter;
+
+#define XRN_AO_RADIUS 0.8 // metres
+#define XRN_AO_STRENGTH 0.75
+#define XRN_AO_FLORA 0.35 // foliage is thin and lets sky light through
+// quality follows the Screen Space Shaders AO quality setting (ssfx_ao_quality 2..8, engine macro): steps per
+// side = quality, a second slice from 6 up. Default 4 = 1 slice x 2 sides x 4 steps (~1.3 ms at 1600x900).
+#ifdef SSFX_AO_QUALITY
+#define XRN_AO_STEPS clamp(SSFX_AO_QUALITY, 2, 8)
+#define XRN_AO_SLICES (SSFX_AO_QUALITY >= 6 ? 2 : 1)
+#else
+#define XRN_AO_STEPS 4
+#define XRN_AO_SLICES 1 // the noise rotates the slice per pixel; the blur passes integrate the directions
+#endif
+
+// acos with max error ~1e-3 rad (S. Lagarde, "Inverse trigonometric functions GPU optimization for AMD GCN", 2014)
+float xrn_acos(float x)
+{
+	const float a = abs(x);
+	const float r = (-0.156583 * a + 1.5707963) * sqrt(1.0 - a);
+	return x >= 0.0 ? r : 3.14159265 - r;
+}
+
+// view depth packed into two 8-bit channels (the AO target is RGBA8) so the blur passes read one texture
+#define XRN_AO_DEPTH_RANGE 256.0 // metres; AO stops well before (mod's max distance)
+float2 xrn_ao_pack_depth(float z)
+{
+	const float v = saturate(z / XRN_AO_DEPTH_RANGE) * 65535.0;
+	const float hi = floor(v / 256.0);
+	return float2(hi, v - hi * 256.0) / 255.0;
+}
+
+float3 xrn_ao_view_pos(float2 pix)
+{
+	const float z = s_position.Load(int3(pix, 0)).z;
+	return float3(z * (pix * pos_decompression_params.zw - pos_decompression_params.xy), z);
+}
+
+float4 main(p_screen I) : SV_Target
+{
+	const float scale = max(ao_setup.x, 1.0);
+	const float2 tc = I.tc0.xy * scale;
+	const float2 pix = I.hpos.xy * scale;
+	const float4 pos = s_position.Load(int3(pix, 0));
+	const float3 P = float3(pos.z * (pix * pos_decompression_params.zw - pos_decompression_params.xy), pos.z);
+	const float2 zp = xrn_ao_pack_depth(P.z <= SKY_EPS ? XRN_AO_DEPTH_RANGE : P.z);
+	const float4 mv = s_motion_vectors.SampleLevel(smp_nofilter, tc, 0);
+	if (P.z <= SKY_EPS || P.z >= ssfx_ao_setup2.x || mv.z > 0.5)
+		return float4(zp, 0, 1);
+	const float3 N = gbuf_unpack_normal(pos.xy);
+	const float3 V = normalize(-P);
+
+	// the radius on screen in full-resolution pixels (pos_decompression_params.zw = view units per pixel at z=1)
+	const float r_px = min(XRN_AO_RADIUS / (P.z * pos_decompression_params.z), 160.0);
+	if (r_px < 2.0)
+		return float4(zp, 0, 1);
+	const float3 noise = jitter0.SampleLevel(smp_jitter, (tc + timers.xx) * 100.0, 0).xyz;
+
+	float vis = 0.0;
+	[unroll] for (int s = 0; s < XRN_AO_SLICES; ++s)
+	{
+		const float phi = (s + noise.x) * (3.14159265 / XRN_AO_SLICES);
+		const float2 dir = float2(cos(phi), sin(phi));
+		// the slice direction in view space, consistent with how positions are rebuilt from pixels
+		const float3 dir3 = normalize(float3(dir * pos_decompression_params.zw, 0.0));
+		const float3 ortho = normalize(dir3 - dot(dir3, V) * V);
+		const float3 axis = cross(ortho, V);
+		const float3 np = N - axis * dot(N, axis);
+		const float np_len = max(length(np), 1e-4);
+		const float cos_n = saturate(dot(np, V) / np_len);
+		const float n = sign(dot(np, ortho)) * xrn_acos(cos_n);
+
+		float c[2];
+		[unroll] for (int side = 0; side < 2; ++side)
+		{
+			const float sgn = side == 0 ? -1.0 : 1.0;
+			const float lowest = cos(n + sgn * 1.5707963);
+			float best = lowest;
+			[unroll] for (int i = 0; i < XRN_AO_STEPS; ++i)
+			{
+				const float t = (i + noise.y) / XRN_AO_STEPS;
+				const float2 o = sgn * dir * max(t * t * r_px, 1.0 + i);
+				const float3 d = xrn_ao_view_pos(pix + o) - P;
+				const float d2 = dot(d, d);
+				const float h = dot(d, V) * rsqrt(max(d2, 1e-6));
+				const float falloff = saturate(1.0 - d2 / (XRN_AO_RADIUS * XRN_AO_RADIUS));
+				best = max(best, lerp(lowest, h, falloff));
+			}
+			c[side] = best;
+		}
+		const float h1 = n + max(-xrn_acos(c[0]) - n, -1.5707963);
+		const float h2 = n + min(xrn_acos(c[1]) - n, 1.5707963);
+		const float sin_n = sin(n);
+		vis += np_len * 0.25 * ((-cos(2.0 * h1 - n) + cos_n + 2.0 * h1 * sin_n) + (-cos(2.0 * h2 - n) + cos_n + 2.0 * h2 * sin_n));
+	}
+	float ao = saturate(vis / XRN_AO_SLICES);
+#if defined(MAT_FLORA)
+	const bool flora = abs(gbuf_unpack_mtl(pos.w) - MAT_FLORA) <= 0.04;
+#elif defined(MAT_FLORA_SENTINEL) // Atmospherics tags foliage with its own code
+	const bool flora = abs(gbuf_unpack_mtl(pos.w) - MAT_FLORA_SENTINEL) <= MAT_FLORA_SENTINEL_E;
+#else
+	const bool flora = false;
+#endif
+	ao = lerp(1.0, ao, XRN_AO_STRENGTH * (flora ? XRN_AO_FLORA : 1.0));
+	ao = lerp(ao, 1.0, smoothstep(0.8 * ssfx_ao_setup2.x, ssfx_ao_setup2.x, P.z));
+	const float3 albedo = SRGBToLinear(s_diffuse.Load(int3(pix, 0)).rgb);
+	ao = xrn_ao_multibounce(ao, dot(albedo, LUMINANCE_VECTOR));
+	ao = xrn_ao_temporal(ao, tc, P.z, mv.xy);
+	return float4(zp, 0, ao);
+}

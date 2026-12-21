@@ -9,6 +9,7 @@
 #include "device.h"
 #include "IGame_Persistent.h"
 #include "XR_IOConsole.h"
+#include "../xrCore/ShaderSet.h"
 
 static const char* GetCustomCompressedFontDataTTF(int* out_size);
 static const char* GetIconCompressedFontDataTTF(int* out_size);
@@ -27,6 +28,44 @@ namespace xr_imgui
 
     // the launcher's "Realistic scope" settings in game: applied at once through the console commands and
     // saved to user.ltx (cfg_save) when a switch is flipped or a slider let go
+    static bool graphics_window = false;
+
+    // r__shader_set: the mods' scene shaders or ours (xrCore/ShaderSet.h); the renderer reads it when it is
+    // created, so the window says which set runs now and that a change needs a restart
+    static void ShowGraphicsWindow(bool* open)
+    {
+        ImGui::SetNextWindowSize(ImVec2(420, 0), ImGuiCond_FirstUseEver);
+        if (!ImGui::Begin("Realistic graphics", open))
+        {
+            ImGui::End();
+            return;
+        }
+        static const char* const sets[][2] = {{"mods", "Shader mods (SSS, Atmospherics, ...)"},
+            {"realistic", "X-Ray Native Realistic"}};
+        const char* now = Console->GetToken("r__shader_set");
+        now = now ? now : "mods";
+        const char* now_label = now;
+        for (const auto& set : sets)
+            if (!xr_strcmp(now, set[0]))
+                now_label = set[1];
+        if (ImGui::BeginCombo("Scene shaders", now_label))
+        {
+            for (const auto& set : sets)
+                if (ImGui::Selectable(set[1], !xr_strcmp(now, set[0])))
+                {
+                    string256 cmd;
+                    xr_sprintf(cmd, "r__shader_set %s", set[0]);
+                    Console->ExecuteCommand(cmd, false);
+                    Console->ExecuteCommand("cfg_save", false);
+                }
+            ImGui::EndCombo();
+        }
+        ImGui::Text("Running now: %s", ShaderSet::id());
+        if (xr_strcmp(now, ShaderSet::id()))
+            ImGui::TextColored(ImVec4(1.f, 0.8f, 0.2f, 1.f), "Restart the game to switch.");
+        ImGui::End();
+    }
+
     static void ShowScopeWindow(bool* open)
     {
         ImGui::SetNextWindowSize(ImVec2(520, 0), ImGuiCond_FirstUseEver);
@@ -294,6 +333,7 @@ namespace xr_imgui
             if (imgui_demo)     ImGui::ShowDemoWindow(&imgui_demo);
             if (imgui_metrics)  ImGui::ShowMetricsWindow(&imgui_metrics);
             if (scope_window)   ShowScopeWindow(&scope_window);
+            if (graphics_window) ShowGraphicsWindow(&graphics_window);
         }
 
         if (io.WantSetMousePos)
@@ -354,6 +394,8 @@ namespace xr_imgui
 
                 if (ImGui::MenuItem("Realistic scope", nullptr, scope_window))
                     scope_window = !scope_window;
+                if (ImGui::MenuItem("Realistic graphics", nullptr, graphics_window))
+                    graphics_window = !graphics_window;
 
                 g_pGamePersistent->ImGui_OnRender("MenuFile");
 

@@ -101,6 +101,19 @@ CKinematics::CKinematics()
 
 	m_is_original_lod = false;
 	UCalc_ThisFrame = false;
+	ResetMotionHistory();
+}
+
+void CKinematics::ResetMotionHistory()
+{
+	// Skinned motion-vector history (CSkeletonX::_Render). CurrentFrame 0 means "never drawn": the legacy key
+	// (Device.dwFrame > CurrentFrame) advances on the first draw, and the Core.dwFrame key counts the saved
+	// transforms as last frame's only when CurrentFrame + 1 == Core.dwFrame, i.e. never after the first engine
+	// frame. u32(-1) would stop the legacy key from ever advancing. Identity matrices make any history read before
+	// the first advance a defined value instead of indeterminate memory.
+	CurrentFrame = 0;
+	Matrix_Prev.identity();
+	Matrix_Temp.identity();
 }
 
 CKinematics::~CKinematics()
@@ -129,7 +142,14 @@ void CKinematics::IBoneInstances_Create()
 	u32 size = bones->size();
 	bone_instances = xr_alloc<CBoneInstance>(size);
 	for (u32 i = 0; i < size; i++)
-		bone_instances[i].construct();
+	{
+		CBoneInstance& B = bone_instances[i];
+		B.construct();
+		// construct() leaves the motion-vector history unset; start it at the (identity) render transform.
+		B.mRenderTransform_prev.identity();
+		B.mRenderTransform_temp.identity();
+	}
+	++BonesRev; // T-0092: new instances, any packed bone rows are stale
 }
 
 void CKinematics::IBoneInstances_Destroy()
@@ -436,6 +456,7 @@ void CKinematics::Copy(dxRender_Visual* P)
 	hidden_bones = pFrom->hidden_bones;
 
 	IBoneInstances_Create();
+	ResetMotionHistory(); // fresh bone instances: no history carries over from the source model
 
 	for (u32 i = 0; i < children.size(); i++)
 		LL_GetChild(i)->SetParent(this);
@@ -457,6 +478,7 @@ void CKinematics::Spawn()
 	// bones
 	for (u32 i = 0; i < bones->size(); i++)
 		bone_instances[i].construct();
+	++BonesRev; // T-0092: construct() reset mRenderTransform
 	Update_Callback = NULL;
 	CalculateBones_Invalidate();
 	// wallmarks
@@ -523,6 +545,7 @@ void CKinematics::LL_SetBoneVisible(u16 bone_id, BOOL val, BOOL bRecursive)
 
 		bone_instances[bone_id].mRenderTransform.mul_43(bone_instances[bone_id].mTransform,
 			(*bones)[bone_id]->m2b_transform);
+		++BonesRev; // T-0092
 	}
 	else
 	{
@@ -562,6 +585,7 @@ void CKinematics::LL_SetBonesVisible(u64 mask)
 				(*bones)[bone_id]->m2b_transform);
 		}
 	}
+	++BonesRev; // T-0092
 	CalculateBones_Invalidate();
 	Visibility_Invalidate();
 }
@@ -608,6 +632,8 @@ bool CKinematics::CopyBonesFrom(IKinematics* _from)
 				copy_bone(id, src_id);
 		}
 	}
+
+	++BonesRev; // T-0092: root reset and copied render transforms (after CalculateBones' own bump)
 
 	// Bounds of the copied pose
 	vis.box = from->vis.box;

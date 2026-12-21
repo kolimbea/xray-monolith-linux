@@ -387,13 +387,17 @@ static int script_fs_searcher(lua_State* L)
 // literally: mod data (save extensions, settings caches) went to files with '\\' in their names in the
 // parent directory and was never found again. The path argument is resolved like every engine path
 // ('\\' separators, case-insensitive names) before the original function runs.
+// Upvalue 1: the original function. Upvalue 2: true only for io.open, whose second argument is a mode.
 static int resolve_path_then_call(lua_State* L)
 {
 	if (lua_type(L, 1) == LUA_TSTRING)
 	{
 		const std::string resolved = xr_resolve_path(lua_tostring(L, 1));
-		// io.open(path, "w"/"a"/"r+"): never write through the overlay's symlinks into a mod folder
-		if (lua_type(L, 2) == LUA_TSTRING && strpbrk(lua_tostring(L, 2), "wa+"))
+		// io.open(path, "w"/"a"/"r+"): never write through the overlay's symlinks into a mod folder.
+		// Only io.open: the second string of lfs.attributes ("access", "change", "modification") or
+		// io.lines ("*a") is not a mode, and detaching there replaced overlay links with copies on reads.
+		if (lua_toboolean(L, lua_upvalueindex(2)) && lua_type(L, 2) == LUA_TSTRING &&
+			strpbrk(lua_tostring(L, 2), "wa+"))
 			xr_detach_for_write(resolved, strpbrk(lua_tostring(L, 2), "a+") != nullptr);
 		lua_pushlstring(L, resolved.c_str(), resolved.size());
 		lua_replace(L, 1);
@@ -412,7 +416,8 @@ static void resolve_paths_of(lua_State* L, const char* lib, const char* fn)
 		lua_getfield(L, -1, fn);
 		if (lua_isfunction(L, -1))
 		{
-			lua_pushcclosure(L, resolve_path_then_call, 1);
+			lua_pushboolean(L, !strcmp(lib, "io") && !strcmp(fn, "open"));
+			lua_pushcclosure(L, resolve_path_then_call, 2);
 			lua_setfield(L, -2, fn);
 		}
 		else

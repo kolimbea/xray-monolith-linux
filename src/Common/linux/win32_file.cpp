@@ -25,8 +25,6 @@ struct Handle
     bool writable;
     pthread_t tid{};
     bool joined = false;
-    LPTHREAD_START_ROUTINE fn = nullptr;
-    void* arg = nullptr;
     // Event
     std::mutex m;
     std::condition_variable cv;
@@ -149,20 +147,28 @@ int CloseHandle(HANDLE handle)
 HANDLE CreateThread(_SECURITY_ATTRIBUTES*, size_t stack, LPTHREAD_START_ROUTINE fn, void* arg, uint32_t, uint32_t* id)
 {
     auto* h = new Handle{Kind::Thread, -1, false};
-    h->fn = fn;
-    h->arg = arg;
+    // The thread gets its own copy of the entry point: CloseHandle right after CreateThread (the Win32 "detach"
+    // idiom) deletes the Handle, possibly before the new thread has read fn/arg from it.
+    struct Start
+    {
+        LPTHREAD_START_ROUTINE fn;
+        void* arg;
+    };
+    auto* start = new Start{fn, arg};
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     if (stack)
         pthread_attr_setstacksize(&attr, stack < PTHREAD_STACK_MIN ? PTHREAD_STACK_MIN : stack);
     const int err = pthread_create(&h->tid, &attr, [](void* p) -> void* {
-        auto* self = (Handle*)p;
-        self->fn(self->arg);
+        const Start s = *(Start*)p;
+        delete (Start*)p;
+        s.fn(s.arg);
         return nullptr;
-    }, h);
+    }, start);
     pthread_attr_destroy(&attr);
     if (err)
     {
+        delete start;
         delete h;
         return nullptr; // CreateThread returns NULL on failure
     }

@@ -5,6 +5,7 @@
 
 #include "../../xrEngine/Environment.h"
 #include "../../Layers/xrRender/ResourceManager.h"
+#include "../../xrCore/ShaderSet.h"
 
 #include "../../xrEngine/xr_efflensflare.h"
 
@@ -221,6 +222,9 @@ dxEnvironmentRender::dxEnvironmentRender()
 	tsky1 = DEV->_CreateTexture("$user$sky1");
 }
 
+// realistic shader set: the current weather's cloud textures for cloud shadows (shaders_realistic/r3/xrn_sun.h)
+static ref_texture xrn_clouds[2];
+
 void dxEnvironmentRender::OnFrame(CEnvironment& env)
 {
 	PROF_EVENT("EnvironmentRender::OnFrame", PROF_CAT(Rendering));
@@ -253,6 +257,19 @@ void dxEnvironmentRender::OnFrame(CEnvironment& env)
 	_RELEASE(e0);
 	tsky1->surface_set(e1);
 	_RELEASE(e1);
+
+	if (ShaderSet::active())
+	{
+		for (u32 i = 0; i < 2; ++i)
+		{
+			if (!xrn_clouds[i])
+				xrn_clouds[i] = DEV->_CreateTexture(i ? "$user$xrn_clouds1" : "$user$xrn_clouds0");
+			CTexture* src = mixRen.clouds_r_textures.size() > i ? mixRen.clouds_r_textures[i].second._get() : nullptr;
+			ID3DBaseTexture* c = src ? src->surface_get() : nullptr;
+			xrn_clouds[i]->surface_set(c);
+			_RELEASE(c);
+		}
+	}
 
 	// ******************** Environment params (setting)
 #if defined(USE_DX10) || defined(USE_DX11)
@@ -423,6 +440,12 @@ void dxEnvironmentRender::OnDeviceDestroy()
 {
 	tsky0->surface_set(NULL);
 	tsky1->surface_set(NULL);
+	for (ref_texture& t : xrn_clouds)
+	{
+		if (t)
+			t->surface_set(NULL);
+		t.destroy();
+	}
 
 	sh_2sky.destroy();
 	sh_2geom.destroy();

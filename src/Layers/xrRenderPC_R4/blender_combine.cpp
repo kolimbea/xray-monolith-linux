@@ -34,6 +34,7 @@ void CBlender_combine::Compile(CBlender_Compile& C)
 
 		C.r_dx10Texture("s_position", r2_RT_P);
 		C.r_dx10Texture("s_diffuse", r2_RT_albedo);
+		C.r_dx10Texture("s_xrn_material", r2_RT_xrn_material); // realistic set only (else not declared)
 		C.r_dx10Texture("s_accumulator", r2_RT_accum);
 		C.r_dx10Texture("s_depth", r2_RT_depth);
 		C.r_dx10Texture("s_tonemap", r2_RT_luminance_cur);

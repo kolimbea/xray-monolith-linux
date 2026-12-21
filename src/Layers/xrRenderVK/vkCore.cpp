@@ -487,6 +487,7 @@ namespace xrvk
         VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &pdp};
         vkGetPhysicalDeviceProperties2(phys, &p2);
         c.max_push_descriptors = pdp.maxPushDescriptors;
+        c.max_dynamic_uniform_buffers = p2.properties.limits.maxDescriptorSetUniformBuffersDynamic;
         memcpy(c.shader_binary_uuid, sop.shaderBinaryUUID, VK_UUID_SIZE);
         c.shader_binary_version = sop.shaderBinaryVersion;
 
@@ -574,7 +575,15 @@ namespace xrvk
                 vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, f.timestamps, 2 * f.timed);
             recording = true;
             part_draws = 0;
+            if (passes.on.load(std::memory_order_relaxed))
+            {
+                passes.dirty.store(false, std::memory_order_relaxed);
+                pass_stamp(cb, uint16_t(passes.key.load(std::memory_order_acquire)));
+            }
         }
+        else if (passes.on.load(std::memory_order_relaxed) && passes.dirty.load(std::memory_order_relaxed) &&
+                 passes.dirty.exchange(false, std::memory_order_acq_rel))
+            pass_stamp(f.cmds[f.used - 1], uint16_t(passes.key.load(std::memory_order_acquire)));
         return f.cmds[f.used - 1];
     }
 
@@ -631,13 +640,22 @@ namespace xrvk
             vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, frames[frame].timestamps, 2 * frames[frame].timed + 1);
             ++frames[frame].timed;
         }
+        if (frames[frame].pass_open)
+            pass_stamp(cb, GpuPasses::kEnd); // closes the part's last pass interval
         XRVK_CHECK(vkEndCommandBuffer(cb));
         recording = false;
         Frame &f = frames[frame];
         VkCommandBufferSubmitInfo cbi[2] = {{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO}, {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO}};
         uint32_t ncb = 0;
         {
+            // The value advances while upload_lock is held: a loader thread tags its staging release with
+            // recording_value() under this lock, and an upload recorded after the lock is released goes into a
+            // new upload command buffer, i.e. with the next submission. Advancing the value after the unlock
+            // tagged such an upload one submission early, so its staging slice could be reused before the copy ran.
+            // Until vkQueueSubmit2 below returns, another thread may read a value not submitted yet. A release tagged
+            // with it is held longer, which is safe. Waits use values pushed by this thread after the submit (vkDXGI).
             std::lock_guard<std::mutex> g(upload_lock);
+            f.done_value = ++timeline_value; // this submission's value
             if (upload_open)
             {
                 VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
@@ -651,12 +669,11 @@ namespace xrvk
                 vkCmdPipelineBarrier2(upload_open, &d);
                 XRVK_CHECK(vkEndCommandBuffer(upload_open));
                 cbi[ncb++].commandBuffer = upload_open;
-                upload_pending.emplace_back(timeline_value + 1, upload_open); // this submission's value
+                upload_pending.emplace_back(f.done_value, upload_open);
                 upload_open = VK_NULL_HANDLE;
             }
         }
         cbi[ncb++].commandBuffer = cb;
-        f.done_value = ++timeline_value;
         ++submits;
 
         VkSemaphoreSubmitInfo waits{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
@@ -683,6 +700,7 @@ namespace xrvk
 
     void Core::next_frame()
     {
+        frames[frame].pass_frame_end = !mid_frame;
         frame = (frame + 1) % kFramesInFlight;
         Frame &f = frames[frame];
         if (f.done_value)
@@ -693,23 +711,347 @@ namespace xrvk
             wi.pValues = &f.done_value;
             const auto t0 = std::chrono::steady_clock::now();
             XRVK_CHECK(vkWaitSemaphores(device, &wi, UINT64_MAX));
-            wait_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            const double waited = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            wait_ms += waited;
+#if XR_OPT_STATS
+            if (mid_frame)
+                opt.fw_slot_ms += waited; // part of flush_and_wait's inclusive time and of wait_ms
+#endif
         }
+        double frame_ms = -1; // the GPU time of the slot's parts, for r__gpu_pass_stats
+        const bool truncated = f.used > f.timed;
+        if (truncated)
+            ++gpu_incomplete; // the timed parts are only part of the slot: no sample for the GPU ms average
+#if XR_OPT_STATS
+        if (f.used)
+        {
+            ++opt.slots;
+            opt.untimed_parts += f.used - f.timed;
+            opt.peak_parts = std::max(opt.peak_parts, f.used);
+        }
+#endif
         if (f.timed)
         {
             uint64_t ts[2 * Frame::kTimedParts] = {};
             if (vkGetQueryPoolResults(device, f.timestamps, 0, 2 * f.timed, sizeof(ts), ts, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
             {
+                frame_ms = 0;
+                const uint64_t mask = timestamp_mask(); // a counter wrap inside a part stays a short interval
                 for (uint32_t i = 0; i < f.timed; ++i)
-                    gpu_ms += double(ts[2 * i + 1] - ts[2 * i]) * props.limits.timestampPeriod * 1e-6;
-                ++gpu_samples;
+                    frame_ms += double((ts[2 * i + 1] - ts[2 * i]) & mask) * props.limits.timestampPeriod * 1e-6;
+                if (!truncated)
+                {
+                    gpu_ms += frame_ms;
+                    ++gpu_samples;
+                }
             }
+#if XR_OPT_STATS
+            else if (!truncated)
+                ++opt.unanswered; // a truncated slot counts in gpu_incomplete only
+#endif
             vkResetQueryPool(device, f.timestamps, 0, 2 * f.timed);
             f.timed = 0;
         }
+        pass_collect(f, frame_ms, truncated);
         XRVK_CHECK(vkResetCommandPool(device, f.pool, 0));
         f.used = 0;
         collect_completed();
+        pass_latch();
+    }
+
+    void Core::pass_stamp(VkCommandBuffer cb, uint16_t key)
+    {
+        Frame &f = frames[frame];
+        if (f.pass_keys.size() >= GpuPasses::kMarks)
+        {
+            f.pass_overflow = true; // the open interval stays unclosed: pass_collect drops the frame
+            f.pass_open = false;
+            return;
+        }
+        vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, f.pass_ts, uint32_t(f.pass_keys.size()));
+        f.pass_keys.push_back(key);
+        f.pass_open = key != GpuPasses::kEnd;
+    }
+
+    uint64_t Core::timestamp_mask() const
+    {
+        return timestamp_bits == 0 || timestamp_bits >= 64 ? ~0ull : (1ull << timestamp_bits) - 1;
+    }
+
+    namespace
+    {
+        void pass_frame_clear(GpuPasses &p)
+        {
+            std::fill(std::begin(p.cur_ms), std::end(p.cur_ms), 0.0);
+            p.cur_frame_ms = 0;
+            p.cur_any = p.cur_not_ready = p.cur_overflow = p.cur_truncated = false;
+        }
+    } // namespace
+
+    // A slot is a fragment of a presented frame: next_frame() reads the slots in the order they were used, so the
+    // fragments of one frame arrive together and the last one has pass_frame_end. A frame counts only when every
+    // fragment was read in full; otherwise it is skipped under its first reason.
+    void Core::pass_collect(Frame &f, double frame_ms, bool truncated)
+    {
+        GpuPasses &p = passes;
+        const uint32_t n = uint32_t(f.pass_keys.size());
+        // a slot recorded before the stats were switched off is only reset; one recorded while they were off has
+        // no timestamps and belongs to a frame that was off as a whole (the switch changes at frame ends only)
+        if (p.on.load(std::memory_order_relaxed))
+        {
+            if (n || f.pass_overflow)
+            {
+                p.cur_any = true;
+                VkResult r = VK_SUCCESS;
+                if (f.pass_overflow || f.pass_keys.back() != GpuPasses::kEnd)
+                    p.cur_overflow = true;
+                else if (truncated)
+                    p.cur_truncated = true; // frame_ms lacks the parts past Frame::kTimedParts: no matching total
+                else if (frame_ms < 0 ||
+                         (r = vkGetQueryPoolResults(device, f.pass_ts, 0, n, n * sizeof(uint64_t), p.results.data(),
+                                                    sizeof(uint64_t), VK_QUERY_RESULT_64_BIT)) != VK_SUCCESS)
+                {
+                    // no wait: the slot's submissions are complete here, so this is a driver answering late
+                    p.cur_not_ready = true;
+                    if (r != VK_SUCCESS && r != VK_NOT_READY)
+                        log("! r__gpu_pass_stats: vkGetQueryPoolResults: %s", result_name(r));
+                }
+                else
+                {
+                    const uint64_t *ts = p.results.data();
+                    const uint64_t mask = timestamp_mask();
+                    const double to_ms = double(props.limits.timestampPeriod) * 1e-6;
+                    for (uint32_t i = 0; i + 1 < n; ++i)
+                        if (f.pass_keys[i] != GpuPasses::kEnd)
+                            p.cur_ms[f.pass_keys[i]] += double((ts[i + 1] - ts[i]) & mask) * to_ms;
+                    p.cur_frame_ms += frame_ms;
+                }
+            }
+            if (f.pass_frame_end)
+            {
+                if (p.cur_any)
+                {
+                    ++p.window;
+                    if (p.cur_overflow)
+                        ++p.overflow;
+                    else if (p.cur_not_ready)
+                        ++p.not_ready;
+                    else if (p.cur_truncated)
+                        ++p.truncated;
+                    else
+                    {
+                        for (uint32_t k = 0; k < GpuPasses::kKeys; ++k)
+                            p.ms[k] += p.cur_ms[k];
+                        p.frame_ms += p.cur_frame_ms;
+                        ++p.frames;
+                    }
+                    pass_frame_clear(p);
+                }
+                if (p.window >= GpuPasses::kWindow)
+                    pass_log();
+            }
+        }
+        if (n)
+            vkResetQueryPool(device, f.pass_ts, 0, n);
+        f.pass_keys.clear();
+        f.pass_open = f.pass_overflow = false;
+    }
+
+    namespace
+    {
+        std::atomic<bool> g_pass_request{false}; // r__gpu_pass_stats
+    }
+
+    void gpu_pass_stats(bool on)
+    {
+        g_pass_request.store(on, std::memory_order_relaxed);
+    }
+
+    bool gpu_pass_stats()
+    {
+        return g_pass_request.load(std::memory_order_relaxed);
+    }
+
+    void Core::pass_latch()
+    {
+        GpuPasses &p = passes;
+        const bool want = g_pass_request.load(std::memory_order_relaxed);
+        if (mid_frame || want == p.on.load(std::memory_order_relaxed))
+            return; // only between presented frames, so a frame is timed whole or not at all
+        if (want && !timestamp_bits)
+        {
+            static bool told = false;
+            if (!told)
+                log("! r__gpu_pass_stats: the graphics queue has no timestamps; stats stay off");
+            told = true;
+            return;
+        }
+        if (want && !frames[0].pass_ts)
+            for (Frame &f : frames)
+            {
+                VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+                qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+                qi.queryCount = GpuPasses::kMarks;
+                XRVK_CHECK(vkCreateQueryPool(device, &qi, nullptr, &f.pass_ts));
+                vkResetQueryPool(device, f.pass_ts, 0, qi.queryCount);
+                f.pass_keys.reserve(GpuPasses::kMarks);
+                p.results.resize(GpuPasses::kMarks);
+            }
+        // a new window on every switch
+        pass_frame_clear(p);
+        std::fill(std::begin(p.ms), std::end(p.ms), 0.0);
+        p.frame_ms = 0;
+        p.window = p.frames = p.not_ready = p.overflow = p.truncated = 0;
+        p.on.store(want, std::memory_order_relaxed);
+        log("* r__gpu_pass_stats %d", want ? 1 : 0);
+    }
+
+    void Core::pass_log()
+    {
+        GpuPasses &p = passes;
+        const uint32_t count = p.count.load(std::memory_order_acquire);
+        const double n = p.frames ? double(p.frames) : 1.0;
+        // a parent is interned before its children, so walking the keys downwards adds each subtree up once
+        double total[GpuPasses::kKeys];
+        bool has_child[GpuPasses::kKeys] = {};
+        // coverage counts named passes only (keys from 2): "(unmarked)" and "(other)" are reported beside it
+        double named = 0;
+        for (uint32_t k = 0; k < count; ++k)
+        {
+            total[k] = p.ms[k];
+            if (k >= 2)
+                named += p.ms[k];
+        }
+        for (uint32_t k = count; k-- > 2;)
+            if (p.parent[k] >= 2)
+            {
+                total[p.parent[k]] += total[k];
+                has_child[p.parent[k]] = true;
+            }
+        // what prints as 0.00 only lengthens the line
+        auto listed = [&](const double *v, const bool *only, std::string &out) {
+            uint32_t order[GpuPasses::kKeys];
+            uint32_t used = 0;
+            for (uint32_t k = 2; k < count; ++k) // named passes only
+                if ((!only || only[k]) && v[k] / n >= 0.005)
+                    order[used++] = k;
+            std::sort(order, order + used, [&](uint32_t a, uint32_t b) { return v[a] > v[b]; });
+            char buf[GpuPasses::kLabel + 32];
+            for (uint32_t i = 0; i < used; ++i)
+            {
+                snprintf(buf, sizeof(buf), " %s %.2f", p.labels[order[i]], v[order[i]] / n);
+                out += buf;
+            }
+        };
+        std::string line = "* vk gpu passes:";
+        listed(p.ms, nullptr, line);
+        char buf[256];
+        const double frame = p.frame_ms / n;
+        // the exclusive times above are disjoint, so their sum is the named coverage; group totals are not added.
+        // (unmarked): no pass open; (other): passes past the label table. Both are listed, never counted as named.
+        snprintf(buf, sizeof(buf),
+                 " | named passes %.2f ms of frame GPU %.2f ms (%.0f%%) | not named: (unmarked) %.2f (other) %.2f"
+                 " | groups (with nested passes):",
+                 named / n, frame, frame > 0 ? 100.0 * named / p.frame_ms : 0.0, count > 0 ? p.ms[0] / n : 0.0,
+                 count > 1 ? p.ms[1] / n : 0.0);
+        line += buf;
+        listed(total, has_child, line);
+        snprintf(buf, sizeof(buf), " | %u frames; skipped %u: %u not ready, %u over %u timestamps, %u over %u parts", p.frames,
+                 p.window - p.frames, p.not_ready, p.overflow, GpuPasses::kMarks, p.truncated, Frame::kTimedParts);
+        line += buf;
+        // the engine log takes 4095 characters a line: a longer table goes on in continuation lines
+        constexpr size_t kLine = 4000;
+        const char *const cont = "* vk gpu passes (cont.):";
+        size_t at = 0;
+        while (line.size() - at > kLine)
+        {
+            size_t cut = line.rfind(' ', at + kLine);
+            if (cut == std::string::npos || cut <= at)
+                cut = at + kLine;
+            g_log(line.substr(at, cut - at).c_str());
+            line.insert(cut, cont);
+            at = cut;
+        }
+        g_log(line.c_str() + at);
+        std::fill(std::begin(p.ms), std::end(p.ms), 0.0);
+        p.frame_ms = 0;
+        p.window = p.frames = p.not_ready = p.overflow = p.truncated = 0;
+    }
+
+    namespace
+    {
+        // the key of `name` under the pass `parent` (0: none); the path is its label ("sun/smap")
+        uint16_t pass_intern(GpuPasses &p, uint16_t parent, const char *name)
+        {
+            uint32_t count = p.count.load(std::memory_order_relaxed);
+            if (!count) // labels 0 and 1 are fixed
+            {
+                snprintf(p.labels[0], GpuPasses::kLabel, "(unmarked)");
+                snprintf(p.labels[1], GpuPasses::kLabel, "(other)");
+                count = 2;
+                p.count.store(count, std::memory_order_release);
+            }
+            for (uint32_t k = 2; k < count; ++k) // the same literal: the usual case
+                if (p.names[k] == name && p.parent[k] == parent)
+                    return uint16_t(k);
+            for (uint32_t k = 2; k < count; ++k) // an equal string from another translation unit
+                if (p.parent[k] == parent && !strcmp(p.names[k], name))
+                    return uint16_t(k);
+            if (count == GpuPasses::kKeys)
+                return 1;
+            p.names[count] = name;
+            p.parent[count] = parent;
+            if (parent)
+                snprintf(p.labels[count], GpuPasses::kLabel, "%s/%s", p.labels[parent], name);
+            else
+                snprintf(p.labels[count], GpuPasses::kLabel, "%s", name);
+            p.count.store(count + 1, std::memory_order_release);
+            return uint16_t(count);
+        }
+
+        // the next command buffer request writes a timestamp starting the interval of the innermost open pass
+        void pass_publish(GpuPasses &p)
+        {
+            p.key.store(p.stack[p.depth < GpuPasses::kDepth ? p.depth : GpuPasses::kDepth], std::memory_order_relaxed);
+            p.dirty.store(true, std::memory_order_release);
+        }
+    } // namespace
+
+    namespace gpu_pass_detail
+    {
+        bool active = false;
+
+        void begin(const char *name)
+        {
+            Core *c = core();
+            if (!c)
+                return;
+            GpuPasses &p = c->passes;
+            if (p.depth < GpuPasses::kDepth)
+                p.stack[p.depth + 1] = pass_intern(p, p.stack[p.depth], name);
+            ++p.depth;
+            pass_publish(p);
+        }
+
+        void end()
+        {
+            Core *c = core();
+            if (!c || !c->passes.depth) // a pass begun before the switch was on (closed by gpu_pass_frame anyway)
+                return;
+            --c->passes.depth;
+            pass_publish(c->passes);
+        }
+    } // namespace gpu_pass_detail
+
+    void gpu_pass_frame()
+    {
+        gpu_pass_detail::active = g_pass_request.load(std::memory_order_relaxed);
+        Core *c = core();
+        if (c && c->passes.depth)
+        {
+            c->passes.depth = 0;
+            pass_publish(c->passes);
+        }
     }
 
     void Core::collect_completed(bool idle)
@@ -752,17 +1094,39 @@ namespace xrvk
     void Core::flush()
     {
         if (recording)
+        {
+#if XR_OPT_STATS
+            ++opt.flushes;
+            if (part_draws >= OptStats::kAutoCutDraws)
+                ++opt.flush_cuts;
+#endif
             submit();
+        }
     }
 
     void Core::wait_idle()
     {
-        std::lock_guard<std::mutex> q(queue_lock);
-        vkDeviceWaitIdle(device);
+#if XR_OPT_STATS
+        const auto t0 = std::chrono::steady_clock::now();
+#endif
+        {
+            std::lock_guard<std::mutex> q(queue_lock);
+            vkDeviceWaitIdle(device);
+        }
+#if XR_OPT_STATS
+        opt.idle_calls.fetch_add(1, std::memory_order_relaxed);
+        opt.idle_ns.fetch_add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()),
+                              std::memory_order_relaxed);
+#endif
     }
 
     void Core::flush_and_wait()
     {
+#if XR_OPT_STATS
+        using clock = std::chrono::steady_clock;
+        const clock::time_point t0 = clock::now();
+        ++opt.fw_calls;
+#endif
         bool upload;
         {
             std::lock_guard<std::mutex> g(upload_lock);
@@ -770,13 +1134,26 @@ namespace xrvk
         }
         if (recording || upload)
         {
+#if XR_OPT_STATS
+            ++opt.fw_submits;
+#endif
             submit();
-            next_frame();
+            mid_frame = true; // the frame goes on in the next slot (r__gpu_pass_stats sums the slots of a frame)
+            next_frame();     // its slot wait goes to wait_ms and opt.fw_slot_ms
+            mid_frame = false;
         }
+#if XR_OPT_STATS
+        const clock::time_point t1 = clock::now();
+#endif
         {
             std::lock_guard<std::mutex> q(queue_lock);
             XRVK_CHECK(vkQueueWaitIdle(queue));
         }
+#if XR_OPT_STATS
+        const clock::time_point t2 = clock::now();
+        opt.fw_idle_ms += std::chrono::duration<double, std::milli>(t2 - t1).count(); // queue lock included
+        opt.fw_ms += std::chrono::duration<double, std::milli>(t2 - t0).count();
+#endif
     }
 
     void destroy_core()
@@ -791,6 +1168,8 @@ namespace xrvk
             for (Frame &f : c.frames)
             {
                 vkDestroyQueryPool(c.device, f.timestamps, nullptr);
+                if (f.pass_ts)
+                    vkDestroyQueryPool(c.device, f.pass_ts, nullptr);
                 vkDestroyCommandPool(c.device, f.pool, nullptr);
 
             }

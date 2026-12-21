@@ -1,6 +1,7 @@
 #include "stdafx.h"
 
 extern u32 g_scope_pip_3dss_frame; // xrRender_console.cpp
+extern int ps_r__true_pip_lum_legacy; // xrRender_console.cpp
 #include "../xrRender/vrs_scope.h"
 #ifdef XR_DX12_BRIDGE
 #include "Dlss/FrameGeneration.h"
@@ -168,6 +169,78 @@ ID3DTexture2D* CRenderTarget::fg_hudless_image()
 }
 #endif
 
+
+// r__realistic_debug: the G-buffer and material target of the realistic shader set drawn instead of the scene
+// (shader r3\xrn_debug.ps of the set). The shader lives while the renderer does: xrn_debug_release in destroy.
+extern u32 ps_r__realistic_debug;
+namespace
+{
+class CBlender_xrn_debug : public IBlender
+{
+public:
+	virtual LPCSTR getComment() { return "xrn_debug"; }
+	virtual BOOL canBeDetailed() { return FALSE; }
+	virtual BOOL canBeLMAPped() { return FALSE; }
+	virtual void Compile(CBlender_Compile& C)
+	{
+		IBlender::Compile(C);
+		C.r_Pass("stub_screen_space", "xrn_debug", FALSE, FALSE, FALSE);
+		C.r_dx10Texture("s_position", r2_RT_P);
+		C.r_dx10Texture("s_diffuse", "$user$xrn_debug_albedo");
+		C.r_dx10Texture("s_xrn_material", r2_RT_xrn_material);
+		C.r_dx10Sampler("smp_nofilter");
+		C.r_End();
+	}
+};
+CBlender_xrn_debug* xrn_debug_blender = nullptr;
+ref_shader xrn_debug_shader;
+ref_rt xrn_debug_albedo; // copy of the G-buffer albedo at the end of the scene (rt_Color is reused afterwards)
+}
+
+void xrn_debug_release()
+{
+	xrn_debug_shader.destroy();
+	xrn_debug_albedo.destroy();
+	xr_delete(xrn_debug_blender);
+}
+
+void xrn_debug_capture(CRenderTarget& T)
+{
+	if (!ps_r__realistic_debug || !T.rt_Material)
+		return;
+	if (!xrn_debug_albedo)
+		xrn_debug_albedo.create("$user$xrn_debug_albedo", T.rt_Color->dwWidth, T.rt_Color->dwHeight, T.rt_Color->fmt, 1);
+	HW.pContext->CopyResource(xrn_debug_albedo->pSurface, T.rt_Color->pSurface);
+}
+
+static void xrn_debug_pass(CRenderTarget& T)
+{
+	if (!xrn_debug_blender)
+	{
+		xrn_debug_blender = xr_new<CBlender_xrn_debug>();
+		xrn_debug_shader.create(xrn_debug_blender, "r3\\xrn_debug");
+	}
+	u32 Offset = 0;
+	const u32 C = color_rgba(0, 0, 0, 255);
+	const float w = float(RenderScreenWidth());
+	const float h = float(RenderScreenHeight());
+	ref_rt& dest_rt = T.PostprocessColor();
+	T.u_setrt(dest_rt, nullptr, nullptr, nullptr);
+	RCache.set_CullMode(CULL_NONE);
+	RCache.set_Stencil(FALSE);
+	FVF::TL* pv = (FVF::TL*)RCache.Vertex.Lock(4, T.bus_quad()->vb_stride, Offset);
+	pv->set(0, h, EPS_S, 1.f, C, 0.f, 1.f); pv++;
+	pv->set(0, 0, EPS_S, 1.f, C, 0.f, 0.f); pv++;
+	pv->set(w, h, EPS_S, 1.f, C, 1.f, 1.f); pv++;
+	pv->set(w, 0, EPS_S, 1.f, C, 1.f, 0.f); pv++;
+	RCache.Vertex.Unlock(4, T.bus_quad()->vb_stride);
+	RCache.set_Element(xrn_debug_shader->E[0]);
+	RCache.set_c("xrn_debug_mode", float(ps_r__realistic_debug), 0.f, 0.f, 0.f);
+	RCache.set_Geometry(T.bus_quad());
+	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
+	HW.pContext->CopyResource(T.PostprocessSource()->pSurface, dest_rt->pSurface);
+}
+
 void CRenderTarget::phase_combine()
 {
 	PIX_EVENT_C(phase_combine, dx10_marker_combine);
@@ -181,6 +254,12 @@ void CRenderTarget::phase_combine()
 
 	u32 Offset = 0;
 	Fvector2 p0, p1;
+
+	// r__true_pip draws the scope view inside the game frame (IsSVPFrame() == inPass), so the shared exposure would
+	// adapt twice per frame with one fTimeDelta and take in the narrow view's brightness. The stock scope frame is a
+	// game frame of its own with its own fTimeDelta and keeps the stock behaviour.
+	const bool scope_lum_isolated = !ps_r__true_pip_lum_legacy && Device.m_SecondViewport.singleFrame &&
+		Device.m_SecondViewport.inPass;
 
 	//*** exposure-pipeline
 	if (Device.m_SecondViewport.IsSVPActive())	//--#SM+#-- +SecondVP+ Fix for screen flickering
@@ -203,6 +282,7 @@ void CRenderTarget::phase_combine()
 		if (ps_r_ssao > 0)
 		{
 			PROF_EVENT("PHASE_AMBIENT_OCCLUSION", PROF_CAT(Rendering));
+			xrvk::GpuPassScope gpu_pass("ao"); // r__gpu_pass_stats
 			PIX_EVENT(phase_hdao);
 			phase_hdao();
 		}
@@ -211,12 +291,14 @@ void CRenderTarget::phase_combine()
 	{
 		if (RImplementation.o.ssao_opt_data)
 		{
+			xrvk::GpuPassScope gpu_pass("ao");
 			PIX_EVENT(phase_downsamp);
 			phase_downsamp();
 			//phase_ssao();
 		}
 		else if (RImplementation.o.ssao_blur_on)
 		{
+			xrvk::GpuPassScope gpu_pass("ao");
 			PIX_EVENT(phase_ssao);
 			phase_ssao();
 		}
@@ -256,11 +338,13 @@ void CRenderTarget::phase_combine()
 			if (RImplementation.o.ssfx_ao && ps_ssfx_ao.y > 0)
 			{
 				ssfx_PrevPos_Requiered = true;
+				xrvk::GpuPassScope gpu_pass("ssfx_ao");
 				phase_ssfx_ao(); // [SSFX] - New AO Phase
 			}
 
 			if (RImplementation.o.ssfx_il && ps_ssfx_il.y > 0)
 			{
+				xrvk::GpuPassScope gpu_pass("ssfx_il");
 				PIX_EVENT(phase_ssfx_il);
 				ssfx_PrevPos_Requiered = true;
 				phase_ssfx_il(); // [SSFX] - New IL Phase
@@ -297,6 +381,7 @@ void CRenderTarget::phase_combine()
 	// draw skybox
 	if (1)
 	{
+		xrvk::GpuPassScope gpu_pass("sky");
 		PIX_EVENT(combine_sky);
 		//	Moved to shader!
 		//RCache.set_ColorWriteEnable					();
@@ -339,6 +424,7 @@ void CRenderTarget::phase_combine()
 	// Draw full-screen quad textured with our scene image
 	if (!_menu_pp)
 	{
+		xrvk::GpuPassScope gpu_pass("combine_1");
 		PIX_EVENT_C(combine_1, dx10_marker_combine);
 		// Compute params
 		CEnvDescriptorMixer& envdesc = *g_pGamePersistent->Environment().CurrentEnv;
@@ -487,6 +573,7 @@ void CRenderTarget::phase_combine()
 
 	if (RImplementation.o.ssfx_ssr && !Device.m_SecondViewport.IsSVPFrame())
 	{
+		xrvk::GpuPassScope gpu_pass("ssr");
 		PIX_EVENT(phase_ssfx_ssr);
 		ssfx_PrevPos_Requiered = true;
 		phase_ssfx_ssr(); // [SSFX] - New SSR Phase
@@ -495,6 +582,7 @@ void CRenderTarget::phase_combine()
 	// [SSFX] - Water SSR rendering
 	if (RImplementation.o.ssfx_water && !Device.m_SecondViewport.IsSVPFrame())
 	{
+		xrvk::GpuPassScope gpu_pass("ssfx_water");
 		PIX_EVENT(phase_ssfx_water);
 		FLOAT ColorRGBA[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
 		HW.pContext->ClearRenderTargetView(rt_ssfx_temp->pRT, ColorRGBA);
@@ -544,6 +632,7 @@ void CRenderTarget::phase_combine()
 
 	// Final water rendering ( All the code above can be omitted if the Water module isn't installed )
 	{
+		xrvk::GpuPassScope gpu_pass("water");
 		PIX_EVENT(render_water);
 		RCache.set_xform_world(Fidentity);
 		RImplementation.GMBase.r_dsgraph_render_water();
@@ -553,6 +642,7 @@ void CRenderTarget::phase_combine()
 		if (RImplementation.o.ssfx_rain)
 		{
 			{
+				xrvk::GpuPassScope gpu_pass("ssfx_rain");
 				PIX_EVENT(phase_ssfx_rain);
 				phase_ssfx_rain(); // Render a small color buffer to do the refraction and more
 			}
@@ -563,6 +653,7 @@ void CRenderTarget::phase_combine()
 				u_setrt(rt_Generic_0_r, 0, rt_ssfx_motion_vectors, rt_MSAADepth->pZRT);
 		}
 
+		xrvk::GpuPassScope gpu_pass("rain_thunderbolts");
 		PIX_EVENT(render_last);
 		g_pGamePersistent->Environment().RenderLast(); // rain/thunder-bolts
 	}
@@ -573,6 +664,7 @@ void CRenderTarget::phase_combine()
 	// Update rt_Generic_temp ( rain and water )
 	if (RImplementation.o.ssfx_glass)
 	{
+		xrvk::GpuPassScope gpu_pass("glass_copy");
 		PIX_EVENT(copy_glass);
 		if (!RImplementation.o.dx10_msaa)
 			HW.pContext->CopyResource(rt_Generic_temp->pTexture->surface_peek(), rt_Generic_0->pTexture->surface_peek());
@@ -582,6 +674,7 @@ void CRenderTarget::phase_combine()
 
 	// Forward rendering
 	{
+		xrvk::GpuPassScope gpu_pass("forward");
 		PIX_EVENT(Forward_rendering);
 
 		//--DSR-- HeatVision_start
@@ -618,6 +711,7 @@ void CRenderTarget::phase_combine()
 
 	if (RImplementation.o.dx10_msaa)
 	{
+		xrvk::GpuPassScope gpu_pass("msaa_resolve");
 		PIX_EVENT(resolve_msaa);
 		// we need to resolve rt_Generic_1 into rt_Generic_1_r
 		HW.pContext->ResolveSubresource(rt_Generic_1->pTexture->surface_peek(), 0,
@@ -630,7 +724,22 @@ void CRenderTarget::phase_combine()
 
 	bus_readback_capture(ShaderBus::readback_scene, rt_Generic_0->pSurface);
 	// for msaa we need a resolved color buffer - Holger
-	phase_bloom(); // HDR RT invalidated here
+	if (scope_lum_isolated)
+	{
+		// The r__true_pip scope pass adapts its own exposure one step from the main view's history (the shared
+		// LUM pools, see exposure-pipeline-clear) but must not advance the main view's smoothed factors: the main
+		// view of this game frame steps them once with the same fTimeDelta.
+		const float bloom_factor = f_bloom_factor, luminance_adapt = f_luminance_adapt;
+		xrvk::GpuPassScope gpu_pass("luminance_bloom"); // r__gpu_pass_stats: phase_bloom
+		phase_bloom(); // HDR RT invalidated here
+		f_bloom_factor = bloom_factor;
+		f_luminance_adapt = luminance_adapt;
+	}
+	else
+	{
+		xrvk::GpuPassScope gpu_pass("luminance_bloom");
+		phase_bloom(); // HDR RT invalidated here
+	}
 
 	//RImplementation.rmNormal();
 	//u_setrt(rt_Generic_1,0,0,HW.pBaseZB);
@@ -647,6 +756,7 @@ void CRenderTarget::phase_combine()
 			bDistort = FALSE;
 		if (bDistort)
 		{
+			xrvk::GpuPassScope gpu_pass("distort");
 			PIX_EVENT(render_distort_objects);
 			FLOAT ColorRGBA[4] = {127.0f / 255.0f, 127.0f / 255.0f, 0.0f, 127.0f / 255.0f};
 			if (!RImplementation.o.dx10_msaa)
@@ -688,7 +798,7 @@ void CRenderTarget::phase_combine()
 		// First in the post chain, so they can stay in the scene while the rest moves.
 		if (sunshaftsBeforeUpscale && screenSpaceSunshafts)
 		{
-			PIX_EVENT(phase_sunshafts);
+			xrvk::GpuPassScope gpu_pass("sunshafts"); PIX_EVENT(phase_sunshafts);
 			phase_sunshafts();
 		}
 		dlss_post_upscale();
@@ -703,18 +813,20 @@ void CRenderTarget::phase_combine()
 
 	if (screenSpaceSunshafts && !sunshaftsBeforeUpscale)
 	{
-		PIX_EVENT(phase_sunshafts);
+		xrvk::GpuPassScope gpu_pass("sunshafts"); PIX_EVENT(phase_sunshafts);
 		phase_sunshafts();
 	}
 
 	if (RImplementation.o.ssfx_fog && ps_ssfx_fog_scattering > 0)
 	{
+		xrvk::GpuPassScope gpu_pass("ssfx_fog");
 		PIX_EVENT(phase_ssfx_fog_scattering);
 		phase_ssfx_fog_scattering();
 	}
 
 	if (RImplementation.o.ssfx_motionblur && ps_ssfx_motionblur.y > 0)
 	{
+		xrvk::GpuPassScope gpu_pass("motion_blur");
 		PIX_EVENT(phase_ssfx_motion_blur);
 		phase_ssfx_motion_blur();
 	}
@@ -722,6 +834,7 @@ void CRenderTarget::phase_combine()
 	// With an upscaler, lenses are drawn after reconstruction (phase_dlss_scope)
 	if (scope_3D_fake_enabled && !ScopeAfterUpscale())
 	{
+		xrvk::GpuPassScope gpu_pass("3dss_reticle");
 		PIX_EVENT(phase_3DSSReticle);
 		phase_3DSSReticle(); // Redotix99: for 3D Shader Based Scopes
 	}
@@ -738,6 +851,7 @@ void CRenderTarget::phase_combine()
 	//Compute blur textures
 	if (!Device.m_SecondViewport.IsSVPFrame()) // Temp fix for blur buffer and SVP
 	{
+		xrvk::GpuPassScope gpu_pass("blur");
 		PIX_EVENT(phase_blur);
 		phase_blur();
 	}
@@ -746,23 +860,29 @@ void CRenderTarget::phase_combine()
 	if (RImplementation.o.ssfx_bloom)
 	{
 		if (!Device.m_SecondViewport.IsSVPFrame())
+		{
+			xrvk::GpuPassScope gpu_pass("ssfx_bloom");
 			phase_ssfx_bloom();
+		}
 		else
 			HW.pContext->ClearRenderTargetView(rt_ssfx_bloom1->pRT, ColorRGBA);
 	}
 	else
 	{
+		xrvk::GpuPassScope gpu_pass("bloom");
 		PIX_EVENT(phase_pp_bloom);
 		phase_pp_bloom();
 	}
 	
 	if (ps_r2_ls_flags.test(R2FLAG_DOF))
 	{
+		xrvk::GpuPassScope gpu_pass("dof");
 		PIX_EVENT(phase_dof);
 		phase_dof();
 	}
 
 	{
+		xrvk::GpuPassScope gpu_pass("lut");
 		PIX_EVENT(phase_lut);
 		phase_lut();
 	}
@@ -770,11 +890,13 @@ void CRenderTarget::phase_combine()
 	if(ps_r2_mask_control.x > 0 && !dlss::Configured())
 	{
 		{
+			xrvk::GpuPassScope gpu_pass("gasmask");
 			PIX_EVENT(phase_gasmask_dudv);
 			phase_gasmask_dudv();
 		}
 		if (ps_r2_drops_control.x > 0)
 		{
+			xrvk::GpuPassScope gpu_pass("gasmask");
 			PIX_EVENT(phase_gasmask_drops);
 			phase_gasmask_drops();
 		}
@@ -782,6 +904,7 @@ void CRenderTarget::phase_combine()
 	
 	if(ps_r2_nightvision > 0 && !dlss::Configured())
 	{
+		xrvk::GpuPassScope gpu_pass("nightvision");
 		PIX_EVENT(phase_nightvision);
 		phase_nightvision();
 	}
@@ -789,6 +912,7 @@ void CRenderTarget::phase_combine()
 	//--DSR-- HeatVision_start
 	if (ps_r2_heatvision > 0 && !dlss::Configured())
 	{
+		xrvk::GpuPassScope gpu_pass("heatvision");
 		PIX_EVENT(phase_heatvision);
 		phase_heatvision();
 	}
@@ -796,13 +920,21 @@ void CRenderTarget::phase_combine()
 
 	if (scope_fake_enabled && !dlss::Configured())
 	{
+		xrvk::GpuPassScope gpu_pass("fakescope");
 		PIX_EVENT(phase_fakescope);
 		phase_fakescope(); //crookr
+	}
+
+	if (ps_r__realistic_debug && rt_Material)
+	{
+		PIX_EVENT(xrn_debug);
+		xrn_debug_pass(*this);
 	}
 
     //SMAA
 	if (ps_smaa_quality && !postAfterUpscale && !dlss::Active())
 	{
+        xrvk::GpuPassScope gpu_pass("smaa");
         PIX_EVENT(SMAA);
         phase_smaa();
         RCache.set_Stencil(FALSE);
@@ -810,6 +942,7 @@ void CRenderTarget::phase_combine()
 	
 	if (RImplementation.o.ssfx_taa && ps_ssfx_taa.x > 0 && !dlss::Configured())
 	{
+		xrvk::GpuPassScope gpu_pass("ssfx_taa");
 		PIX_EVENT(phase_ssfx_taa);
 		phase_ssfx_taa();
 	}
@@ -846,6 +979,7 @@ void CRenderTarget::phase_combine()
 
 	if (1)
 	{
+		xrvk::GpuPassScope gpu_pass("combine_2");
 		PIX_EVENT_C(combine_2, dx10_marker_combine);
 		// 
 		struct v_aa
@@ -954,11 +1088,13 @@ void CRenderTarget::phase_combine()
 	if (RImplementation.o.dx11_hdr10) {
 		// TODO: we should be able to avoid a copy if both are enabled
 		if (ps_r4_hdr10_bloom_on) {
+			xrvk::GpuPassScope gpu_pass("hdr10_bloom");
 			PIX_EVENT(phase_hdr10_bloom);
 			HW.pContext->CopyResource(rt_Generic_0->pTexture->surface_peek(), rt_Color->pTexture->surface_peek());
 			phase_hdr10_bloom(); // samples from rt_Generic_0, writes to rt_Color
 		}
 		if (ps_r4_hdr10_flare_on) {
+			xrvk::GpuPassScope gpu_pass("hdr10_flare");
 			PIX_EVENT(phase_hdr10_lens_flare);
 			HW.pContext->CopyResource(rt_Generic_0->pTexture->surface_peek(), rt_Color->pTexture->surface_peek());
 			phase_hdr10_lens_flare(); // samples from rt_Generic_0, writes to rt_Color
@@ -970,6 +1106,7 @@ void CRenderTarget::phase_combine()
 	// With an upscaler, flares are drawn after reconstruction (phase_dlss_postprocess)
 	if (ps_r2_anomaly_flags.test(R2_AN_FLAG_FLARES) && ps_r2_heatvision == 0 && !dlss::Configured()) //--DSR-- HeatVision
 	{
+		xrvk::GpuPassScope gpu_pass("flares");
 		PIX_EVENT(render_flares);
 		g_pGamePersistent->Environment().RenderFlares(); // lens-flares
 	}
@@ -979,6 +1116,7 @@ void CRenderTarget::phase_combine()
 	//	PP-if required
 	if (PP_Complex)
 	{
+		xrvk::GpuPassScope gpu_pass("pp");
 		PIX_EVENT_C(phase_pp, dx10_marker_post);
 		phase_pp();
 	}
@@ -994,7 +1132,11 @@ void CRenderTarget::phase_combine()
 
 	//*** exposure-pipeline-clear
 	{
-		std::swap(rt_LUM_pool[0], rt_LUM_pool[1]);
+		// phase_luminance adapted pool[0] (history) into pool[1]; the swap commits it as the next history. The
+		// r__true_pip scope pass keeps its result in pool[1] (the scope optics read it after this pass) and leaves
+		// the history to the main view, which overwrites pool[1] and commits once per game frame.
+		if (!scope_lum_isolated)
+			std::swap(rt_LUM_pool[0], rt_LUM_pool[1]);
 		t_LUM_src->surface_set(NULL);
 		t_LUM_dest->surface_set(NULL);
 	}
@@ -1123,6 +1265,7 @@ void CRenderTarget::phase_wallmarks()
 void CRenderTarget::phase_combine_volumetric(bool high)
 {
 	vrs_scope vrs(kVrsVolumetric);
+	xrvk::GpuPassScope gpu_pass("volumetric"); // r__gpu_pass_stats
 	PIX_EVENT(phase_combine_volumetric);
 	u32 Offset = 0;
 	// With smoothed sunshafts after reconstruction, the combine reads the volumetric

@@ -1,0 +1,42 @@
+// bloom_luminance_3.ps: X-Ray Native Realistic exposure metering, last step: the frame's log-average luminance
+// (mean of the 8x8 reduction's logs, bloom_luminance_1/2.ps) into the engine's exposure curve and adaptation
+// (MiddleGray: x/(lum*y+z), w = blend toward the new value this frame). Metering is centre-weighted and adaptation is
+// faster toward light than toward darkness, as the eye adapts (light: seconds, dark: much longer).
+#include "common.h"
+
+uniform float4 MiddleGray;
+// the log-average of an ordinary frame is lower than its plain mean; the key keeps GAMMA's tuned middle-gray
+// settings at about the same exposure on ordinary scenes
+#define XRN_EXPOSURE_KEY 1.15
+// never meter more than one stop darker than the plain mean: night scenes with a few lights stay dark
+#define XRN_EXPOSURE_MAX_LIFT 0.5
+// centre weight exp(-r^2 * falloff), r in screen units from the centre: half weight two thirds of the way to the edge
+#define XRN_METER_FALLOFF 6.0
+// adaptation speed relative to the engine's r2_tonemap_adaptation
+#define XRN_ADAPT_TO_LIGHT 1.5
+#define XRN_ADAPT_TO_DARK 0.75
+
+float4 main(p_filter I) : SV_Target
+{
+	// centre-weighted metering: what the player looks at sets the exposure (stepping into a doorway adapts to the
+	// room, not to the bright street at the screen edges); the edges keep a quarter of the weight
+	float2 sum = 0.0;
+	float weight = 0.0;
+	[unroll] for (int y = 0; y < 8; ++y)
+		[unroll] for (int x = 0; x < 8; ++x)
+		{
+			const float2 d = (float2(x, y) + 0.5) / 8.0 - 0.5;
+			const float w = 0.25 + 0.75 * exp(-dot(d, d) * XRN_METER_FALLOFF);
+			sum += s_image.Load(int3(x, y, 0)).xy * w;
+			weight += w;
+		}
+	sum /= weight;
+	const float lum = max(exp2(sum.x) * XRN_EXPOSURE_KEY, sum.y * XRN_EXPOSURE_MAX_LIFT);
+	const float scale = MiddleGray.x / (lum * MiddleGray.y + MiddleGray.z);
+	const float prev = s_tonemap.Load(int3(0, 0, 0)).x;
+	// a smaller scale means the scene got brighter: adapt XRN_ADAPT_TO_LIGHT times as fast, toward darkness
+	// XRN_ADAPT_TO_DARK times; 1 - (1 - w)^k is the per-frame blend of a k times faster exponential
+	const float k = scale < prev ? XRN_ADAPT_TO_LIGHT : XRN_ADAPT_TO_DARK;
+	const float blend = 1.0 - pow(1.0 - saturate(MiddleGray.w), k);
+	return clamp(lerp(prev, scale, blend), 1.0 / 128.0, 20.0);
+}

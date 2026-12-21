@@ -187,6 +187,7 @@ IC void CBackend::set_Element(ShaderElement* S, u32 pass)
 	set_CS(P.cs);
 #endif
 #endif	//	USE_DX10
+	pass_textures = P.T._get();
 	set_Constants(P.constants);
 	set_Textures(P.T);
 #ifdef _EDITOR

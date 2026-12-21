@@ -40,12 +40,26 @@ function class:GetCurrentValue(path, opt, row)
     local id = path .. "/" .. opt
     if pending[id] ~= nil then return pending[id] end
     if row.curr then return row.curr[1]() end
-    return live[row.cmd]
+    if not row.cmd then return nil end
+    -- Typed like GAMMA's UIOptions:GetCurrentValue: a val=1 checkbox reads a
+    -- boolean, so an off switch is false and not the (truthy) string "0".
+    if row.val == 1 then return get_console_cmd(1, row.cmd) end
+    local value = get_console_cmd(0, row.cmd)
+    if row.val == 2 then
+        value = tonumber(value)
+        if value and row.min and row.max then value = math.max(row.min, math.min(row.max, value)) end
+    end
+    return value
 end
 function class:CacheValue(path, opt, value, row)
     local id = path .. "/" .. opt
     if backup[id] == nil then backup[id] = self:GetCurrentValue(path, opt, row) end
-    pending[id] = value ~= backup[id] and value or nil
+    -- No `cond and value or nil`: it would drop a legitimate pending false.
+    if value ~= nil and value ~= backup[id] then
+        pending[id] = value
+    else
+        pending[id] = nil
+    end
 end
 function class:Reset_opt(tree, path, flags)
     renders = renders + 1

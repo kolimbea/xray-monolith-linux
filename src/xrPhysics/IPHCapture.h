@@ -19,3 +19,5 @@ XRPHYSICS_API IPHCapture* phcapture_create(CPHCharacter* ch, IPhysicsShellHolder
                                            NearestToPointCallback* cb /*=0*/);
 XRPHYSICS_API IPHCapture* phcapture_create(CPHCharacter* ch, IPhysicsShellHolder* object, u16 element);
 XRPHYSICS_API void phcapture_destroy(IPHCapture* & c);
+// true while some live capture (actor drag, bloodsucker drag) holds this object
+XRPHYSICS_API bool phcapture_is_captured(const IPhysicsShellHolder* object);

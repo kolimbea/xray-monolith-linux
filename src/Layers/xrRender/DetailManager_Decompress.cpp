@@ -181,8 +181,6 @@ void CDetailManager::cache_Decompress(Slot* S)
 #endif
 
 			CDetail* Dobj = objects[DS.r_id(index)];
-			SlotItem* ItemP = poolSI.create();
-			SlotItem& Item = *ItemP;
 
 			// Position (XZ)
 			float rx = (float(x) / float(d_size)) * dm_slot_size + D.vis.box.min.x;
@@ -200,6 +198,7 @@ void CDetailManager::cache_Decompress(Slot* S)
 			Fvector dir;
 			dir.set(0, -1, 0);
 			Fvector3 terrain_normal;
+			terrain_normal.set(0.f, 1.f, 0.f); // no hit -> rejected below anyway (y stays < box.min.y)
 
 			float r_u, r_v, r_range;
 			bool no_push = false;
@@ -259,6 +258,11 @@ RDEVICE.Statistic->TEST0.End		();
 
 			if (no_push) continue;
 			if (y < D.vis.box.min.y) continue;
+
+			// Allocate only once the item is accepted: the rejects above used to leak it from poolSI.
+			// No RNG is drawn between the old and the new allocation point, so placement is unchanged.
+			SlotItem* ItemP = poolSI.create();
+			SlotItem& Item = *ItemP;
 			Item_P.y = y;
 			Item.normal = terrain_normal; // Save terrain normal here to feed the grass shader later.
 

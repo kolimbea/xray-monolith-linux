@@ -733,3 +733,12 @@ void ssfx_terrain_heights_build()
 	}
 	terrain_heights_pending = waiting;
 }
+
+// drops the targets and build shaders while the resource manager still exists: the list is a static, and
+// destroying it at process exit after the device was gone crashed in ~Shader
+void ssfx_terrain_heights_release()
+{
+	xrCriticalSectionGuard guard(terrain_heights_lock);
+	terrain_heights_list.clear();
+	terrain_heights_pending = false;
+}

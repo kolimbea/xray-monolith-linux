@@ -21,6 +21,7 @@
 
 #include "../xrRender/ShaderResourceTraits.h"
 #include "../../xrEngine/shader_bus.h"
+#include "../../xrCore/ShaderSet.h"
 
 #ifdef USE_DX11
 SHS* CResourceManager::_CreateHS(LPCSTR Name)
@@ -223,11 +224,13 @@ SVS* CResourceManager::_CreateVS(LPCSTR _name)
 
 		string_path cname;
 		strconcat(sizeof(cname), cname, ::Render->getShaderPath(),/*_name*/shName, ".vs");
+		// the realistic shader set first (xrCore/ShaderSet.h), cname stays the gamedata path for messages
+		IReader* const shader_set_file = ShaderSet::open(cname);
 		FS.update_path(cname, "$game_shaders$", cname);
 		//		LPCSTR						target		= NULL;
 
 		// duplicate and zero-terminate
-		IReader* file = FS.r_open(cname);
+		IReader* file = shader_set_file ? shader_set_file : FS.r_open(cname);
 		//	TODO: DX10: HACK: Implement all shaders. Remove this for PS
 		if (!file)
 		{
@@ -235,8 +238,10 @@ SVS* CResourceManager::_CreateVS(LPCSTR _name)
 			xr_sprintf(tmp, "DX10: %s is missing. Replace with stub_default.vs", cname);
 			Msg(tmp);
 			strconcat(sizeof(cname), cname, ::Render->getShaderPath(), "stub_default", ".vs");
+			// the realistic shader set first (xrCore/ShaderSet.h), cname stays the gamedata path for messages
+			IReader* const shader_set_file = ShaderSet::open(cname);
 			FS.update_path(cname, "$game_shaders$", cname);
-			file = FS.r_open(cname);
+			file = shader_set_file ? shader_set_file : FS.r_open(cname);
 		}
 		u32 const size = file->length();
 		char* const data = (LPSTR)_alloca(size + 1);
@@ -261,8 +266,24 @@ SVS* CResourceManager::_CreateVS(LPCSTR _name)
 			c_entry = "main_vs_2_0";
 		}
 
-		HRESULT const _hr = ::Render->shader_compile(name, (DWORD const*)data, size, c_entry, c_target,
-		                                             D3D10_SHADER_PACK_MATRIX_ROW_MAJOR, (void*&)_vs);
+		HRESULT _hr = ::Render->shader_compile(name, (DWORD const*)data, size, c_entry, c_target,
+		                                       D3D10_SHADER_PACK_MATRIX_ROW_MAJOR, (void*&)_vs);
+		// a shader of the realistic set that does not compile against the installed mods: the mods' own one
+		if (FAILED(_hr) && shader_set_file)
+		{
+			Msg("! [SHADER-SET] %s does not compile, using the mods' shader", cname);
+			if (IReader* mods_file = FS.r_open(cname))
+			{
+				const u32 mods_size = mods_file->length();
+				char* const mods_data = (LPSTR)_alloca(mods_size + 1);
+				CopyMemory(mods_data, mods_file->pointer(), mods_size);
+				mods_data[mods_size] = 0;
+				FS.r_close(mods_file);
+				ShaderSet::mods_only_scope mods_only;
+				_hr = ::Render->shader_compile(name, (DWORD const*)mods_data, mods_size, c_entry, c_target,
+				                               D3D10_SHADER_PACK_MATRIX_ROW_MAJOR, (void*&)_vs);
+			}
+		}
 
 		VERIFY(SUCCEEDED(_hr));
 
@@ -349,10 +370,12 @@ SPS* CResourceManager::_CreatePS(LPCSTR _name)
 		// Open file
 		string_path cname;
 		strconcat(sizeof(cname), cname, ::Render->getShaderPath(),/*_name*/shName, ".ps");
+		// the realistic shader set first (xrCore/ShaderSet.h), cname stays the gamedata path for messages
+		IReader* const shader_set_file = ShaderSet::open(cname);
 		FS.update_path(cname, "$game_shaders$", cname);
 
 		// duplicate and zero-terminate
-		IReader* file = FS.r_open(cname);
+		IReader* file = shader_set_file ? shader_set_file : FS.r_open(cname);
 		//	TODO: DX10: HACK: Implement all shaders. Remove this for PS
 		if (!file)
 		{
@@ -362,8 +385,10 @@ SPS* CResourceManager::_CreatePS(LPCSTR _name)
 			xr_sprintf(tmp, "DX10: %s is missing. Replace with stub_default.ps", cname);
 			Msg(tmp);
 			strconcat(sizeof(cname), cname, ::Render->getShaderPath(), "stub_default", ".ps");
+			// the realistic shader set first (xrCore/ShaderSet.h), cname stays the gamedata path for messages
+			IReader* const shader_set_file = ShaderSet::open(cname);
 			FS.update_path(cname, "$game_shaders$", cname);
-			file = FS.r_open(cname);
+			file = shader_set_file ? shader_set_file : FS.r_open(cname);
 		}
 
 		R_ASSERT2(file, cname);
@@ -402,8 +427,24 @@ SPS* CResourceManager::_CreatePS(LPCSTR _name)
 			c_entry = "main_ps_2_0";
 		}
 
-		HRESULT const _hr = ::Render->shader_compile(name, (DWORD const*)data, size, c_entry, c_target,
-		                                             D3D10_SHADER_PACK_MATRIX_ROW_MAJOR, (void*&)_ps);
+		HRESULT _hr = ::Render->shader_compile(name, (DWORD const*)data, size, c_entry, c_target,
+		                                       D3D10_SHADER_PACK_MATRIX_ROW_MAJOR, (void*&)_ps);
+		// a shader of the realistic set that does not compile against the installed mods: the mods' own one
+		if (FAILED(_hr) && shader_set_file)
+		{
+			Msg("! [SHADER-SET] %s does not compile, using the mods' shader", cname);
+			if (IReader* mods_file = FS.r_open(cname))
+			{
+				const u32 mods_size = mods_file->length();
+				char* const mods_data = (LPSTR)_alloca(mods_size + 1);
+				CopyMemory(mods_data, mods_file->pointer(), mods_size);
+				mods_data[mods_size] = 0;
+				FS.r_close(mods_file);
+				ShaderSet::mods_only_scope mods_only;
+				_hr = ::Render->shader_compile(name, (DWORD const*)mods_data, mods_size, c_entry, c_target,
+				                               D3D10_SHADER_PACK_MATRIX_ROW_MAJOR, (void*&)_ps);
+			}
+		}
 
 		VERIFY(SUCCEEDED(_hr));
 
@@ -461,10 +502,12 @@ SGS* CResourceManager::_CreateGS(LPCSTR name)
 		// Open file
 		string_path cname;
 		strconcat(sizeof(cname), cname, ::Render->getShaderPath(), name, ".gs");
+		// the realistic shader set first (xrCore/ShaderSet.h), cname stays the gamedata path for messages
+		IReader* const shader_set_file = ShaderSet::open(cname);
 		FS.update_path(cname, "$game_shaders$", cname);
 
 		// duplicate and zero-terminate
-		IReader* file = FS.r_open(cname);
+		IReader* file = shader_set_file ? shader_set_file : FS.r_open(cname);
 		//	TODO: DX10: HACK: Implement all shaders. Remove this for PS
 		if (!file)
 		{
@@ -474,8 +517,10 @@ SGS* CResourceManager::_CreateGS(LPCSTR name)
 			xr_sprintf(tmp, "DX10: %s is missing. Replace with stub_default.gs", cname);
 			Msg(tmp);
 			strconcat(sizeof(cname), cname, ::Render->getShaderPath(), "stub_default", ".gs");
+			// the realistic shader set first (xrCore/ShaderSet.h), cname stays the gamedata path for messages
+			IReader* const shader_set_file = ShaderSet::open(cname);
 			FS.update_path(cname, "$game_shaders$", cname);
-			file = FS.r_open(cname);
+			file = shader_set_file ? shader_set_file : FS.r_open(cname);
 		}
 
 		R_ASSERT2(file, cname);
@@ -686,6 +731,33 @@ void CResourceManager::DeleteGeom(const SGeometry* Geom)
 
 //--------------------------------------------------------------------------------------------------------------
 xr_task_group textures_load_tasks;
+
+// A load task holds a reference to its texture: a texture created and dropped before its task ran (a blender binds a
+// texture its shader does not sample) was freed under the task (signal 11 in CTexture::Load). The task must not drop
+// that reference itself, it could finish before the creating caller takes its own one; finished tasks hand it here
+// and it is dropped a few frames later by the next _CreateTexture, or when the device goes.
+static xrCriticalSection loaded_textures_lock;
+static xr_vector<std::pair<ref_texture, u32>> loaded_textures; // texture, frame its load finished
+
+void textures_release_loaded(bool all)
+{
+	xr_vector<ref_texture> drop;
+	{
+		xrCriticalSectionGuard guard(loaded_textures_lock);
+		for (auto it = loaded_textures.begin(); it != loaded_textures.end();)
+		{
+			if (all || Device.dwFrame > it->second + 2)
+			{
+				drop.push_back(it->first);
+				it = loaded_textures.erase(it);
+			}
+			else
+				++it;
+		}
+	}
+	// `drop` goes out of scope outside the lock: deleting a texture takes creationGuard
+}
+
 CTexture* CResourceManager::_CreateTexture(LPCSTR _Name)
 {
 	PROF_EVENT("_CreateTexture", PROF_CAT(Streaming));
@@ -693,6 +765,7 @@ CTexture* CResourceManager::_CreateTexture(LPCSTR _Name)
 	if (0 == xr_strcmp(_Name, "null")) return 0;
 	//Msg("texture %s", _Name);
 	R_ASSERT(_Name && _Name[0]);
+	textures_release_loaded(false);
 	string_path Name;
 	xr_strcpy(Name, _Name); //. andy if (strext(Name)) *strext(Name)=0;
 	xrCriticalSectionGuard guard(creationGuard);
@@ -711,10 +784,13 @@ CTexture* CResourceManager::_CreateTexture(LPCSTR _Name)
 		{
 			static DWORD this_thread_id = 0;
 			this_thread_id = GetCurrentThreadId();
-			textures_load_tasks.run([=]()
+			ref_texture hold(T);
+			textures_load_tasks.run([hold]()
 			{
 				if (this_thread_id != GetCurrentThreadId()) { PROF_THREAD("X-Ray PPL Thread") }
-				T->Load();
+				hold->Load();
+				xrCriticalSectionGuard loaded_guard(loaded_textures_lock);
+				loaded_textures.emplace_back(hold, Device.dwFrame);
 			});
 		}
 		return T;

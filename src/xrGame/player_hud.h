@@ -464,6 +464,7 @@ struct attachable_hud_item
 
 	//props
 	u32 m_upd_firedeps_frame;
+	u32 m_item_logical_frame = u32(-1);
 	void tune(Ivector values);
 	u32 anim_play(const shared_str& anim_name, BOOL bMixIn, const CMotionDef*& md, u8& rnd, float& speed, bool bMixIn2 = true);
 };
@@ -620,10 +621,12 @@ public:
 
 	// Lua supplies the left-hand target; both arms are finalized after HUD layers.
 	void finalize_hands_ik();
+	void trace_hands_ik(const char* stage, bool show_target) const;
 	void solve_hand_ik(int arm);
 	// Script hand numbering: 0 right, 1 left, 2 both (setter only).
 	void set_arm_ik_enabled(u8 hand, bool enabled);
 	u32 m_ik_frame = u32(-1);
+	u32 m_ik_logical_frame = u32(-1);
 	struct ArmIK
 	{
 		bool enabled = false;

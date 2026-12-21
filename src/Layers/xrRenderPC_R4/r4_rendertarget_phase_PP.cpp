@@ -6,6 +6,8 @@
 #include "../../xrEngine/CustomHUD.h"
 #include "../../xrEngine/IGame_Persistent.h"
 #include "../../xrEngine/Environment.h"
+#include "vkCore.h"
+#include "../xrRender/ab_select.h"
 
 void CRenderTarget::u_calc_tc_noise(Fvector2& p0, Fvector2& p1)
 {
@@ -165,6 +167,32 @@ extern int ps_r__scope_pip_3dss;
 extern u32 g_scope_3dss_lens_frame;
 bool scope_3dss_lens_reads_frame(); // rendertarget_phase_nightvision.cpp
 bool scope_pip_3dss_inputs(ID3DBaseTexture* twins[3]); // r4_R_render.cpp
+void scope_lens_input_note(u32 slot, const char* phase, bool scope_twin); // r4_R_render.cpp, XR_SCOPE_DEBUG
+
+// XR_PIP_SKIP_COPIES=1 (default off): skip full-size copies around the true PiP scope pass whose destination no
+// shader reads before it is written again. Counted, reported once per 600 frames.
+static bool pip_skip_copies()
+{
+	static const bool on = [] {
+		const char* v = getenv("XR_PIP_SKIP_COPIES");
+		return !(v && v[0] == '0'); // default on (user decision 2026-12-20), =0 turns it off
+	}();
+	return on && !xrvk::ab_old_path("pip_copies"); // in-run comparison: variant B windows only
+}
+
+static void pip_copy_skipped(const char* what)
+{
+	static u32 s_skipped = 0, s_since = 0;
+	++s_skipped;
+	if (!s_since)
+		s_since = Device.dwFrame;
+	if (Device.dwFrame - s_since < 600)
+		return;
+	Msg("* [SVP] XR_PIP_SKIP_COPIES: %u full-size copies skipped in frames %u-%u (last: %s)", s_skipped, s_since,
+		Device.dwFrame, what);
+	s_skipped = 0;
+	s_since = Device.dwFrame;
+}
 
 void CRenderTarget::phase_dlss_scope(float jitterX, float jitterY)
 {
@@ -181,8 +209,19 @@ void CRenderTarget::phase_dlss_scope(float jitterX, float jitterY)
 		reported_native_scope = true;
 	}
 
+	// r__scope_pip_3dss: the lenses read the scope pass's frame (render-sized, the lens samples it by UV); positions
+	// and heat stay the main view's at display size, as the thermal modes Load them by display pixel
+	ID3DBaseTexture* twins[3];
+	const bool twin = !Device.m_SecondViewport.IsSVPFrame() && scope_pip_3dss_inputs(twins);
+
 	// Magnify the reconstructed frame, not the jittered render-sized one.
-	HW.pContext->CopyResource(rt_dlss_scope_color->pSurface, rt_dlss_post_source->pSurface);
+	// XR_PIP_SKIP_COPIES: with the scope twin as the lens colour this copy feeds nothing. $user$dlss_scope_color is
+	// this phase's own target (no engine blender or mod shader names it) and is bound only through
+	// scope_inputs_begin below, which then binds the twin instead; its next read follows its next copy.
+	if (twin && pip_skip_copies())
+		pip_copy_skipped("dlss_scope_color");
+	else
+		HW.pContext->CopyResource(rt_dlss_scope_color->pSurface, rt_dlss_post_source->pSurface);
 
 	// Thermal/night modes Load positions and heat at display pixel coordinates.
 	dlss_display_position(jitterX, jitterY);
@@ -205,14 +244,11 @@ void CRenderTarget::phase_dlss_scope(float jitterX, float jitterY)
 	// Reticles mark stencil 254 and cutouts test it.
 	HW.pContext->ClearDepthStencilView(HW.pBaseZB, D3D_CLEAR_STENCIL, 1.f, 0);
 
-	// r__scope_pip_3dss: the lenses read the scope pass's frame (render-sized, the lens samples it by UV); positions
-	// and heat stay the main view's at display size, as the thermal modes Load them by display pixel
-	ID3DBaseTexture* color = rt_dlss_scope_color->pSurface;
-	ID3DBaseTexture* twins[3];
+	ID3DBaseTexture* color = twin ? twins[0] : rt_dlss_scope_color->pSurface;
 	if (!Device.m_SecondViewport.IsSVPFrame() && ps_r__scope_pip_3dss && scope_3dss_lens_reads_frame())
 		g_scope_3dss_lens_frame = Device.dwFrame;
-	if (!Device.m_SecondViewport.IsSVPFrame() && scope_pip_3dss_inputs(twins))
-		color = twins[0];
+	if (!Device.m_SecondViewport.IsSVPFrame())
+		scope_lens_input_note(1, "phase_dlss_scope", twin);
 	ScopeInputs inputs;
 	scope_inputs_begin(inputs, color, rt_dlss_display_position->pSurface, rt_dlss_scope_heat->pSurface);
 
@@ -320,7 +356,9 @@ void CRenderTarget::dlss_post_upscale()
 	ID3DTexture2D* color = rt_Generic_0->pSurface;
 	if (dlss_hdr_swapped)
 		color = dlss_hdr_encode(0);
+	xrvk::gpu_pass_begin("upscaler"); // r__gpu_pass_stats
 	dlss_post_output = dlss::Evaluate(color, rt_ssfx_motion_vectors->pSurface);
+	xrvk::gpu_pass_end();
 	dlss::EndScene();
 	if (!reported_post_chain)
 	{
@@ -570,7 +608,9 @@ void CRenderTarget::phase_dlss_postprocess()
 		fg::CaptureScene();
 #endif
 		sceneJitter = dlss::RasterJitter();
+		xrvk::gpu_pass_begin("upscaler"); // r__gpu_pass_stats
 		dlssOutput = dlss::Evaluate(hdrResolve ? dlss_hdr_encode(2) : rt_Color->pSurface, rt_ssfx_motion_vectors->pSurface);
+		xrvk::gpu_pass_end();
 		dlss::EndScene();
 	}
 	if (!dlss::Configured()) return;

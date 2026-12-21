@@ -14,16 +14,20 @@ struct SAnimationPart
 	void init()
 	{
 		motion.invalidate();
+		missing_name = shared_str();
 		blend = 0;
 		actual = true;
 		time_started = 0;
 	}
 
 	void set_motion(MotionID const& m);
+	void set_motion(IKinematicsAnimated* skeleton, LPCSTR name);
 	MotionID const& get_motion() const { return motion; }
+	LPCSTR missing_motion_name() const { return *missing_name; }
 
 private:
 	MotionID motion;
+	shared_str missing_name;
 };
 
 struct SControlAnimationData : public ControlCom::IComData
@@ -55,7 +59,7 @@ class CControlAnimation : public CControl_ComPure<SControlAnimationData>
 {
 	typedef CControl_ComPure<SControlAnimationData> inherited;
 
-	IKinematicsAnimated* m_skeleton_animated;
+	IKinematicsAnimated* m_skeleton_animated = nullptr;
 
 	// animation events
 	struct SAnimationEvent
@@ -101,6 +105,8 @@ public:
 private:
 	void play();
 	void play_part(SAnimationPart& part, PlayCallback callback);
+	void report_missing_motion(MotionID id, LPCSTR name = nullptr);
+	void skip_part(SAnimationPart& part);
 	void check_events(SAnimationPart& part);
 	void check_callbacks();
 
@@ -117,11 +123,14 @@ public:
 // get motion time, when just MotionID available
 IC float CControlAnimation::motion_time(MotionID motion_id, IRenderVisual* visual)
 {
-	IKinematicsAnimated* skeleton_animated = smart_cast<IKinematicsAnimated*>(visual);
-	VERIFY(skeleton_animated);
-	CMotionDef* motion_def = skeleton_animated->LL_GetMotionDef(motion_id);
-	VERIFY(motion_def);
-	CMotion* motion = skeleton_animated->LL_GetRootMotion(motion_id);
-	VERIFY(motion);
-	return (motion->GetLength() / motion_def->Speed());
+	IKinematicsAnimated* skeleton = visual ? smart_cast<IKinematicsAnimated*>(visual) : nullptr;
+	CMotionDef* def = skeleton && motion_id.valid() ? skeleton->LL_GetMotionDef(motion_id) : nullptr;
+	CMotion* motion = def ? skeleton->LL_GetRootMotion(motion_id) : nullptr;
+	const float speed = def ? def->Speed() : 0.f;
+	if (!motion || speed <= EPS)
+	{
+		report_missing_motion(motion_id);
+		return 0.1f;
+	}
+	return motion->GetLength() / speed;
 }

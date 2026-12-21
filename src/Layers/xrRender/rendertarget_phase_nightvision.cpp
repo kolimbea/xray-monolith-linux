@@ -227,6 +227,7 @@ void CRenderTarget::phase_heatvision()
 extern int ps_r__scope_pip_3dss;
 extern u32 g_scope_3dss_lens_frame;
 bool scope_pip_3dss_inputs(ID3DBaseTexture* twins[3]); // r4_R_render.cpp
+void scope_lens_input_note(u32 slot, const char* phase, bool scope_twin); // r4_R_render.cpp, XR_SCOPE_DEBUG
 
 template <class Items>
 static bool lens_reads_frame(const Items& items)
@@ -277,12 +278,14 @@ void CRenderTarget::phase_3DSSReticle()
 		if (ps_r__scope_pip_3dss && !RImplementation.o.dx10_msaa && scope_3dss_lens_reads_frame())
 			g_scope_3dss_lens_frame = Device.dwFrame;
 		ID3DBaseTexture* twins[3];
-		if (scope_pip_3dss_inputs(twins))
+		const bool twin = scope_pip_3dss_inputs(twins);
+		if (twin)
 		{
 			color = twins[0];
 			position = twins[1];
 			heat = twins[2];
 		}
+		scope_lens_input_note(0, "phase_3DSSReticle", twin);
 	}
 	ScopeInputs inputs;
 	scope_inputs_begin(inputs, color, position, heat);

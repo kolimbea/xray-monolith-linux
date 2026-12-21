@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "ShaderSourceCRC.h"
+#include "ShaderSet.h"
 
 namespace
 {
@@ -7,8 +8,18 @@ void addShaderSourceCrc32(const void* sourceData, u32 sourceSize, LPCSTR shaderP
 
 IReader* openShaderInclude(LPCSTR shaderPath, LPCSTR includeName)
 {
+	string_path mods;
+	if (ShaderSet::mods_path(includeName, mods))
+		return FS.r_open("$game_shaders$", mods);
+
 	string_path includePath;
 	strconcat(sizeof(includePath), includePath, shaderPath ? shaderPath : "", includeName);
+
+	// the realistic shader set's include first, as the compiler's includer reads it (xrCore/ShaderSet.h)
+	if (IReader* own = ShaderSet::open(includePath))
+		return own;
+	if (IReader* own = ShaderSet::open(includeName))
+		return own;
 
 	IReader* reader = FS.r_open("$game_shaders$", includePath);
 	if (reader)

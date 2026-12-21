@@ -13,8 +13,15 @@ void BeginScene();
 void EndScene(bool invalidateHistory = false);
 // The in-frame scope view (r__true_pip) between BeginScene and the main view: no jitter, no history,
 // spatial output, as the stock alternate-frame scope gets from BeginScene.
-void BeginSecondView();
+// XR_PIP_SCALE (scaled true PiP): width/height > 0 render the scope view at that reduced size until
+// EndSecondView. RenderWidth()/RenderHeight() (and so RenderScreenWidth() and screen_res while in the scene)
+// report it, the viewport follows it and SceneDepth() returns depth, a depth buffer of that size.
+void BeginSecondView(unsigned width = 0, unsigned height = 0, ID3DDepthStencilView* depth = nullptr);
 void EndSecondView();
+// True between BeginSecondView and EndSecondView when the scope view renders at a reduced size.
+bool SecondViewScaled();
+// XR_PIP_SCALE, read once: 0.5..1, 1 when unset or invalid (full size, the stock behaviour).
+float PipScale();
 bool Active();
 bool Configured();
 // SSS 24's ssfx_upscaling_setup.x: 0 none, 1 FSR, 2 DLSS (while Active()).

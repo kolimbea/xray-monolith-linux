@@ -14,6 +14,21 @@
 #include <string>
 #include <vector>
 
+// XR_OPT_STATS=1 (e.g. -DCMAKE_CXX_FLAGS=-DXR_OPT_STATS=1) compiles in diagnostic counters of the immediate
+// context (barriers, descriptor work, lock acquisitions), appended to the "* vk stats" line. The default 0
+// compiles every one of them out: no counter, branch or clock read is left in the D3D11 call paths.
+// Because of the define below, code shared with other modules (xr_overlay_stats.h) must test the value
+// (#if defined(XR_OPT_STATS) && XR_OPT_STATS), never #ifdef, or the layouts differ between modules.
+#ifndef XR_OPT_STATS
+#define XR_OPT_STATS 0
+#endif
+#if XR_OPT_STATS
+#include <chrono>
+#define XR_OPT_STAT(expr) ((void)(expr))
+#else
+#define XR_OPT_STAT(expr) ((void)0)
+#endif
+
 #include "vkCore.h"
 #include "vkHeap.h"
 #include "vkShader.h"
@@ -77,10 +92,16 @@ namespace xrvk
         std::vector<uint32_t> sub_pitch, sub_rows;
         Slice dynamic;                     // DYNAMIC textures: data of the Map in progress
         uint32_t dynamic_sub = UINT32_MAX; // its subresource
-        uint64_t written = 0, read = 0;    // context hazard epochs (vkContext.cpp)
+        // XR_VK_SCOPE_SYNC (vkContext.cpp): Context::sync_epoch when a rendering scope last attached it / when it was
+        // last bound as a graphics SRV while a scope recorded (0: never; the epoch starts at 1)
+        uint64_t written_epoch = 0, read_epoch = 0;
         std::string name;                  // the engine's debug name (render targets), for the frame capture
         uint64_t created = 0;              // recording value of the frame the image was created in
         uint64_t copied = 0;               // STAGING: recording value of the last GPU copy into it (Map waits on it)
+        // handed out by xrvk::external_image (upscalers, frame generation, scope optics); set once, never cleared.
+        // Accessed through std::atomic_ref (any thread may export). r__vk_color_clear_sync keeps such images on
+        // the global barriers (vkContext.cpp).
+        bool exported = false;
 
         uint32_t subresources() const
         {
@@ -317,6 +338,10 @@ namespace xrvk
             uint32_t reg;
         };
         std::vector<Slot> slots;
+        // Core::descriptor_sets: per binding, the index of its dynamic offset (constant buffers as
+        // UNIFORM_BUFFER_DYNAMIC, in binding order as vkCmdBindDescriptorSets wants them), or -1
+        std::vector<int32_t> dynamic_index;
+        uint32_t dynamic_count = 0;
         ~Program();
     };
     struct ProgramCache;
@@ -377,17 +402,48 @@ namespace xrvk
         uint32_t depth = 0; // touched only by the owner
 
     public:
+#if XR_OPT_STATS
+        // Written only by the thread holding the lock, after it took it, and reset by Present under it: no
+        // atomics needed. Every kSampleEvery-th first-level acquisition of a thread is timed (the clock read
+        // costs about as much as the uncontended path, so the sample includes it); a contended one is always
+        // timed, from the failed compare-exchange to ownership.
+        static constexpr uint32_t kSampleEvery = 64;
+        struct Stats
+        {
+            uint64_t acquisitions = 0; // every lock(), recursive ones included
+            uint64_t recursive = 0;    // lock() by the thread already holding it
+            uint64_t contended = 0;    // first-level lock() that found it held by another thread
+            uint64_t sampled = 0;
+            double sampled_ms = 0, contended_ms = 0;
+        } stats;
+#endif
         void lock()
         {
             const std::thread::id me = std::this_thread::get_id();
             if (owner.load(std::memory_order_relaxed) == me) // only this thread can have stored its own id
             {
                 ++depth;
+#if XR_OPT_STATS
+                ++stats.acquisitions;
+                ++stats.recursive;
+#endif
                 return;
             }
+#if XR_OPT_STATS
+            using clock = std::chrono::steady_clock;
+            static thread_local uint32_t tick = 0;
+            const bool sample = ++tick % kSampleEvery == 0;
+            const clock::time_point t0 = sample ? clock::now() : clock::time_point();
+            clock::time_point waited_from{};
+            bool contended = false;
+#endif
             uint32_t c = 0;
             if (!state.compare_exchange_strong(c, 1, std::memory_order_acquire))
             {
+#if XR_OPT_STATS
+                contended = true;
+                waited_from = sample ? t0 : clock::now();
+#endif
                 if (c != 2)
                     c = state.exchange(2, std::memory_order_acquire);
                 while (c != 0)
@@ -398,6 +454,23 @@ namespace xrvk
             }
             owner.store(me, std::memory_order_relaxed);
             depth = 1;
+#if XR_OPT_STATS
+            ++stats.acquisitions;
+            if (sample || contended)
+            {
+                const clock::time_point t1 = clock::now();
+                if (sample)
+                {
+                    ++stats.sampled;
+                    stats.sampled_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
+                }
+                if (contended)
+                {
+                    ++stats.contended;
+                    stats.contended_ms += std::chrono::duration<double, std::milli>(t1 - waited_from).count();
+                }
+            }
+#endif
         }
         void unlock()
         {
@@ -417,6 +490,8 @@ namespace xrvk
         ContextLock lock;
         // draws after which the command buffer is submitted at the next rendering scope (begin_rendering)
         static constexpr uint32_t kPartDraws = 512;
+        // r__vk_part_draws experiment (vkContext.cpp part_cut_threshold): the larger threshold of XR_VK_AB variant B
+        static constexpr uint32_t kPartDrawsLarge = 1024;
         std::unique_lock<ContextLock> guard()
         {
             return std::unique_lock<ContextLock>(lock);
@@ -451,6 +526,7 @@ namespace xrvk
         VkCommandBuffer state_cb = VK_NULL_HANDLE; // command buffer the dynamic state below was set in
         uint32_t dirty = ~0u;          // which dynamic state groups need setting (vkContext.cpp)
         uint32_t applied_shading_rate = 0; // fragment size last set in state_cb (Core::shading_rate)
+        uint32_t applied_clip_gen = 0;     // Core::clip_gen the scissors in state_cb were set for
         const Program *bound_program = nullptr;
         VkBuffer bound_vb[D3D11_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT] = {};
         VkDeviceSize bound_vb_offset[D3D11_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT] = {};
@@ -473,12 +549,51 @@ namespace xrvk
         std::vector<VkDescriptorImageInfo> pushed_images;
         std::vector<VkDescriptorBufferInfo> pushed_buffers;
         std::vector<VkBufferView> pushed_texels;
+        // r__vk_descriptor_skip (vkContext.cpp): per stage, the SRV and sampler slots set to another object since the
+        // last successful graphics push. begin_rendering marks every SRV slot (a view of an attachment resolves to the
+        // null view) and ClearState every slot. While pushed_program is the program being pushed, a clear bit proves
+        // that its sampler or sampled-image binding resolves to what was pushed (views and samplers are immutable and
+        // bound ones are referenced), so resolution can be skipped. Maintained in every mode; used only in the scopes
+        // descriptor_skip is set for.
+        struct DescriptorDirty
+        {
+            static_assert(D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT == 128 && D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT <= 32);
+            uint64_t srv[2] = {~0ull, ~0ull};
+            uint32_t sampler = ~0u;
+        };
+        DescriptorDirty descriptor_dirty[size_t(Stage::Count)];
+        bool descriptor_skip = false; // skip in the current rendering scope (set by begin_rendering)
+        // XR_VK_SCOPE_SYNC (vkContext.cpp): global barriers recorded into the frame's command stream by the context so
+        // far (each orders everything before it against everything after it), and whether the current rendering scope
+        // began without its full barrier
+        uint64_t sync_epoch = 1;
+        bool scope_skipped = false;
+        void fenced()
+        {
+            ++sync_epoch;
+        }
+        void mark_srv_dirty(Stage s, UINT slot)
+        {
+            descriptor_dirty[size_t(s)].srv[slot >> 6] |= 1ull << (slot & 63);
+        }
         // Core::descriptor_sets: the pool sets are allocated from now, and full pools with the timeline value of
         // the last frame that may use them (reset and reused once the GPU passed it)
         VkDescriptorPool set_pool = VK_NULL_HANDLE;
         std::vector<std::pair<uint64_t, VkDescriptorPool>> used_set_pools;
         std::vector<VkDescriptorPool> free_set_pools;
         VkDescriptorSet allocate_set(VkDescriptorSetLayout layout);
+        // sets written in this command buffer by their contents: constant buffers move by dynamic offsets,
+        // so most draws repeat a set already written (views and buffers are destroyed deferred, so a handle
+        // cannot be reused while the command buffer records)
+        struct CachedSet
+        {
+            std::vector<uint64_t> key;
+            VkDescriptorSet set;
+        };
+        std::unordered_map<uint64_t, CachedSet> set_cache;
+        std::vector<uint64_t> set_key;
+        std::vector<uint32_t> dynamic_offsets, pushed_offsets;
+        VkDescriptorSet pushed_set = VK_NULL_HANDLE;
         NullResources null;
         // programs by stage module ids, without the device cache's lock and shared_ptr copies
         struct ProgramKeyHash
@@ -502,6 +617,31 @@ namespace xrvk
         {
             uint64_t draws = 0, renderings = 0, program_binds = 0, dispatches = 0, transfers = 0;
             double prepare_ms = 0; // CPU time in prepare_draw (state, descriptors, vertex input)
+            // XR_VK_SCOPE_SYNC: rendering scopes, of those begun without the full barrier, skipped scopes ended because
+            // an SRV written since the last barrier was bound (begun again behind the barrier)
+            uint64_t sync_scopes = 0, sync_skipped = 0, sync_resumed = 0;
+#if XR_OPT_STATS
+            enum Barrier
+            {
+                kBarrierRendering, // begin_rendering
+                kBarrierDispatch,  // around Dispatch / DispatchIndirect
+                kBarrierExternal,  // around record_external
+                kBarrierKinds
+            };
+            struct Opt
+            {
+                uint64_t full_barriers = 0;                   // counted in the recording helper
+                uint64_t full_barrier_by[kBarrierKinds] = {}; // the same calls by call site
+                uint64_t dispatch_calls = 0, external_records = 0; // each recorded between 2 full barriers
+                uint64_t clears_outside = 0;    // transfer clears (vkCmdClear*Image, vkCmdFillBuffer) outside rendering
+                uint64_t push_calls = 0;        // vkCmdPushDescriptorSetKHR
+                uint64_t set_updates = 0;       // vkUpdateDescriptorSets (descriptor sets mode, set cache miss)
+                uint64_t descriptor_writes = 0; // descriptors written by both
+                uint64_t set_binds = 0;         // vkCmdBindDescriptorSets
+                uint64_t resolved = 0;          // bindings resolved from the D3D11 state by push_descriptors
+                uint64_t unchanged = 0;         // of those, graphics bindings equal to the ones already pushed
+            } opt;
+#endif
         } stats;
 
         bool is_attachment(const Image *img) const;

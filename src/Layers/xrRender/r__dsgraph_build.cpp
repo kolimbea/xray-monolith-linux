@@ -647,6 +647,15 @@ void CDSGraphManager::add_leafs_Dynamic(xr_vector<IRenderVisual*>& children, Fma
 	}
 }
 
+// r__hom_static_retest may reject only terminal visuals: a rejected hierarchy or LOD node would skip the HOM tests
+// its children have due, with their hom_frame/hom_tested updates and ::Random draws (shared with the other view)
+static IC BOOL hom_visible_static(dxRender_Visual* pVisual)
+{
+	if (pVisual->Type == MT_HIERRARHY || pVisual->Type == MT_LOD)
+		return RImplementation.HOM.visible(pVisual->vis);
+	return RImplementation.HOM.visible_static(pVisual->vis);
+}
+
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -672,7 +681,7 @@ void CDSGraphManager::add_Static(IRenderVisual* piVisual, CFrustum& frustum, u32
 #if RENDER!=R_R1
 	if (i_mask[CDSGraphManager::fl_normal])//phase normal
 #endif
-		if (!RImplementation.HOM.visible(vis))
+		if (!hom_visible_static(pVisual))
 			return;
 
 	// If we get here visual is visible or partially visible
@@ -788,7 +797,7 @@ void CDSGraphManager::add_Static_MultiFrustum(IRenderVisual* piVisual, const xr_
 #if RENDER!=R_R1
 	if (i_mask[CDSGraphManager::fl_normal])//phase normal
 #endif
-		if (!RImplementation.HOM.visible(vis))
+		if (!hom_visible_static(pVisual))
 			return;
 
 	// If we get here visual is visible in at least one frustum
@@ -847,7 +856,7 @@ void CDSGraphManager::add_leaf_Static(dxRender_Visual* pVisual)
 #if RENDER!=R_R1
 	if (i_mask[CDSGraphManager::fl_normal])//phase normal
 #endif
-		if (!RImplementation.HOM.visible(pVisual->vis))
+		if (!hom_visible_static(pVisual))
 			return;
 
 	// Visual is 100% visible - simply add it

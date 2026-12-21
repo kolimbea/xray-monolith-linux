@@ -30,6 +30,8 @@ extern ENGINE_API bool g_dedicated_server;
 ENGINE_API extern float psHUD_FOV_def;
 
 BOOL g_auto_reload = FALSE;
+extern int g_scope_recoil_timing;
+bool scope_recoil_player_aim(const CWeapon* weapon);
 
 CUIXml* pWpnScopeXml = NULL;
 
@@ -295,6 +297,34 @@ void CWeaponMagazined::Reload()
 {
 	inherited::Reload();
 	TryReload();
+}
+
+void CWeaponMagazined::RestoreShotgunAmmo(CSE_Abstract* DC)
+{
+	const auto* shotgun = smart_cast<CSE_ALifeItemWeaponShotGun*>(DC);
+	if (!shotgun || shotgun->m_AmmoIDs.size() != m_magazine.size())
+		return;
+
+	for (u32 i = 0; i < m_magazine.size(); ++i)
+	{
+		const u8 id = shotgun->m_AmmoIDs[i];
+		if (id == m_magazine[i].m_LocalAmmoType || id >= m_ammoTypes.size() || !m_ammoTypes[id].c_str())
+			continue;
+		m_magazine[i].Load(m_ammoTypes[id].c_str(), id, m_APk);
+	}
+}
+
+bool CWeaponMagazined::TryStartShotgunUnjam()
+{
+	if (!IsMisfire() || !HudAnimationExist("anm_reload_misfire"))
+		return false;
+
+	CWeapon::Reload();
+	// Weapon events carry m_sub_state, so keep the unjam flag local.
+	m_shotgunUnjam = true;
+	m_sub_state = eSubstateReloadBegin;
+	SwitchState(eReload);
+	return true;
 }
 
 bool CWeaponMagazined::TryReload()
@@ -590,6 +620,9 @@ void CWeaponMagazined::ReloadMagazine()
 
 void CWeaponMagazined::OnStateSwitch(u32 S, u32 oldState)
 {
+	if (S != eReload)
+		m_shotgunUnjam = false;
+
 	HUD_VisualBulletUpdate();
 	inherited::OnStateSwitch(S, oldState);
 	CInventoryOwner* owner = smart_cast<CInventoryOwner*>(this->H_Parent());
@@ -784,13 +817,15 @@ void CWeaponMagazined::state_Fire(float dt)
 			//Alundaio: Use fModeShotTime instead of fOneShotTime if current fire mode is 2-shot burst
 			//Alundaio: Cycle down RPM after two shots; used for Abakan/AN-94
 			// demonized: Add support for arbitrary shot burst at rpm_mode_2
-			if (GetCurrentFireMode() >= 2 || cycleDownCheck())
-			{
-				fShotTimeCounter = fModeShotTime;
-			}
-			else
-				fShotTimeCounter = fOneShotTime;
+			const float interval = GetCurrentFireMode() >= 2 || cycleDownCheck() ? fModeShotTime : fOneShotTime;
 			//Alundaio: END
+
+			// Carry sub-frame lateness between automatic shots. The initial trigger
+			// delay isn't lateness. Never emit multiple rounds from one HUD pose.
+			if (g_scope_recoil_timing && m_iShotNum > 0 && m_iQueueSize < 0 && scope_recoil_player_aim(this))
+				fShotTimeCounter = _max(0.f, interval + fShotTimeCounter);
+			else
+				fShotTimeCounter = interval;
 
 			++m_iShotNum;
 
@@ -971,6 +1006,14 @@ void CWeaponMagazined::OnAnimationEnd(u32 state)
 	{
 	case eReload:
         {
+			if (m_shotgunUnjam)
+			{
+				bMisfire = false;
+				m_shotgunUnjam = false;
+				SwitchState(eIdle);
+				break;
+			}
+
             if (m_needReload)
                 ReloadMagazine();
 
@@ -1129,6 +1172,15 @@ void CWeaponMagazined::PlayReloadSound()
 void CWeaponMagazined::switch2_Reload()
 {
 	CWeapon::FireEnd();
+
+	if (m_shotgunUnjam)
+	{
+		m_needReload = false;
+		SetPending(TRUE);
+		PlayReloadSound();
+		PlayHUDMotion("anm_reload_misfire", TRUE, this, eReload);
+		return;
+	}
 
 	m_needReload = true;
 	PlayReloadSound();
@@ -1767,6 +1819,12 @@ void CWeaponMagazined::PlayAnimShoot()
 void CWeaponMagazined::OnMotionMark(u32 state, const motion_marks& M, float mark_start, float mark_end)
 {
 	inherited::OnMotionMark(state, M, mark_start, mark_end);
+	if (state == eReload && m_shotgunUnjam)
+	{
+		if (xr_strcmp(M.name.c_str(), "clear_jam") == 0)
+			bMisfire = false;
+		return;
+	}
 
     // Edited by Verdatim 18.4.2026
     shared_str reloadMarkName = READ_IF_EXISTS(pSettings, r_string, cNameSect(), "motion_mark_reload", "");

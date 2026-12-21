@@ -35,6 +35,7 @@
 #include "../../object_handler_space.h"
 #include "../../visual_memory_manager.h"
 #include "../../Weapon.h"
+#include "../../xr_level_controller.h"
 #include "ai_stalker_space.h"
 #include "../../EffectorShot.h"
 #include "../../BoneProtections.h"
@@ -1346,6 +1347,11 @@ void CAI_Stalker::remove_critical_hit()
 
 void CAI_Stalker::critical_wounded_state_start()
 {
+	// Immediately halt weapon fire when stagger begins instead of waiting for the next scheduled brain update.
+	inventory().Action(kWPN_FIRE, CMD_STOP);
+	if (CInventoryItem* active = inventory().ActiveItem())
+		CObjectHandler::set_goal(MonsterSpace::eObjectActionIdle, active);
+
 	brain().CStalkerPlanner::m_storage.set_property(
 		StalkerDecisionSpace::eWorldPropertyCriticallyWounded,
 		true

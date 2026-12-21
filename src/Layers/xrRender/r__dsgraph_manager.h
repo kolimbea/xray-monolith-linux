@@ -123,7 +123,9 @@ public:
 	void r_dsgraph_insert_dynamic(dxRender_Visual* pVisual, Fmatrix* xform);
 
 	void AddToRenderQueue(R_dsgraph::RenderQueue& queue, const R_dsgraph::DSGraphItem<u32, false>& item, const SPass& pass);
-	template<bool BusMask = false>
+	// Subsets filter a local light's retained, already sorted static queues.
+	enum class StaticSubset { All, PlainDepth, Other };
+	template<bool BusMask = false, StaticSubset Subset = StaticSubset::All>
 	void r_dsgraph_render_graph(R_dsgraph::RenderQueueArray& queue, u32 _priority, bool _clear = true, bool static_geometry = true);
 	// copies the matrices of tagged queue 0 items so both draws use one value
 	void r_dsgraph_bus_keep_xforms();
@@ -142,10 +144,11 @@ public:
 		r_dsgraph_render_static(_priority, _clear);
 		r_dsgraph_render_dynamic(_priority, _clear);
 	}
+	template<StaticSubset Subset = StaticSubset::All>
 	IC void r_dsgraph_render_static(u32 _priority, bool _clear = true)
 	{
 		PROF_EVENT("r_dsgraph_render_static", PROF_CAT(Rendering));
-		r_dsgraph_render_graph(RGraph.mapStaticPasses, _priority, _clear);
+		r_dsgraph_render_graph<false, Subset>(RGraph.mapStaticPasses, _priority, _clear);
 	};
 	IC void	r_dsgraph_render_dynamic(u32 _priority, bool _clear = true)
 	{

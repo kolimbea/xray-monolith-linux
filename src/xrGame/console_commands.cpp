@@ -176,6 +176,8 @@ extern BOOL g_aimmode_remember;
 extern BOOL g_freelook_while_reloading;
 extern BOOL useSeparateUBGLKeybind;
 extern int ps_hud_ik_compensation;
+extern int ps_hud_ik_sync;
+extern int ps_hud_ik_trace;
 extern float ps_hud_ik_tolerance;
 extern float ps_hud_ik_tolerance_offset;
 extern int g_nearwall;
@@ -218,6 +220,8 @@ extern float legs_spine_offset_y;
 extern BOOL legs_in_demo_record;
 extern BOOL legs_in_low_crouch;
 extern int g_scope_breath;
+extern int g_scope_recoil_rigid;
+extern int g_scope_recoil_timing;
 extern float g_scope_sway_breath, g_scope_sway_tremor, g_scope_sway_pulse, g_scope_inertia, g_scope_hold_time;
 extern string64 g_scope_breath_key;
 extern BOOL legs_attach_to_camera;
@@ -314,6 +318,7 @@ extern float movement_manager_move_along_path_query_pos_threshold_sqr;
 ENGINE_API extern float g_console_sensitive;
 
 extern BOOL g_auto_reload;
+extern int g_shotgun_finish_shell_on_cancel;
 extern BOOL g_fire_reloads_ubgl;
 extern BOOL g_launcher_dynamic_range;
 BOOL g_launcher_dynamic_range_zoom = TRUE;
@@ -2756,6 +2761,8 @@ void CCC_RegisterCommands()
 	CMD3(CCC_Mask, "hud_info", &psHUD_Flags, HUD_INFO);
 	CMD3(CCC_Mask, "hud_draw", &psHUD_Flags, HUD_DRAW);
 	CMD4(CCC_Integer, "hud_ik_compensation", &ps_hud_ik_compensation, 0, 1);
+	CMD4(CCC_Integer, "hud_ik_sync", &ps_hud_ik_sync, 0, 1);
+	CMD4(CCC_Integer, "hud_ik_trace", &ps_hud_ik_trace, 0, 1);
 	CMD4(CCC_Float, "hud_ik_tolerance", &ps_hud_ik_tolerance, 0.f, 10.f);
 	CMD4(CCC_Float, "hud_ik_tolerance_offset", &ps_hud_ik_tolerance_offset, 0.f, 1.f);
 
@@ -2962,6 +2969,8 @@ void CCC_RegisterCommands()
     CMD4(CCC_Integer, "g_legs_in_demo_record", &legs_in_demo_record, 0, 1);
     CMD4(CCC_Integer, "g_legs_in_low_crouch", &legs_in_low_crouch, 0, 1);
     CMD4(CCC_Integer, "g_scope_breath", &g_scope_breath, 0, 1);
+    CMD4(CCC_Integer, "g_scope_recoil_rigid", &g_scope_recoil_rigid, 0, 1);
+    CMD4(CCC_Integer, "g_scope_recoil_timing", &g_scope_recoil_timing, 0, 1);
     CMD4(CCC_Float, "g_scope_sway_breath", &g_scope_sway_breath, 0.f, 3.f);
     CMD4(CCC_Float, "g_scope_sway_tremor", &g_scope_sway_tremor, 0.f, 3.f);
     CMD4(CCC_Float, "g_scope_sway_pulse", &g_scope_sway_pulse, 0.f, 3.f);
@@ -3076,6 +3085,7 @@ void CCC_RegisterCommands()
 	CMD4(CCC_Integer, "g_nearwall_trace", &g_nearwall_trace, 0, 1);
 
 	CMD4(CCC_Integer, "g_auto_reload", &g_auto_reload, 0, 1);
+	CMD4(CCC_Integer, "g_shotgun_finish_shell_on_cancel", &g_shotgun_finish_shell_on_cancel, 0, 1);
 	CMD3(CCC_Mask, "g_crosshair_show_always", &psCrosshair_Flags, CROSSHAIR_SHOW_ALWAYS);
 	CMD3(CCC_Mask, "g_crosshair_independent", &psCrosshair_Flags, CROSSHAIR_INDEPENDENT);
 	

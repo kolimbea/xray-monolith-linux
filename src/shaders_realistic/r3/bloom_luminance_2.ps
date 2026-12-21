@@ -1,0 +1,16 @@
+// bloom_luminance_2.ps: X-Ray Native Realistic exposure metering, second reduction (64x64 -> 8x8): averages each
+// channel separately (log and linear means from bloom_luminance_1.ps), 16 bilinear taps over the 8x8 block.
+#include "common.h"
+
+float4 main(p_filter I) : SV_Target
+{
+	float4 s = s_image.SampleLevel(smp_rtlinear, I.Tex0.xy, 0) + s_image.SampleLevel(smp_rtlinear, I.Tex0.wz, 0);
+	s += s_image.SampleLevel(smp_rtlinear, I.Tex1.xy, 0) + s_image.SampleLevel(smp_rtlinear, I.Tex1.wz, 0);
+	s += s_image.SampleLevel(smp_rtlinear, I.Tex2.xy, 0) + s_image.SampleLevel(smp_rtlinear, I.Tex2.wz, 0);
+	s += s_image.SampleLevel(smp_rtlinear, I.Tex3.xy, 0) + s_image.SampleLevel(smp_rtlinear, I.Tex3.wz, 0);
+	s += s_image.SampleLevel(smp_rtlinear, I.Tex4.xy, 0) + s_image.SampleLevel(smp_rtlinear, I.Tex4.wz, 0);
+	s += s_image.SampleLevel(smp_rtlinear, I.Tex5.xy, 0) + s_image.SampleLevel(smp_rtlinear, I.Tex5.wz, 0);
+	s += s_image.SampleLevel(smp_rtlinear, I.Tex6.xy, 0) + s_image.SampleLevel(smp_rtlinear, I.Tex6.wz, 0);
+	s += s_image.SampleLevel(smp_rtlinear, I.Tex7.xy, 0) + s_image.SampleLevel(smp_rtlinear, I.Tex7.wz, 0);
+	return s / 16.0;
+}

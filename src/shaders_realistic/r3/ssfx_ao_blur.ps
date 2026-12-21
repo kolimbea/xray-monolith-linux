@@ -1,0 +1,33 @@
+// ssfx_ao_blur.ps: X-Ray Native Realistic AO denoise: depth-aware blur, run several times by the engine with growing
+// steps (blur_setup.y). Reads the view depth our AO pass packed into .xy (one texture, no position fetches) and keeps
+// it for the next pass. Interface (blur_setup, ao_image, AO in .w) is the engine's; the shader is ours.
+#include "common.h"
+
+uniform float4 blur_setup; // x: source resolution divider, y: step, zw: AO buffer size in pixels
+Texture2D ao_image;
+
+float xrn_ao_unpack_depth(float2 p)
+{
+	return dot(round(p * 255.0), float2(256.0, 1.0)) * (256.0 / 65535.0); // XRN_AO_DEPTH_RANGE 256 m
+}
+
+float4 main(p_screen I) : SV_Target
+{
+	const int2 size = int2(blur_setup.zw);
+	const int2 pix = min(int2(I.tc0 / blur_setup.x * blur_setup.zw), size - 1);
+	const float4 c = ao_image.Load(int3(pix, 0));
+	const float z = xrn_ao_unpack_depth(c.xy);
+	const float tol = max(0.03 * z, 0.02);
+	float sum = c.w, wsum = 1.0;
+	const int step = int(round(1.0 + 3.0 * blur_setup.y));
+	// 4 diagonal taps; the engine runs the pass several times with growing steps, which fills the gaps
+	const int2 dirs[4] = {int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1)};
+	[unroll] for (int i = 0; i < 4; ++i)
+	{
+		const float4 t = ao_image.Load(int3(clamp(pix + dirs[i] * step, int2(0, 0), size - 1), 0));
+		const float w = exp(-abs(xrn_ao_unpack_depth(t.xy) - z) / tol);
+		sum += t.w * w;
+		wsum += w;
+	}
+	return float4(c.xy, 0, sum / wsum);
+}

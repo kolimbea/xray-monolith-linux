@@ -127,6 +127,7 @@ void CBackend::Invalidate()
 	pRT[1] = NULL;
 	pRT[2] = NULL;
 	pRT[3] = NULL;
+	pRT[4] = NULL;
 	pZB = NULL;
 
 	decl = NULL;

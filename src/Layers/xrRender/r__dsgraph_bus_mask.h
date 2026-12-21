@@ -359,14 +359,15 @@ static bool bus_hidden_writes_depth(const SPass* pass)
 }
 
 // binds the mask target alone, keeping the bound targets in saved
-static void bus_mask_bind(ID3DRenderTargetView* saved[4])
+static void bus_mask_bind(ID3DRenderTargetView* saved[XR_RT_SLOTS])
 {
-	for (u32 i = 0; i < 4; ++i)
+	for (u32 i = 0; i < XR_RT_SLOTS; ++i)
 		saved[i] = RCache.get_RT(i);
 	RCache.set_RT(RImplementation.Target->rt_bus_mask->pRT, 0);
 	RCache.set_RT(nullptr, 1);
 	RCache.set_RT(nullptr, 2);
 	RCache.set_RT(nullptr, 3);
+	RCache.set_RT(nullptr, 4);
 	RCache.bus_object.redraw = true;
 }
 
@@ -382,12 +383,12 @@ static void bus_mask_pass_begin(u32 pass, ID3DRenderTargetView* rt, u32 layer)
 	}
 }
 
-static void bus_mask_unbind(ID3DRenderTargetView* saved[4])
+static void bus_mask_unbind(ID3DRenderTargetView* saved[XR_RT_SLOTS])
 {
 	bus_mask_pass = bus_pass_tag;
 	RCache.bus_object.redraw = false;
 	StateManager.SetBlendFactor(0.f);
-	for (u32 i = 0; i < 4; ++i)
+	for (u32 i = 0; i < XR_RT_SLOTS; ++i)
 		RCache.set_RT(saved[i], i);
 }
 #else

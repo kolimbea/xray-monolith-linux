@@ -15,8 +15,13 @@
 #include "../xrEngine/shader_bus.h"
 
 extern int g_nearwall;
+extern int ps_r__scope_axis;
+extern Fvector g_scope_aim_dir;
+extern u32 g_scope_aim_frame;
 
 int ps_hud_ik_compensation = 0;
+int ps_hud_ik_sync = 1; // on by default (user decision 2026-12-20): one IK solve per logical frame on the final weapon pose
+int ps_hud_ik_trace = 0;
 float ps_hud_ik_tolerance = .2f;
 float ps_hud_ik_tolerance_offset = .01f;
 
@@ -254,6 +259,16 @@ void attachable_hud_item::set_bone_visible(const shared_str& bone_name, BOOL bVi
 void attachable_hud_item::update(bool bForce)
 {
 	if (!bForce && m_upd_firedeps_frame == Device.dwFrame) return;
+	// A second view can ask for fire dependencies after IK has moved the anchor.
+	// Keep the main item's final pose until the next HUD update (always forced).
+	if (!bForce && (ps_hud_ik_sync || ps_hud_ik_trace) && m_attach_place_idx == 0 &&
+		m_item_logical_frame == Core.dwFrame && m_parent->m_ik_logical_frame == Core.dwFrame)
+	{
+		if (ps_hud_ik_trace)
+			Msg("* hud_ik logical=%u render=%u stage=late_firedeps item=%s previous_render=%u reuse=%d",
+				Core.dwFrame, Device.dwFrame, m_sect_name.c_str(), m_upd_firedeps_frame, ps_hud_ik_sync);
+		if (ps_hud_ik_sync) return;
+	}
 	bool is_16x9 = UI().is_widescreen();
 
 	if (!!m_measures.m_prop_flags.test(hud_item_measures::e_16x9_mode_now) != is_16x9)
@@ -287,6 +302,7 @@ void attachable_hud_item::update(bool bForce)
         m_item_transform_prev = m_item_transform;
 		m_parent->calc_transform(m_attach_place_idx, m_attach_offset, m_item_transform, m_measures.m_bLeadGunLeftHand);
 		m_upd_firedeps_frame = Device.dwFrame;
+		m_item_logical_frame = Core.dwFrame;
 	}
 
 	IKinematicsAnimated* ka = m_model->dcast_PKinematicsAnimated();
@@ -1499,19 +1515,65 @@ void player_hud::solve_hand_ik(int arm)
 	K->CalculateBones(TRUE);
 }
 
+void player_hud::trace_hands_ik(const char* stage, bool show_target) const
+{
+	const auto* item = m_attached_items[0];
+	if (!item)
+	{
+		Msg("* hud_ik logical=%u render=%u stage=%s no_main_item", Core.dwFrame, Device.dwFrame, stage);
+		return;
+	}
+
+	// Log the weapon in world space and each hand in weapon space. A target
+	// slot doubles as solver output, so sample it before the solver writes it.
+	auto log_pose = [&](const char* source, const Fmatrix& pose)
+	{
+		Msg("* hud_ik logical=%u render=%u stage=%s source=%s c=%.9g,%.9g,%.9g i=%.7g,%.7g,%.7g j=%.7g,%.7g,%.7g k=%.7g,%.7g,%.7g",
+			Core.dwFrame, Device.dwFrame, stage, source, pose.c.x, pose.c.y, pose.c.z,
+			pose.i.x, pose.i.y, pose.i.z, pose.j.x, pose.j.y, pose.j.z, pose.k.x, pose.k.y, pose.k.z);
+	};
+	Msg("* hud_ik logical=%u render=%u stage=%s sync=%d item=%s updated=%u/%u offhand=%d enabled_lr=%d,%d script=%u",
+		Core.dwFrame, Device.dwFrame, stage, ps_hud_ik_sync, item->m_sect_name.c_str(),
+		item->m_item_logical_frame, item->m_upd_firedeps_frame, m_attached_items[1] != nullptr,
+		m_arm_ik[0].enabled, m_arm_ik[1].enabled, unsigned(script_anim_part));
+	log_pose("weapon", item->m_item_transform);
+	Fmatrix inverse;
+	inverse.invert(item->m_item_transform);
+	for (int arm = 0; arm < 2; ++arm)
+	{
+		const auto& target = m_ik_transforms[arm * 4 + 3];
+		const u16 id = m_arm_ik[arm].bones[3];
+		IKinematics* model = (arm ? m_model : m_model_2)->dcast_PKinematics();
+		if (id >= model->LL_BoneCount()) continue;
+		const bool use_target = show_target && target.second;
+		Fmatrix relative;
+		relative.mul_43(inverse, arm ? m_transform : m_transform_2);
+		relative.mulB_43(use_target ? target.first : model->LL_GetTransform(id));
+		log_pose(use_target ? (arm ? "right_target" : "left_target") : (arm ? "right_bone" : "left_bone"), relative);
+	}
+}
+
 void player_hud::finalize_hands_ik()
 {
-	if (m_ik_frame == Device.dwFrame)
+	if (m_ik_frame == Device.dwFrame || (ps_hud_ik_sync && m_ik_logical_frame == Core.dwFrame))
+	{
+		if (ps_hud_ik_trace) trace_hands_ik("repeat", false);
 		return;
+	}
 	m_ik_frame = Device.dwFrame;
+	m_ik_logical_frame = Core.dwFrame;
 
 	// Lua registers this after game start; lookup must not auto-load IK scripts during loading.
 	::luabind::functor<void> update_target;
-	if (ai().script_engine().functor("_G.COnHudIKTarget", update_target))
+	const bool has_callback = ai().script_engine().functor("_G.COnHudIKTarget", update_target);
+	if (ps_hud_ik_trace) trace_hands_ik("before", true);
+	if (has_callback)
 		update_target();
+	if (ps_hud_ik_trace) trace_hands_ik(has_callback ? "after" : "no_callback", true);
 
 	solve_hand_ik(0);
 	solve_hand_ik(1);
+	if (ps_hud_ik_trace) trace_hands_ik("solved", false);
 }
 
 void player_hud::render_hud(IDSGraphManager* DM)
@@ -1523,6 +1585,7 @@ void player_hud::render_hud(IDSGraphManager* DM)
 		b_r0 = b_r1 = true;
 
 	if (!b_r0 && !b_r1) return;
+	if (ps_hud_ik_trace) trace_hands_ik("render", false);
 
 	DM->set_BusTag(ShaderBus::hud_arms);
 	DM->add_Dynamic(m_model->dcast_RenderVisual(), &m_transform);
@@ -1682,6 +1745,74 @@ void player_hud::update_ik_shoulder_reference(const Fmatrix& camera)
 }
 
 extern Fvector2 g_hud_sway;
+extern int g_scope_recoil_rigid;
+extern int g_scope_recoil_timing;
+extern int g_scope_recoil_trace;
+extern u32 g_scope_kick_frame;
+extern Fvector g_scope_kick;
+static u32 scope_lock_frame = u32(-1);
+
+// Keep the pre-shot barrel pose in the rendered eye's coordinates. The HUD
+// camera can omit weapon .anm effects, and the hand anchor itself is animated.
+static void lock_scope_recoil(attachable_hud_item& item, CWeapon& weapon, Fmatrix& right, Fmatrix& left)
+{
+	static u32 frame = u32(-1);
+	static u16 weapon_id = u16(-1);
+	static Fmatrix reference;
+	static float remaining = 0.f;
+
+	const auto& measures = item.m_measures;
+	if (!measures.m_prop_flags.test(hud_item_measures::e_fire_point) ||
+		measures.m_fire_bone >= item.m_model->LL_BoneCount())
+		return;
+
+	Fmatrix barrel, local;
+	barrel.mul_43(item.m_item_transform, item.m_model->LL_GetTransform(measures.m_fire_bone));
+	local.mul_43(Device.mView, barrel);
+	const bool reset = weapon_id != weapon.ID() || Core.dwFrame - frame > 1;
+	const bool kick = g_scope_kick_frame == Core.dwFrame && g_scope_kick.square_magnitude() > 0.f;
+	const float previous = remaining;
+	if (reset)
+		remaining = 0.f;
+	else if (weapon.GetState() == CWeapon::eFire || kick)
+		remaining = 0.15f;
+	else if (frame != Core.dwFrame)
+		remaining = _max(0.f, remaining - Device.fTimeDelta);
+	frame = Core.dwFrame;
+	weapon_id = weapon.ID();
+	if (remaining == 0.f)
+	{
+		reference = local;
+		return;
+	}
+
+	Fmatrix inverse;
+	if (!inverse.invert_b(barrel))
+		return;
+	Fmatrix target = reference;
+	if (remaining < previous)
+	{
+		// Release over time. A new burst resumes from the last displayed pose.
+		const float weight = remaining / previous;
+		Fquaternion a, b, q;
+		a.set(local).normalize();
+		b.set(reference).normalize();
+		q.slerp(a, b, weight).normalize();
+		target.rotation(q);
+		target.c.lerp(local.c, reference.c, weight);
+		reference = target;
+	}
+
+	// One correction for both arms and the item, before the scope mount,
+	// near-wall adjustment, attachments, aim pick and final IK.
+	Fmatrix correction;
+	correction.mul_43(Device.mInvView, target);
+	correction.mulB_43(inverse);
+	right.mulA_43(correction);
+	left.mulA_43(correction);
+	item.m_item_transform.mulA_43(correction);
+	scope_lock_frame = Core.dwFrame;
+}
 
 void player_hud::update(const Fmatrix& cam_trans)
 {
@@ -1847,6 +1978,9 @@ void player_hud::update(const Fmatrix& cam_trans)
 		Fmatrix sway;
 		sway.setHPB(g_hud_sway.x, g_hud_sway.y, 0.f);
 		trans.mulB_43(sway);
+		// the left arm (second model) holds the same rifle: without this the weapon turned under a still left hand,
+		// which slid along the handguard on every turn in the scope (user report 2026-12-20, ~2 cm in hud_ik_trace)
+		trans_2.mulB_43(sway);
 	}
 	m_transform_prev = m_transform;
 	m_transform.mul(trans, m_attach_offset);
@@ -2019,6 +2153,12 @@ void player_hud::update(const Fmatrix& cam_trans)
 
 	if (m_attached_items[0])
 		m_attached_items[0]->update(true);
+
+	if (g_scope_recoil_rigid && wep && m_attached_items[0] && m_attached_items[0]->m_parent_hud_item == wep &&
+		!m_attached_items[1] && !m_adjust_mode && script_anim_part == u8(-1) && Actor()->cam_Active() == Actor()->cam_FirstEye() &&
+		wep->IsZoomed() && wep->GetZoomType() == 0 && wep->GetZRotatingFactor() >= 0.999f &&
+		(wep->GetState() == CWeapon::eFire || wep->GetState() == CWeapon::eIdle))
+		lock_scope_recoil(*m_attached_items[0], *wep, m_transform, m_transform_2);
 
 	if (m_attached_items[1])
 		m_attached_items[1]->update(true);
@@ -3512,6 +3652,47 @@ void apply_nearwall(Fmatrix& transform, Fmatrix& nearwall, attachable_hud_item* 
 	item->m_parent_hud_item->UpdatePick();
 }
 
+static void trace_scope_recoil(const attachable_hud_item& item, CWeapon& weapon)
+{
+	static u32 frame = u32(-1);
+	static u16 id = u16(-1);
+	static Fmatrix eye, hud, barrel;
+	if (frame == Core.dwFrame && id == weapon.ID())
+		return;
+
+	Fmatrix local;
+	local.mul_43(Device.mView, item.m_item_transform);
+	Fmatrix bore = local;
+	if (item.m_measures.m_prop_flags.test(hud_item_measures::e_fire_point) &&
+		item.m_measures.m_fire_bone < item.m_model->LL_BoneCount())
+		bore.mulB_43(item.m_model->LL_GetTransform(item.m_measures.m_fire_bone));
+	const bool valid = frame + 1 == Core.dwFrame && id == weapon.ID();
+	if (!valid)
+	{
+		eye = Device.mInvView;
+		hud = local;
+		barrel = bore;
+	}
+	Fvector step;
+	step.sub(local.c, hud.c).mul(1000.f);
+	const Fvector kick = g_scope_kick_frame == Core.dwFrame ? g_scope_kick : Fvector{0.f, 0.f, 0.f};
+	const Fvector& pick = weapon.GetPick().defs.dir;
+	Msg("* [scope_recoil] hud logical=%u render=%u dt_ms=%.3f item=%s state=%u shots=%d valid=%d rigid=%d timing=%d lock=%d "
+		"kick_py=%.4f,%.4f cam_ru=%.4f,%.4f hud_mm=%.4f,%.4f,%.4f hud_ru=%.4f,%.4f "
+		"bore_mm=%.4f bore_ru=%.4f,%.4f pick=%.7f,%.7f,%.7f",
+		Core.dwFrame, Device.dwFrame, Device.fTimeDelta * 1000.f, item.m_sect_name.c_str(), weapon.GetState(),
+		weapon.ShotsFired(), valid, g_scope_recoil_rigid, g_scope_recoil_timing, scope_lock_frame == Core.dwFrame,
+		kick.x * 1000.f, kick.y * 1000.f, Device.vCameraDirection.dotproduct(eye.i) * 1000.f,
+		Device.vCameraDirection.dotproduct(eye.j) * 1000.f, step.x, step.y, step.z,
+		local.k.dotproduct(hud.i) * 1000.f, local.k.dotproduct(hud.j) * 1000.f, bore.c.distance_to(barrel.c) * 1000.f,
+		bore.k.dotproduct(barrel.i) * 1000.f, bore.k.dotproduct(barrel.j) * 1000.f, pick.x, pick.y, pick.z);
+	eye = Device.mInvView;
+	hud = local;
+	barrel = bore;
+	frame = Core.dwFrame;
+	id = weapon.ID();
+}
+
 void player_hud::OnFrame()
 {
 	// If we have a main-hand item...
@@ -3582,6 +3763,25 @@ void player_hud::OnFrame()
 
 	if (g_actor && g_actor->IsFocused() && m_model && m_model_2)
 	{
+		// The pick read in cam_Update still belongs to the preceding HUD pose.
+		// Publish only after UpdatePick and the optional near-wall correction.
+		auto* item = m_attached_items[0];
+		if ((g_scope_recoil_trace || (ps_r__scope_axis && Device.m_SecondViewport.IsSVPActive())) &&
+			item && item->m_item_logical_frame == Core.dwFrame)
+		{
+			auto* weapon = smart_cast<CWeapon*>(item->m_parent_hud_item);
+			if (weapon && weapon->IsZoomed())
+			{
+				if (ps_r__scope_axis && Device.m_SecondViewport.IsSVPActive())
+				{
+					g_scope_aim_dir = weapon->GetPick().defs.dir;
+					g_scope_aim_frame = Device.dwFrame;
+				}
+				if (g_scope_recoil_trace)
+					trace_scope_recoil(*item, *weapon);
+			}
+		}
+
         // Update weapon transforms
 		if (m_attached_items[0])
 			m_attached_items[0]->update_attachments_xform();

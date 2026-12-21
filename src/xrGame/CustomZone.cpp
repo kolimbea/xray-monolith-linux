@@ -75,11 +75,27 @@ void CCustomZone::Load(LPCSTR section)
 {
 	inherited::Load(section);
 
+	// Match r_section's case folding before the case-sensitive existence check.
+	string256 section_name;
+	xr_strcpy(section_name, section);
+	xr_strlwr(section_name);
+	auto* settings = pSettings->section_exist(section_name) ? &pSettings->r_section(section_name) : nullptr;
+	const auto read_zone_float = [section, settings](LPCSTR key, float fallback)
+	{
+		// The resolved section includes inherited keys. An empty assignment can have a null value.
+		LPCSTR value = nullptr;
+		if (settings && settings->line_exist(key, &value) && value)
+			return pSettings->r_float(section, key);
+
+		Msg("! CCustomZone::Load: missing float [%s] %s, using %g", section, key, fallback);
+		return fallback;
+	};
+
 	m_iDisableHitTime = pSettings->r_s32(section, "disable_time");
 	m_iDisableHitTimeSmall = pSettings->r_s32(section, "disable_time_small");
 	m_iDisableIdleTime = pSettings->r_s32(section, "disable_idle_time");
-	m_fHitImpulseScale = pSettings->r_float(section, "hit_impulse_scale");
-	m_fEffectiveRadius = pSettings->r_float(section, "effective_radius");
+	m_fHitImpulseScale = read_zone_float("hit_impulse_scale", 1.f);
+	m_fEffectiveRadius = read_zone_float("effective_radius", 1.f);
 	m_eHitTypeBlowout = ALife::g_tfString2HitType(pSettings->r_string(section, "hit_type"));
 
 	m_zone_flags.set(eIgnoreNonAlive, pSettings->r_bool(section, "ignore_nonalive"));
@@ -310,7 +326,7 @@ void CCustomZone::Load(LPCSTR section)
 		}
 
 
-		m_fBlowoutWindPowerMax = pSettings->r_float(section, "blowout_wind_power");
+		m_fBlowoutWindPowerMax = read_zone_float("blowout_wind_power", 0.f);
 	}
 
 	//загрузить флаг отмены idle анимации при blowout
@@ -325,23 +341,24 @@ void CCustomZone::Load(LPCSTR section)
 	{
 		sscanf(pSettings->r_string(section, "light_color"), "%f,%f,%f", &m_LightColor.r, &m_LightColor.g,
 		       &m_LightColor.b);
-		m_fLightRange = pSettings->r_float(section, "light_range");
-		m_fLightTime = pSettings->r_float(section, "light_time");
+		// Use the renderer's default range and a one-second fade to keep the light active.
+		m_fLightRange = read_zone_float("light_range", 8.f);
+		m_fLightTime = read_zone_float("light_time", 1.f);
 		m_fLightTimeLeft = 0;
 		LPCSTR light_anim = (READ_IF_EXISTS(pSettings, r_string, section, "blowout_light_anim", (0)));
 		if (light_anim)
 			m_pBlowLAnim = LALib.FindItem(light_anim);
-		m_fLightHeight = pSettings->r_float(section, "light_height");
+		m_fLightHeight = read_zone_float("light_height", 0.f);
 	}
 
 	//загрузить параметры idle подсветки
 	m_zone_flags.set(eIdleLight, pSettings->r_bool(section, "idle_light"));
 	if (m_zone_flags.test(eIdleLight))
 	{
-		m_fIdleLightRange = pSettings->r_float(section, "idle_light_range");
+		m_fIdleLightRange = read_zone_float("idle_light_range", 8.f);
 		LPCSTR light_anim = pSettings->r_string(section, "idle_light_anim");
 		m_pIdleLAnim = LALib.FindItem(light_anim);
-		m_fIdleLightHeight = pSettings->r_float(section, "idle_light_height");
+		m_fIdleLightHeight = read_zone_float("idle_light_height", 0.f);
 
 		m_zone_flags.set(eIdleLightVolumetric, pSettings->r_bool(section, "idle_light_volumetric"));
 		volumetric_distance = READ_IF_EXISTS(pSettings, r_float, section, "idle_light_volumetric_distance", .5f);
@@ -355,7 +372,7 @@ void CCustomZone::Load(LPCSTR section)
 	bool use = !!READ_IF_EXISTS(pSettings, r_bool, section, "use_secondary_hit", false);
 	m_zone_flags.set(eUseSecondaryHit, use);
 	if (use)
-		m_fSecondaryHitPower = pSettings->r_float(section, "secondary_hit_power");
+		m_fSecondaryHitPower = read_zone_float("secondary_hit_power", 0.f);
 
 	m_ef_anomaly_type = pSettings->r_u32(section, "ef_anomaly_type");
 	m_ef_weapon_type = pSettings->r_u32(section, "ef_weapon_type");

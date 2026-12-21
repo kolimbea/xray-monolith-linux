@@ -32,6 +32,7 @@
 #endif
 
 extern u32 ps_r_frame_generation;
+extern int ps_r_fg_fsr_scope_continuity;
 
 // vkDXGI.cpp: the next Present shows texture instead of the back buffer; forget the cached source views.
 void xrvk_present_source(IDXGISwapChain *swapChain, ID3D11Texture2D *texture);
@@ -148,14 +149,62 @@ private:
             FfxDimensions2D m_flowSize{};
             dlss::Size m_render, m_display;
 
+            // Why the next interpolation starts over (XR_VK_FG_DEBUG names them).
+            enum ResetReason : u8
+            {
+                ResetNone,
+                ResetCreated,    // first frame, resize, vid_restart (Create)
+                ResetUnprepared, // a frame was presented without inputs (FG off for it, upscaler off, ...)
+                ResetGap,        // an engine frame between this input and the last one was not an input
+                ResetPosition,   // camera cut: moved more than 8 m
+                ResetDirection,  // camera cut: turned more than ~75 degrees
+                ResetFailed,     // Present could not interpolate a prepared frame (back buffer unavailable)
+                ResetCount
+            };
+            // What one call of Present did; the engine presents the real frame after it in every case.
+            enum PresentOutcome : u8
+            {
+                PresentNoInputs,        // not prepared: the real frame alone
+                PresentReset,           // the SDK only recorded the frame: the real frame alone
+                PresentGenerated,       // a generated frame was submitted before the real one
+                PresentGeneratedFailed, // its Present call failed
+                PresentFailed           // back buffer, SDK dispatch or exception: the real frame alone
+            };
+            // Development aid (XR_VK_FG_DEBUG): why FSR frame generation resets, real and generated presents and
+            // the frame time given to it, per kLogPresents real presents; the first resets of each period one by one.
+            struct Debug
+            {
+                static constexpr u32 kLogPresents = 300, kResetLines = 8;
+                const bool enabled = getenv("XR_VK_FG_DEBUG") != nullptr;
+                struct Counters
+                {
+                    u32 real = 0, generated = 0, generatedFailed = 0, noInputs = 0, recorded = 0, failed = 0;
+                    u32 across = 0, lines = 0, deltas = 0;
+                    u32 resets[ResetCount] = {};
+                    double deltaSum = 0;
+                    float deltaMin = FLT_MAX, deltaMax = 0;
+                } c; // one period
+            };
+            void DebugReset(ResetReason reason, u32 gap);
+            void DebugPresent(PresentOutcome outcome);
+
             bool m_prepared = false, m_havePrevious = false, m_reset = true;
+            ResetReason m_dropReason = ResetCreated; // why m_havePrevious is false
             u32 m_previousFrame = 0;
+            // The last hidden stock scope frame (r__true_pip 0, IsSVPFrame): its game frame and frame time.
+            u32 m_hiddenFrame = 0;
+            float m_hiddenDelta = 0;
+            bool m_haveHidden = false, m_acrossHidden = false;
             uint64_t m_frameId = 0;
             Fvector m_previousPosition{}, m_previousDirection{};
             float m_near = 0, m_far = 0, m_fov = 0, m_delta = 0;
             std::chrono::steady_clock::time_point m_lastPresent{};
             float m_interval = 0; // smoothed real frame interval, seconds
+            // r_fg_fsr_scope_continuity: smoothed time per engine frame and the engine frames since the last present
+            u32 m_lastPresentFrame = 0, m_presentGap = 1;
+            float m_frameInterval = 0;
             Timing m_timing;
+            Debug m_debug;
             u32 m_reported = 0;
         };
 
@@ -297,6 +346,7 @@ private:
             m_render = render;
             m_display = display;
             m_havePrevious = false;
+            m_dropReason = ResetCreated;
             Msg("* [FG] FSR frame generation ready: render %ux%u, display %ux%u, optical flow %ux%u", render.width, render.height,
                 display.width, display.height, m_flowSize.width, m_flowSize.height);
             return true;
@@ -339,7 +389,20 @@ private:
         try
         {
             m_prepared = false;
-            if (ps_r_frame_generation != Fsr || m_failed || !dlss::Active() || Device.m_SecondViewport.IsSVPFrame())
+            auto &svp = Device.m_SecondViewport;
+            if (svp.IsSVPFrame())
+            {
+                // Stock 3D scope (r__true_pip 0): the whole engine frame is the scope view and is not presented
+                // (dxRenderDeviceRender.cpp), so the last presented frame stays the last main-view input.
+                if (!svp.singleFrame)
+                {
+                    m_hiddenFrame = Core.dwFrame;
+                    m_hiddenDelta = Device.fTimeDelta;
+                    m_haveHidden = true;
+                }
+                return false;
+            }
+            if (ps_r_frame_generation != Fsr || m_failed || !dlss::Active())
                 return false;
             ID3D11Texture2D *depth = dlss::SceneDepthTexture();
             ID3D11Texture2D *motion = RImplementation.Target->rt_ssfx_motion_vectors->pSurface;
@@ -356,13 +419,27 @@ private:
                 }
 
             // Camera cuts as in the DX12 path (FrameGeneration.cpp): no interpolation across them.
-            m_reset = !m_havePrevious || Core.dwFrame != m_previousFrame + 1 ||
-                      m_previousPosition.distance_to_sqr(Device.vCameraPosition) > 64.f ||
-                      m_previousDirection.dotproduct(Device.vCameraDirection) < .25f;
+            const u32 gap = Core.dwFrame - m_previousFrame;
+            // r_fg_fsr_scope_continuity: exactly one hidden stock scope frame since the last input, which therefore is
+            // still the last presented frame; interpolate across it instead of starting over after every one.
+            m_acrossHidden = ps_r_fg_fsr_scope_continuity && gap == 2 && m_haveHidden && m_hiddenFrame == m_previousFrame + 1;
+            ResetReason reason = ResetNone;
+            if (!m_havePrevious)
+                reason = m_dropReason;
+            else if (gap != 1 && !m_acrossHidden)
+                reason = ResetGap;
+            else if (m_previousPosition.distance_to_sqr(Device.vCameraPosition) > 64.f)
+                reason = ResetPosition;
+            else if (m_previousDirection.dotproduct(Device.vCameraDirection) < .25f)
+                reason = ResetDirection;
+            m_reset = reason != ResetNone;
             m_near = -Device.mProject._43 / Device.mProject._33;
             m_far = -Device.mProject._43 / (Device.mProject._33 - 1.f);
             m_fov = 2.f * atanf(1.f / Device.mProject._22);
-            m_delta = std::max(Device.fTimeDelta * 1000.f, 0.1f);
+            // The time since the last input: across a hidden scope frame, both frames.
+            m_delta = std::max((Device.fTimeDelta + (m_acrossHidden ? m_hiddenDelta : 0.f)) * 1000.f, 0.1f);
+            if (m_debug.enabled)
+                DebugReset(reason, gap);
             const auto jitter = dlss::RasterJitter();
             const auto scale = dlss::MotionScale(render);
 
@@ -403,6 +480,60 @@ m_timing.Stamp(m_device.Get(), m_context.Get(), Timing::PrepareEnd);
             Log("prepare exception; frame generation off", unsigned(E_FAIL));
             m_failed = true;
             return false;
+        }
+
+        const char *const ResetNames[] = {"none", "created (start, resize, vid_restart)", "frame presented without inputs",
+                                          "frame gap", "camera cut (position)", "camera cut (direction)",
+                                          "previous frame not interpolated (back buffer unavailable)"};
+        static_assert(sizeof(ResetNames) / sizeof(ResetNames[0]) == 7, "one name per Generator::ResetReason");
+
+        void Generator::DebugReset(ResetReason reason, u32 gap)
+        {
+            Debug::Counters &d = m_debug.c;
+            d.deltaSum += m_delta;
+            d.deltaMin = std::min(d.deltaMin, m_delta);
+            d.deltaMax = std::max(d.deltaMax, m_delta);
+            ++d.deltas;
+            if (reason == ResetNone)
+            {
+                d.across += m_acrossHidden;
+                return;
+            }
+            ++d.resets[reason];
+            if (d.lines++ < Debug::kResetLines)
+            {
+                auto &svp = Device.m_SecondViewport;
+                Msg("* [FG] FSR reset: %s (game frame %u, gap %u, last hidden scope frame %u, scope %s, frameDelay %u, input delta %.2f ms)",
+                    ResetNames[reason], Core.dwFrame, m_havePrevious ? gap : 0u, m_haveHidden ? m_hiddenFrame : 0u,
+                    !svp.IsSVPActive() ? "off" : svp.singleFrame ? "true PiP" : "stock", unsigned(svp.GetSVPFrameDelay()), m_delta);
+            }
+        }
+
+        void Generator::DebugPresent(PresentOutcome outcome)
+        {
+            Debug::Counters &d = m_debug.c;
+            ++d.real;
+            switch (outcome)
+            {
+            case PresentNoInputs: ++d.noInputs; break;
+            case PresentReset: ++d.recorded; break;
+            case PresentGenerated: ++d.generated; break;
+            case PresentGeneratedFailed: ++d.generatedFailed; break;
+            case PresentFailed: ++d.failed; break;
+            }
+            if (d.real < Debug::kLogPresents)
+                return;
+            auto &svp = Device.m_SecondViewport;
+            Msg("* [FG] FSR %u real presents: %u after a generated one (%u generated Present calls failed), %u without inputs, "
+                "%u only recorded (reset), %u FG failed; resets: created %u, no inputs %u, gap %u, cut position %u, "
+                "cut direction %u, failed %u; continued across a hidden scope frame %u; input delta ms avg %.2f min %.2f max %.2f; "
+                "scope %s, frameDelay %u; r_fg_fsr_scope_continuity %d",
+                d.real, d.generated, d.generatedFailed, d.noInputs, d.recorded, d.failed, d.resets[ResetCreated],
+                d.resets[ResetUnprepared], d.resets[ResetGap], d.resets[ResetPosition], d.resets[ResetDirection],
+                d.resets[ResetFailed], d.across, d.deltas ? d.deltaSum / d.deltas : 0.0, d.deltas ? d.deltaMin : 0.f, d.deltaMax,
+                !svp.IsSVPActive() ? "off" : svp.singleFrame ? "true PiP" : "stock", unsigned(svp.GetSVPFrameDelay()),
+                ps_r_fg_fsr_scope_continuity);
+            d = Debug::Counters{};
         }
 
         void Generator::CaptureHudless()
@@ -453,22 +584,51 @@ m_timing.Stamp(m_device.Get(), m_context.Get(), Timing::PrepareEnd);
         bool Generator::Present(IDXGISwapChain *swapChain, UINT interval, UINT flags)
         try
         {
+            // XR_VK_FG_DEBUG: the engine presents the real frame after every call, whatever happens here.
+            struct Count
+            {
+                Generator &g;
+                PresentOutcome outcome;
+                ~Count()
+                {
+                    if (g.m_debug.enabled)
+                        g.DebugPresent(outcome);
+                }
+            } count{*this, PresentFailed};
             const auto now = std::chrono::steady_clock::now();
+            // Engine frames since the last present: 2 after a hidden stock scope frame.
+            const u32 frames = Core.dwFrame - m_lastPresentFrame;
+            m_lastPresentFrame = Core.dwFrame;
+            m_presentGap = frames >= 1 && frames <= 8 ? frames : 1;
             if (m_lastPresent.time_since_epoch().count())
             {
                 const float dt = std::chrono::duration<float>(now - m_lastPresent).count();
                 m_interval = m_interval > 0 ? m_interval * .9f + dt * .1f : dt;
+                if (frames >= 1 && frames <= 8)
+                {
+                    const float perFrame = dt / float(frames);
+                    m_frameInterval = m_frameInterval > 0 ? m_frameInterval * .9f + perFrame * .1f : perFrame;
+                }
             }
             m_lastPresent = now;
             if (!m_prepared)
             {
+                if (m_havePrevious)
+                    m_dropReason = ResetUnprepared;
                 m_havePrevious = false;
+                count.outcome = PresentNoInputs;
                 return false;
             }
             m_prepared = false;
             ComPtr<ID3D11Texture2D> backBuffer;
             if (FAILED(swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void **>(backBuffer.GetAddressOf()))))
+            {
+                // Prepare already took this frame's inputs and camera, but the SDK did not record this frame: the next
+                // input must not interpolate against the older history (not even across a hidden scope frame).
+                m_havePrevious = false;
+                m_dropReason = ResetFailed;
                 return false;
+            }
             // The first frame after a (re)start or a cut has nothing to interpolate from: the SDK only records it.
             const bool reset = m_reset || !m_havePrevious;
             {
@@ -536,12 +696,15 @@ m_timing.Stamp(m_device.Get(), m_context.Get(), Timing::InterpolationEnd);
             const bool show = m_havePrevious && !reset;
             m_havePrevious = true;
             if (!show)
+            {
+                count.outcome = PresentReset;
                 return false;
+            }
             if (m_reported++ == 0)
                 Msg("* [FG] first generated frame presented (engine frame %u)", Device.dwFrame);
             xrvk_present_source(swapChain, m_output.Get());
             xrvk_present_after(swapChain, 0);
-            swapChain->Present(interval, flags);
+            count.outcome = SUCCEEDED(swapChain->Present(interval, flags)) ? PresentGenerated : PresentGeneratedFailed;
             // Development aid: show only generated frames (the engine's Present repeats this one), so a
             // screenshot (XR_VK_SCREENSHOT) is sure to catch one.
             static const bool generatedOnly = getenv("XR_VK_FG_GENERATED_ONLY") != nullptr;
@@ -554,7 +717,10 @@ m_timing.Stamp(m_device.Get(), m_context.Get(), Timing::InterpolationEnd);
             // Also with vsync: FIFO with several swapchain images does not block each present, so without the hold
             // the generated and the real frame went out back to back (vk pacing p10 0.04 ms, p50 13 ms at 144 Hz).
             // The hold runs on the present thread and does not slow the render thread.
-            xrvk_present_after(swapChain, std::min(m_interval * hold, .05f));
+            // r_fg_fsr_scope_continuity: the interval of this present (engine frames since the last one times the time
+            // per frame), as frameDelay 3 and more alternate one and two frames between presents.
+            const float realInterval = ps_r_fg_fsr_scope_continuity && m_frameInterval > 0 ? m_frameInterval * float(m_presentGap) : m_interval;
+            xrvk_present_after(swapChain, std::min(realInterval * hold, .05f));
             return true;
         }
         catch (...)

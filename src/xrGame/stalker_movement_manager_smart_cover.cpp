@@ -177,7 +177,8 @@ void stalker_movement_manager_smart_cover::modify_animation(CBlend* blend)
 		return;
 
 	CMotionDef* motion_def = smart_cast<IKinematicsAnimated*>(object().Visual())->LL_GetMotionDef(blend->motionID);
-	VERIFY(motion_def);
+	if (!motion_def)
+		return;
 	blend->speed = motion_def->Speed() * g_smart_cover_animation_speed_factor;
 }
 

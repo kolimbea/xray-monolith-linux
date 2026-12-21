@@ -18,6 +18,25 @@
 //#include "characterphysicssupport.h"
 ///////////////////////////////////////////////////////////////////////////////////
 ///////////////////////////////////////////////////////////////////////////////////
+// Live captures, so game code can ask whether a body is being dragged (stuck-ragdoll watchdog)
+static xr_vector<CPHCapture*> g_live_captures;
+
+static IPHCapture* phcapture_register(CPHCapture* c)
+{
+	g_live_captures.push_back(c);
+	return c;
+}
+
+bool phcapture_is_captured(const IPhysicsShellHolder* object)
+{
+	if (!object)
+		return false;
+	for (CPHCapture* c : g_live_captures)
+		if (c->CapturedObject() == object && !c->Failed())
+			return true;
+	return false;
+}
+
 IPHCapture* phcapture_create(CPHCharacter* ch, IPhysicsShellHolder* object, NearestToPointCallback* cb /*=0*/)
 {
 	//m_capture=xr_new<CPHCapture>(m_character,
@@ -27,24 +46,30 @@ IPHCapture* phcapture_create(CPHCharacter* ch, IPhysicsShellHolder* object, Near
 	VERIFY(ch);
 	//VERIFY( object );
 	//VERIFY( cb );
-	return xr_new<CPHCapture>(ch,
+	return phcapture_register(xr_new<CPHCapture>(ch,
 	                          object,
 	                          cb
-	);
+	));
 }
 
 IPHCapture* phcapture_create(CPHCharacter* ch, IPhysicsShellHolder* object, u16 element)
 {
 	VERIFY(ch);
-	return xr_new<CPHCapture>(ch,
+	return phcapture_register(xr_new<CPHCapture>(ch,
 	                          object,
 	                          element
-	);
+	));
 }
 
 void phcapture_destroy(IPHCapture* & c)
 {
 	CPHCapture* capture = smart_cast<CPHCapture*>(c);
+	if (capture)
+	{
+		xr_vector<CPHCapture*>::iterator it = std::find(g_live_captures.begin(), g_live_captures.end(), capture);
+		if (it != g_live_captures.end())
+			g_live_captures.erase(it);
+	}
 	xr_delete(capture);
 	c = 0;
 }

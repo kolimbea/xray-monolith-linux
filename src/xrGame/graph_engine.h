@@ -63,7 +63,9 @@ public:
 #ifdef AI_COMPILER
 	typedef CVertexAllocatorFixed<2*1024*1024>				CVertexAllocator;
 #else
-	typedef CVertexAllocatorFixed<64 * 1024> CVertexAllocator;
+	// NG 1.0.4: 256k (was 64k) so companions can path around long obstacles.
+	// One global pool, ~56 B per vertex on x64: +~10.5 MB allocated once per level load.
+	typedef CVertexAllocatorFixed<256 * 1024> CVertexAllocator;
 	typedef CVertexAllocatorFixed<8 * 1024> CSolverVertexAllocator;
 	typedef CVertexAllocatorFixed<1024> CStringVertexAllocator;
 #endif // AI_COMPILER

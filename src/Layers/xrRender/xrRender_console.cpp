@@ -18,6 +18,13 @@ int ps_r__vrs = 0; // vrs_scope.h: mask of passes drawn with 2x2 fragments
 // 2 cuts 1 ms more at -45 % FPS. Frame generation turns it off (dxRenderDeviceRender.cpp).
 int ps_r_low_latency = 1;
 xr_token upscaler_token[] = {{"off", 0}, {"dlss", 1}, {"fsr3", 2}, {nullptr, 0}};
+// r__shader_set: the scene shaders of the installed mods, or our own set (xrCore/ShaderSet.h); read when the
+// renderer is created, so a change takes effect after a restart
+u32 ps_r__shader_set = 0;
+// realistic shader set: 0 off, 1..7 = albedo, normal, gloss, metal, porosity, material class, cavity
+u32 ps_r__realistic_debug = 0;
+float ps_r__realistic_cloud_shadows = 0.6f; // realistic set: darkening under a full cloud (0 = off)
+xr_token shader_set_token[] = {{"mods", 0}, {"realistic", 1}, {nullptr, 0}};
 xr_token fsr3_quality_token[] = {
     {"native_aa", 0}, {"ultra_quality", 5}, {"quality", 1}, {"balanced", 2},
     {"performance", 3}, {"ultra_performance", 4}, {nullptr, 0}
@@ -28,6 +35,11 @@ int ps_r_upscaler_debug = 0;
 // The far sun cascade is redrawn every this many frames while the view barely changes (R_sun.cpp); 0 = every
 // frame. Read when the render targets are made: 0 there leaves out the copy target.
 int ps_r4_sun_cascade_cache = 4;
+// 1: the old far-cascade cache key (the scope view reads and overwrites the main view's copy, the projection and a
+// device reset are not part of the key); 0 = the fix
+int ps_r4_sun_cascade_cache_legacy = 0;
+// Measurement only until exact middle-map reuse is established on the fixture.
+int ps_r4_sun_middle_static_cache = 0;
 int ps_r4_sun_parallel_cull = 1;
 int ps_r_upscaler_automipmap = 1; // texture LOD bias by the render/output size ratio while upscaling
 int ps_r_upscaler_post_after = 0;
@@ -157,6 +169,10 @@ xr_token screenshot_mode_token [ ] = {
 // the GPU has it; same values as the DX12 build.
 u32 ps_r_frame_generation = 0;
 static xr_token frame_generation_token_vk[] = {{"off", 0}, {"dlss", 1}, {"dlss3x", 3}, {"dlss4x", 4}, {"fsr", 2}, {nullptr, 0}};
+// r_frame_generation fsr with the stock 3D scope (r__true_pip 0): the hidden scope frame between two main-view frames
+// does not reset frame generation; the frame time given to FSR then spans both frames. 0: the old behaviour, a reset
+// after each one (no generated frames at frameDelay 2), kept for A/B. DLSS-G already allows the gap.
+int ps_r_fg_fsr_scope_continuity = 1;
 #endif
 #ifdef XR_DX12_BRIDGE
 // Method switches between DLSS and FSR rebuild DX12 presentation on vid_restart.
@@ -494,6 +510,7 @@ int ps_ssfx_terrain_grass_align = 0; // Grass align
 float ps_ssfx_terrain_grass_slope = 1.0f; // Grass slope limit // Recommended 0.3f
 Fvector4 ps_ssfx_terrain_pom = { 12, 20, 0.04f, 1.0f }; // Samples, Range, Height, Water Limit
 int ps_ssfx_terrain_pom_refine = 0;
+float ps_r4_puddle_level_scale = 1.0f; // multiplies the terrain water limit (ssfx_terrain_pom.w); Next Gen name
 
 int ps_ssfx_bloom_use_presets = 0;
 Fvector4 ps_ssfx_bloom_1 = { 3.5f, 3.0f, 0.0f, 0.6f }; // Threshold, Exposure, -, Sky
@@ -520,6 +537,10 @@ Fvector4 ps_ssfx_water_setup2 = { 0.8f, 6.0f, 0.3f, 0.5f }; // Reflection, Specu
 int ps_ssfx_ssr_quality = 0; // Quality
 Fvector4 ps_ssfx_ssr = { 1.0f, 0.2f, 0.0f, 0.0f }; // Res, Blur, Temp, Noise
 Fvector4 ps_ssfx_ssr_2 = { 0.0f, 1.3f, 1.0f, 0.015f }; // Quality, Fade, Int, Wpn Int
+// r__ssr_msaa_resolve: under MSAA, SSR reads single-sample resolves of the motion vector and
+// previous-position targets (the installed shaders declare them Texture2D). 0 = old direct binding,
+// for A/B only. Read when the render target is created: needs vid_restart.
+int ps_r__ssr_msaa_resolve = 1;
 
 Fvector4 ps_ssfx_terrain_quality = { 8, 0, 0, 0 };
 Fvector4 ps_ssfx_terrain_offset = { 0, 0, 0, 0 };
@@ -597,8 +618,17 @@ int ps_r__tex_evict_interval   = 600;
 int ps_r__svp_twin_test = 0;
 // scope view drawn inside the main frame (Vulkan renderer); 0 keeps the stock every-other-frame scope
 int ps_r__true_pip = 0;
+// retest normal static geometry whose deferred HOM "visible" result predates a camera or projection change (HOM.cpp)
+int ps_r__hom_static_retest = 0;
 // r__true_pip: shade the scope view coarser (2x2 or 4x4) when the lens shows it much smaller than it is drawn
 int ps_r__true_pip_vrs = 1;
+// A/B switches back to the old temporal history (1), each on its own; the fixes are on by default:
+// r__skin_mv_history_legacy: skinned motion-vector history advances on Device.dwFrame (SkeletonX.cpp), so under
+// r__true_pip the main view reads the scope pass's bones as "previous"; 0 keys it on the game frame (Core.dwFrame)
+// r__true_pip_lum_legacy: the r__true_pip scope pass adapts and commits the shared exposure history
+// (phase_combine.cpp); 0 lets only the main view commit it, once per game frame
+int ps_r__skin_mv_history_legacy = 0;
+int ps_r__true_pip_lum_legacy = 0;
 // r__true_pip: riflescope optics in the scope view (r4_R_render.cpp). light: the glass transmission and the exit
 // pupil against the eye's pupil (darker at high magnification in low light); dof: the objective focused at one
 // distance; objective: its diameter in mm, 0 = estimated from the magnification
@@ -610,10 +640,18 @@ float ps_r__scope_objective = 0.f;
 float ps_r__scope_eye_k = 1.f, ps_r__scope_dof_k = 1.f, ps_r__scope_glare_k = 1.f;
 // The objective of the scope in use, mm, set by xrGame (ActorCameras.cpp) from its table of real scopes; 0 = unknown
 float g_scope_objective_mm = 0.f;
-// The direction the shot of the aimed scoped weapon goes, world space, set by xrGame (ActorCameras.cpp) from the
+int g_scope_recoil_trace = 0;
+// The direction the shot of the aimed scoped weapon goes, world space, set by xrGame (player_hud.cpp) from the
 // weapon's pick; g_scope_aim_frame = Device.dwFrame when set (0 = none). With g_aimpos_zoom on it is the barrel's axis.
 Fvector g_scope_aim_dir = {0.f, 0.f, 1.f};
 u32 g_scope_aim_frame = 0;
+int ps_r__scope_native = 1; // r__scope_native: scope view at the display size with an upscaler (r4_R_render.cpp); lens edges +18 %, -3 % fps, +190 MB targets at 1080p
+int ps_r__scope_scissor = 1; // r__scope_scissor: the scope pass of a 3DSS lens renders only around the lens
+// r__pip_static_clip (diagnostic, default off): while r__scope_scissor clips the scope pass, counts its static
+// opaque G-buffer draws whose bounds project wholly outside that scissor and logs the totals every 600 scope passes.
+// Every draw is still submitted: skipping needs a verified vertex shader implementation, since mods replace the
+// stock level shaders under their names (r4_R_render.cpp arms it, r__dsgraph_render.cpp counts)
+int ps_r__pip_static_clip = 0;
 int ps_r__scope_axis = 0; // r__scope_axis: the scope view looks along that direction instead of the camera's
 // r__scope_pip_3dss: true PiP for 3DSS scopes, which have no lens of their own (no scope_lense_fov). Stock, the
 // whole screen zooms and the lens shows a piece of it; here the main view stays unzoomed and the lens shows the
@@ -757,6 +795,180 @@ public:
         xr_strcpy(status, c && !c->vrs ? "unsupported" : ps_r__vrs ? "1" : "0");
     }
     void Info(TInfo& info) override { xr_strcpy(info, "variable rate shading of soft passes: 0, 1"); }
+    void Save(IWriter*) override {}
+};
+
+namespace xrvk
+{
+// vkContext.cpp
+void state_trace_arm(int lines);
+int state_trace_left();
+void color_clear_sync(bool on);
+bool color_clear_sync();
+bool part_draws(u32 draws, bool (*competing)(char* names, size_t size));
+u32 part_draws();
+void descriptor_skip(bool on, bool (*competing)(char* names, size_t size));
+bool descriptor_skip();
+}
+// Diagnostics: "r__vk_state_trace N" logs the effective state of the next N distinct spot-shadow draws (shadow map
+// and shadow lookup) and the sampler states made meanwhile, then stops. Session-only: off at every start.
+class CCC_VkStateTrace : public IConsole_Command
+{
+public:
+    CCC_VkStateTrace(LPCSTR name) : IConsole_Command(name) {}
+    void Execute(LPCSTR args) override
+    {
+        const int n = atoi(args);
+        if (n < 0 || n > 4096) { Msg("! %s: 0..4096", cName); return; }
+        xrvk::state_trace_arm(n);
+    }
+    void Status(TStatus& status) override { xr_sprintf(status, "%d", xrvk::state_trace_left()); }
+    void Info(TInfo& info) override { xr_strcpy(info, "log the state of the next N spot-shadow draws, 0..4096 (0 = off)"); }
+    void Save(IWriter*) override {}
+};
+// Diagnostics: "r__gpu_pass_stats 1" times the renderer's named passes on the GPU and logs their average every
+// 600 frames (xrvk::gpu_pass_begin, vkCore.h). 0 (default): nothing is recorded. Applied at the next frame.
+// Session-only: off at every start, so the timestamps it writes are never left on through user.ltx.
+class CCC_VkGpuPassStats : public IConsole_Command
+{
+public:
+    CCC_VkGpuPassStats(LPCSTR name) : IConsole_Command(name) {}
+    void Execute(LPCSTR args) override
+    {
+        if (!xr_strcmp(args, "1") || !xr_strcmp(args, "on")) xrvk::gpu_pass_stats(true);
+        else if (!xr_strcmp(args, "0") || !xr_strcmp(args, "off")) xrvk::gpu_pass_stats(false);
+        else Msg("! %s: 0 or 1", cName);
+    }
+    void Status(TStatus& status) override { xr_strcpy(status, xrvk::gpu_pass_stats() ? "1" : "0"); }
+    void Info(TInfo& info) override { xr_strcpy(info, "log GPU time per render pass every 600 frames: 0, 1"); }
+    void Save(IWriter*) override {}
+};
+// Experiment: "r__vk_color_clear_sync 1" fences ClearRenderTargetView outside a rendering scope with image barriers
+// on the cleared range instead of two global transfer barriers, for render-target images already in GENERAL that
+// were never handed to an upscaler or frame generation (vkContext.cpp states why that is enough). Applied only in
+// XR_VK_AB variant B windows; without XR_VK_AB it does nothing. With XR_VK_AB every 600-present window logs a
+// "* vk color clear sync" line (eligible clears, barriers avoided), also with the switch off. 0 (default): the
+// global barriers.
+// Session-only: off at every start, so the unreviewed path is never left on through user.ltx.
+class CCC_VkColorClearSync : public IConsole_Command
+{
+public:
+    CCC_VkColorClearSync(LPCSTR name) : IConsole_Command(name) {}
+    void Execute(LPCSTR args) override
+    {
+        if (!xr_strcmp(args, "1") || !xr_strcmp(args, "on")) xrvk::color_clear_sync(true);
+        else if (!xr_strcmp(args, "0") || !xr_strcmp(args, "off")) xrvk::color_clear_sync(false);
+        else Msg("! %s: 0 or 1", cName);
+    }
+    void Status(TStatus& status) override { xr_strcpy(status, xrvk::color_clear_sync() ? "1" : "0"); }
+    void Info(TInfo& info) override { xr_strcpy(info, "image barriers around color clears outside rendering: 0, 1"); }
+    void Save(IWriter*) override {}
+};
+// Experiment: "r__vk_part_draws 1024" raises the draw count after which the frame's command buffer is submitted at the
+// next rendering scope from 512 to 1024 (fewer, larger submits; the cut point and every other submit stay). Applied
+// only in XR_VK_AB variant B windows; without XR_VK_AB it does nothing. Isolated: XR_VK_AB also switches the
+// experiments below (variant A forces them off), so B keeps 512 while any of them is on; set r__scope_scissor 0,
+// r4_sun_parallel_cull 0, r__vrs 0, r__vk_color_clear_sync 0 and r__vk_descriptor_skip 0 to test 1024. With XR_VK_AB every 600-present window
+// logs a "* vk part draws" line with the exact automatic cuts (also at 512) and the blocked queries.
+// 512 (default): the current threshold. Session-only: 512 at every start, so the experiment is never left on through
+// user.ltx.
+// The other XR_VK_AB experiments that are on, comma-separated into names (empty: none); true if any is. Read by the
+// Vulkan backend at every threshold query of a variant B window, so a switch turned on later blocks 1024 at once.
+static bool part_draws_competing(char* names, size_t size)
+{
+    size_t used = 0;
+    names[0] = 0;
+    auto add = [&](const char* name)
+    {
+        if (used < size)
+            used += snprintf(names + used, size - used, "%s%s", used ? ", " : "", name);
+    };
+    if (ps_r__scope_scissor)
+        add("r__scope_scissor");
+    if (ps_r4_sun_parallel_cull)
+        add("r4_sun_parallel_cull");
+    const xrvk::Core* c = xrvk::core();
+    if (ps_r__vrs && c && c->vrs) // without VRS support r__vrs changes nothing (vrs_scope.h)
+        add("r__vrs");
+    if (xrvk::color_clear_sync())
+        add("r__vk_color_clear_sync");
+    if (xrvk::descriptor_skip())
+        add("r__vk_descriptor_skip");
+    return names[0] != 0;
+}
+class CCC_VkPartDraws : public IConsole_Command
+{
+public:
+    CCC_VkPartDraws(LPCSTR name) : IConsole_Command(name) {}
+    void Execute(LPCSTR args) override
+    {
+        const u32 draws = u32(atoi(args));
+        if (!xrvk::part_draws(draws, &part_draws_competing))
+        {
+            Msg("! %s: 512 or 1024", cName);
+            return;
+        }
+        char names[96];
+        if (draws == 1024 && part_draws_competing(names, sizeof(names)))
+            Msg("! %s 1024 stays at 512 while other XR_VK_AB experiments are on: %s", cName, names);
+    }
+    void Status(TStatus& status) override { xr_sprintf(status, "%u", xrvk::part_draws()); }
+    void Info(TInfo& info) override { xr_strcpy(info, "draws per automatic submit, XR_VK_AB variant B only: 512, 1024"); }
+    void Save(IWriter*) override {}
+};
+// Experiment: "r__vk_descriptor_skip 1" lets a draw of the program already pushed in the command buffer skip resolving
+// its sampler and sampled-image bindings whose slot was not set to another object since the last push (vkContext.cpp
+// states the invalidations). Constant buffers, compute, descriptor sets mode and the state trace keep the full
+// resolution. Applied only in XR_VK_AB variant B windows outside descriptor sets mode; without XR_VK_AB it does
+// nothing. Isolated: while any experiment below is on, B keeps resolving (logged as blocked); set r__scope_scissor 0,
+// r4_sun_parallel_cull 0, r__vrs 0, r__vk_color_clear_sync 0 and r__vk_part_draws 512. With XR_VK_AB every window
+// logs a "* vk descriptor skip" line (resolved, clean, skipped and stale bindings, pushes and writes), also at 0.
+// 0 (default): every binding resolved. Session-only: off at every start.
+// The competing XR_VK_AB experiments: with names null only tested (once per rendering scope of a B window), otherwise
+// written comma-separated as part_draws_competing does.
+static bool descriptor_skip_competing(char* names, size_t size)
+{
+    const xrvk::Core* c = xrvk::core();
+    const bool scissor = ps_r__scope_scissor != 0, sun = ps_r4_sun_parallel_cull != 0;
+    const bool vrs = ps_r__vrs && c && c->vrs; // without VRS support r__vrs changes nothing (vrs_scope.h)
+    const bool clear_sync = xrvk::color_clear_sync(), part = xrvk::part_draws() != 512;
+    if (!names)
+        return scissor || sun || vrs || clear_sync || part;
+    size_t used = 0;
+    names[0] = 0;
+    auto add = [&](bool on, const char* name)
+    {
+        if (on && used < size)
+            used += snprintf(names + used, size - used, "%s%s", used ? ", " : "", name);
+    };
+    add(scissor, "r__scope_scissor");
+    add(sun, "r4_sun_parallel_cull");
+    add(vrs, "r__vrs");
+    add(clear_sync, "r__vk_color_clear_sync");
+    add(part, "r__vk_part_draws");
+    return names[0] != 0;
+}
+class CCC_VkDescriptorSkip : public IConsole_Command
+{
+public:
+    CCC_VkDescriptorSkip(LPCSTR name) : IConsole_Command(name) {}
+    void Execute(LPCSTR args) override
+    {
+        bool on;
+        if (!xr_strcmp(args, "1") || !xr_strcmp(args, "on")) on = true;
+        else if (!xr_strcmp(args, "0") || !xr_strcmp(args, "off")) on = false;
+        else
+        {
+            Msg("! %s: 0 or 1", cName);
+            return;
+        }
+        xrvk::descriptor_skip(on, &descriptor_skip_competing);
+        char names[96];
+        if (on && descriptor_skip_competing(names, sizeof(names)))
+            Msg("! %s 1 keeps resolving every binding while other XR_VK_AB experiments are on: %s", cName, names);
+    }
+    void Status(TStatus& status) override { xr_strcpy(status, xrvk::descriptor_skip() ? "1" : "0"); }
+    void Info(TInfo& info) override { xr_strcpy(info, "skip unchanged sampler/SRV bindings, XR_VK_AB variant B only: 0, 1"); }
     void Save(IWriter*) override {}
 };
 #endif
@@ -1739,6 +1951,7 @@ void xrRender_initconsole()
 
 	CMD4(CCC_Integer, "r__supersample", &ps_r__Supersample, 1, 8);
 	CMD4(CCC_Integer, "r4_sun_cascade_cache", &ps_r4_sun_cascade_cache, 0, 8);
+	CMD4(CCC_Integer, "r4_sun_cascade_cache_legacy", &ps_r4_sun_cascade_cache_legacy, 0, 1);
 	CMD4(CCC_Integer, "r4_sun_parallel_cull", &ps_r4_sun_parallel_cull, 0, 1);
 
 	Fvector tw_min, tw_max;
@@ -1772,6 +1985,7 @@ void xrRender_initconsole()
 
 	CMD3(CCC_Mask, "r__no_ram_textures", &ps_r__common_flags, RFLAG_NO_RAM_TEXTURES);
 	CMD3(CCC_Mask, "r__hom_dynamic", &ps_r__common_flags, RFLAG_HOM_DYNAMIC);
+	CMD4(CCC_Integer, "r__hom_static_retest", &ps_r__hom_static_retest, 0, 1);
 	CMD2(CCC_tf_Aniso, "r__tf_aniso", &ps_r__tf_Anisotropic); //	{1..16}
 	CMD2(CCC_tf_MipBias, "r__tf_mipbias", &ps_r__tf_Mipbias); // {-3 +3}
 
@@ -1973,6 +2187,9 @@ void xrRender_initconsole()
 #else
 	CMD4(CCC_SupportedToken, "r_upscaler", &ps_r_upscaler, upscaler_token, &dlss::UpscalerSupported);
 #endif
+	CMD3(CCC_Token, "r__shader_set", &ps_r__shader_set, shader_set_token);
+	CMD4(CCC_Integer, "r__realistic_debug", (int*)&ps_r__realistic_debug, 0, 7);
+	CMD4(CCC_Float, "r__realistic_cloud_shadows", &ps_r__realistic_cloud_shadows, 0.f, 1.f);
 	CMD1(CCC_UpscalerSupport, "r_upscaler_support");
 	CMD4(CCC_Integer, "r_upscaler_automipmap", &ps_r_upscaler_automipmap, 0, 1);
 	// SSS 24's upscaler options (ssfx_upscalers.script, written for demonized's SSS 24 executables)
@@ -1990,11 +2207,18 @@ void xrRender_initconsole()
     CMD4(CCC_Integer, "r_fg_dlss_frames_max", &ps_r_fg_dlss_frames_max, 0, 5);
 #elif defined(USE_VK)
     CMD4(CCC_SupportedToken, "r_frame_generation", &ps_r_frame_generation, frame_generation_token_vk, &dlss::FrameGenerationSupported);
+    CMD4(CCC_Integer, "r_fg_fsr_scope_continuity", &ps_r_fg_fsr_scope_continuity, 0, 1);
 #endif
 	CMD3(CCC_Token, "r_fsr3_quality", &ps_r_fsr3_quality, fsr3_quality_token);
 	CMD4(CCC_Integer, "r__vrs", &ps_r__vrs, 0, 255);
 #ifdef USE_VK
 	CMD1(CCC_VrsSwitch, "r_vrs");
+	CMD1(CCC_VkStateTrace, "r__vk_state_trace");
+	CMD1(CCC_VkGpuPassStats, "r__gpu_pass_stats");
+	CMD1(CCC_VkColorClearSync, "r__vk_color_clear_sync");
+	CMD1(CCC_VkPartDraws, "r__vk_part_draws");
+	CMD1(CCC_VkDescriptorSkip, "r__vk_descriptor_skip");
+	CMD4(CCC_UnsavedInteger, "r4_sun_middle_static_cache", &ps_r4_sun_middle_static_cache, 0, 1);
 #endif
 	CMD4(CCC_Integer, "r_low_latency", &ps_r_low_latency, 0, 2);
 	CMD3(CCC_Token, "r_dlss_preset", &ps_r_dlss_preset, dlss_preset_token);
@@ -2008,6 +2232,7 @@ void xrRender_initconsole()
 	CMD4(CCC_Integer, "r_dlss_hdr_input", &ps_r_dlss_hdr_input, 0, 1);
 	// 1 = upscaler input (render resolution, stretched), 2 = motion vectors
 	CMD4(CCC_UnsavedInteger, "r_upscaler_debug", &ps_r_upscaler_debug, 0, 2);
+	CMD4(CCC_UnsavedInteger, "g_scope_recoil_trace", &g_scope_recoil_trace, 0, 1);
 	// With the post chain after the upscaler: sunshafts before it (upscaled), or after it with the
 	// screen-space mask and the volumetric lights smoothed over time (smoothed) or not (raw).
 	CMD3(CCC_Token, "r_upscaler_sunshafts", &ps_r_upscaler_sunshafts, upscaler_sunshafts_token);
@@ -2072,7 +2297,8 @@ void xrRender_initconsole()
 	CMD4(CCC_Integer, "ssfx_terrain_pom_refine", &ps_ssfx_terrain_pom_refine, 0, 1);
 	CMD4(CCC_Integer, "ssfx_terrain_grass_align", &ps_ssfx_terrain_grass_align, 0, 1);
 	CMD4(CCC_Float, "ssfx_terrain_grass_slope", &ps_ssfx_terrain_grass_slope, 0, 1);
-	CMD4(CCC_Vector4, "ssfx_terrain_pom", &ps_ssfx_terrain_pom, Fvector4().set(0, 0, 0, 0), Fvector4().set(36, 60, 1, 2));
+	CMD4(CCC_Vector4, "ssfx_terrain_pom", &ps_ssfx_terrain_pom, Fvector4().set(0, 0, 0, 0), Fvector4().set(36, 60, 1, 4));
+	CMD4(CCC_Float, "r4_puddle_level_scale", &ps_r4_puddle_level_scale, 0.0f, 4.0f);
 
 	CMD4(CCC_Integer, "ssfx_bloom_use_presets", &ps_ssfx_bloom_use_presets, 0, 1);
 	CMD4(CCC_Vector4, "ssfx_bloom_1", &ps_ssfx_bloom_1, Fvector4().set(1, 1, 0, 0), Fvector4().set(10, 100, 100, 10));
@@ -2100,6 +2326,7 @@ void xrRender_initconsole()
 	CMD4(CCC_Integer, "ssfx_ssr_quality", &ps_ssfx_ssr_quality, 0, 5);
 	CMD4(CCC_Vector4, "ssfx_ssr", &ps_ssfx_ssr, Fvector4().set(1, 0, 0, 0), Fvector4().set(2, 1, 1, 1));
 	CMD4(CCC_Vector4, "ssfx_ssr_2", &ps_ssfx_ssr_2, Fvector4().set(0, 0, 0, 0), Fvector4().set(2, 2, 2, 2));
+	CMD4(CCC_Integer, "r__ssr_msaa_resolve", &ps_r__ssr_msaa_resolve, 0, 1);
 
 	CMD4(CCC_Vector4, "ssfx_terrain_quality", &ps_ssfx_terrain_quality, Fvector4().set(0, 0, 0, 0), Fvector4().set(40, 0, 0, 0));
 	CMD4(CCC_Vector4, "ssfx_terrain_offset", &ps_ssfx_terrain_offset, Fvector4().set(-1, -1, -1, -1), Fvector4().set(1, 1, 1, 1));
@@ -2283,12 +2510,17 @@ void xrRender_initconsole()
 	CMD4(CCC_Integer, "r__svp_twin_test", &ps_r__svp_twin_test, 0, 1);
 	CMD4(CCC_Integer, "r__true_pip", &ps_r__true_pip, 0, 1);
 	CMD4(CCC_Integer, "r__true_pip_vrs", &ps_r__true_pip_vrs, 0, 1);
+	CMD4(CCC_Integer, "r__skin_mv_history_legacy", &ps_r__skin_mv_history_legacy, 0, 1);
+	CMD4(CCC_Integer, "r__true_pip_lum_legacy", &ps_r__true_pip_lum_legacy, 0, 1);
 	CMD4(CCC_Integer, "r__scope_light", &ps_r__scope_light, 0, 1);
 	CMD4(CCC_Integer, "r__scope_dof", &ps_r__scope_dof, 0, 1);
 	CMD4(CCC_Integer, "r__scope_eye", &ps_r__scope_eye, 0, 1);
 	CMD4(CCC_Integer, "r__scope_parallax", &ps_r__scope_parallax, 0, 1);
 	CMD4(CCC_Integer, "r__scope_glare", &ps_r__scope_glare, 0, 1);
 	CMD4(CCC_Integer, "r__scope_axis", &ps_r__scope_axis, 0, 1);
+	CMD4(CCC_Integer, "r__scope_scissor", &ps_r__scope_scissor, 0, 1);
+	CMD4(CCC_Integer, "r__scope_native", &ps_r__scope_native, 0, 1);
+	CMD4(CCC_Integer, "r__pip_static_clip", &ps_r__pip_static_clip, 0, 1);
 	CMD4(CCC_Integer, "r__scope_pip_3dss", &ps_r__scope_pip_3dss, 0, 1);
 	CMD4(CCC_Integer, "r__scope_true_mag", &ps_r__scope_true_mag, 0, 1);
 	CMD4(CCC_Float, "r__scope_objective", &ps_r__scope_objective, 0.f, 80.f);

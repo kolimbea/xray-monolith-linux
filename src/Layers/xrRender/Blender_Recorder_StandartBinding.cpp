@@ -13,6 +13,8 @@
 
 #include "../../xrEngine/IGame_Persistent.h"
 #include "../../xrEngine/Environment.h"
+
+extern float ps_r__realistic_cloud_shadows; // xrRender_console.cpp
 #include "../../xrEngine/shader_bus.h"
 
 #include "dxRenderDeviceRender.h"
@@ -68,6 +70,173 @@ class cl_material : public R_constant_setup
 };
 
 static cl_material binder_material;
+
+// xrn_material (realistic shader set): metal, porosity, class / 7, foliage transmission of the pass's base
+// texture, from the path conventions of the game's textures (folder and name parts). GAMMA textures carry no
+// metal/porosity channels; this table is the one place that decides them.
+namespace
+{
+struct xrn_material_rule
+{
+	const char* part; // substring of the lower-case texture path
+	float metal, porosity;
+	int cls; // 1 dielectric, 2 metal, 3 mineral, 4 wood, 5 soil, 6 foliage, 7 organic
+	float transmission;
+};
+// first match wins: specific parts before folder names
+const xrn_material_rule xrn_material_rules[] = {
+	// rusted steel: rough, partly dielectric
+	{"rust", 0.35f, 0.55f, 2, 0.f}, {"_rja", 0.35f, 0.55f, 2, 0.f}, {"_rza", 0.35f, 0.55f, 2, 0.f}, {"rzhav", 0.35f, 0.55f, 2, 0.f},
+	{"glass", 0.f, 0.f, 1, 0.f}, {"glas\\", 0.f, 0.f, 1, 0.f}, {"steklo", 0.f, 0.f, 1, 0.f}, {"wind\\", 0.f, 0.f, 1, 0.f},
+	// foliage before the tree folders (trunks of the same folders are wood)
+	{"frond", 0.f, 0.3f, 6, 0.6f}, {"_cap", 0.f, 0.3f, 6, 0.6f}, {"branch", 0.f, 0.3f, 6, 0.5f}, {"bush", 0.f, 0.3f, 6, 0.6f},
+	{"listja", 0.f, 0.3f, 6, 0.6f}, {"leaf", 0.f, 0.3f, 6, 0.6f}, {"leaves", 0.f, 0.3f, 6, 0.6f}, {"grass", 0.f, 0.3f, 6, 0.5f},
+	{"trava", 0.f, 0.3f, 6, 0.5f}, {"flora\\", 0.f, 0.3f, 6, 0.5f}, {"kust", 0.f, 0.3f, 6, 0.6f},
+	{"trees", 0.f, 0.6f, 4, 0.f}, {"bark", 0.f, 0.6f, 4, 0.f}, {"kora", 0.f, 0.6f, 4, 0.f},
+	{"mtl\\", 1.f, 0.1f, 2, 0.f}, {"metal", 1.f, 0.1f, 2, 0.f}, {"iron", 1.f, 0.1f, 2, 0.f}, {"steel", 1.f, 0.1f, 2, 0.f},
+	{"zhelez", 1.f, 0.1f, 2, 0.f}, {"armatur", 1.f, 0.15f, 2, 0.f}, {"pipe", 1.f, 0.15f, 2, 0.f}, {"trub", 1.f, 0.15f, 2, 0.f},
+	{"veh\\", 1.f, 0.15f, 2, 0.f}, {"wpn\\", 1.f, 0.05f, 2, 0.f}, {"wpn_", 1.f, 0.05f, 2, 0.f}, {"lamppost", 1.f, 0.15f, 2, 0.f},
+	{"reshetk", 1.f, 0.15f, 2, 0.f}, {"grate", 1.f, 0.15f, 2, 0.f}, {"vishka", 1.f, 0.15f, 2, 0.f}, {"provod", 1.f, 0.1f, 2, 0.f},
+	{"elec", 1.f, 0.15f, 2, 0.f}, {"kran", 1.f, 0.15f, 2, 0.f}, {"bochk", 1.f, 0.15f, 2, 0.f}, {"barrel", 1.f, 0.15f, 2, 0.f},
+	{"wood", 0.f, 0.6f, 4, 0.f}, {"derev", 0.f, 0.6f, 4, 0.f}, {"doska", 0.f, 0.6f, 4, 0.f}, {"crate", 0.f, 0.6f, 4, 0.f},
+	{"door\\", 0.f, 0.5f, 4, 0.f}, {"plank", 0.f, 0.6f, 4, 0.f},
+	{"crete\\", 0.f, 0.8f, 3, 0.f}, {"beton", 0.f, 0.8f, 3, 0.f}, {"concrete", 0.f, 0.8f, 3, 0.f},
+	{"brick", 0.f, 0.85f, 3, 0.f}, {"briks", 0.f, 0.85f, 3, 0.f}, {"kirpich", 0.f, 0.85f, 3, 0.f},
+	{"ston\\", 0.f, 0.6f, 3, 0.f}, {"stone", 0.f, 0.6f, 3, 0.f}, {"kamni", 0.f, 0.6f, 3, 0.f}, {"asphalt", 0.f, 0.7f, 3, 0.f},
+	{"asfalt", 0.f, 0.7f, 3, 0.f}, {"plaster", 0.f, 0.85f, 3, 0.f}, {"shtukatur", 0.f, 0.85f, 3, 0.f}, {"stupeni", 0.f, 0.7f, 3, 0.f},
+	{"tile", 0.f, 0.3f, 3, 0.f}, {"plitk", 0.f, 0.3f, 3, 0.f}, {"roof", 0.f, 0.6f, 3, 0.f}, {"wall", 0.f, 0.8f, 3, 0.f},
+	{"floor", 0.f, 0.6f, 3, 0.f}, {"build\\", 0.f, 0.75f, 3, 0.f},
+	{"terrain\\", 0.f, 0.9f, 5, 0.f}, {"grnd\\", 0.f, 0.9f, 5, 0.f}, {"ground", 0.f, 0.9f, 5, 0.f}, {"mud", 0.f, 0.95f, 5, 0.f},
+	{"dirt", 0.f, 0.9f, 5, 0.f}, {"sand", 0.f, 0.9f, 5, 0.f}, {"zemlya", 0.f, 0.9f, 5, 0.f}, {"musor", 0.f, 0.8f, 5, 0.f},
+	{"act\\", 0.f, 0.5f, 7, 0.f}, {"cloth", 0.f, 0.7f, 7, 0.f}, {"fabric", 0.f, 0.7f, 7, 0.f}, {"skin", 0.f, 0.4f, 7, 0.f},
+	{"monster", 0.f, 0.4f, 7, 0.f}, {"mutant", 0.f, 0.4f, 7, 0.f}, {"mattress", 0.f, 0.8f, 7, 0.f}, {"sheet", 0.f, 0.8f, 7, 0.f},
+	{"paper", 0.f, 0.9f, 7, 0.f}, {"_bag", 0.f, 0.7f, 7, 0.f}, {"_bed", 0.f, 0.7f, 7, 0.f},
+};
+
+Fvector4 xrn_material_of(const char* name)
+{
+	string_path lower;
+	xr_strcpy(lower, name);
+	xr_strlwr(lower);
+	for (const xrn_material_rule& r : xrn_material_rules)
+		if (strstr(lower, r.part))
+			return Fvector4().set(r.metal, r.porosity, float(r.cls) / 7.f, r.transmission);
+	return Fvector4().set(0.f, 0.5f, 1.f / 7.f, 0.f);
+}
+
+// the base texture of a pass: the first real texture (not a render target, lightmap, bump or detail map)
+const CTexture* xrn_base_texture(const STextureList* list)
+{
+	if (!list)
+		return nullptr;
+	for (const auto& slot : *list)
+	{
+		const CTexture* t = &*slot.second;
+		if (!t || !t->cName.size())
+			continue;
+		const char* n = t->cName.c_str();
+		if (n[0] == '$' || strstr(n, "_bump") || strstr(n, "lmap") || strstr(n, "detail\\") || strstr(n, "terrain_mask"))
+			continue;
+		return t;
+	}
+	return nullptr;
+}
+
+class cl_xrn_material : public R_constant_setup
+{
+	xrCriticalSection lock;
+	// keyed by name: a shared_str keeps its entry alive, a texture pointer could be reused by another texture
+	xr_map<shared_str, Fvector4> cache;
+
+public:
+	virtual void setup(R_constant* C) { RCache.set_c(C, material_of(xrn_base_texture(RCache.pass_textures))); }
+
+	Fvector4 material_of(const CTexture* base)
+	{
+		Fvector4 v;
+		if (!base)
+			v.set(0.f, 0.5f, 1.f / 7.f, 0.f);
+		else
+		{
+			xrCriticalSectionGuard guard(lock);
+			auto it = cache.find(base->cName);
+			if (it == cache.end())
+			{
+				it = cache.emplace(base->cName, xrn_material_of(base->cName.c_str())).first;
+				// XR_XRN_MATERIAL_LOG=1: every base texture and its class once, to tune the rules
+				static const bool log = getenv("XR_XRN_MATERIAL_LOG") != nullptr;
+				if (log)
+					Msg("[xrn material] %s -> class %d metal %.2f porosity %.2f", base->cName.c_str(),
+					    int(it->second.z * 7.f + .5f), it->second.x, it->second.y);
+			}
+			v = it->second;
+		}
+		return v;
+	}
+};
+cl_xrn_material binder_xrn_material;
+
+// realistic set, cloud shadows (shaders_realistic/r3/xrn_sun.h): x = strength (r__realistic_cloud_shadows, times the
+// dome clouds' intensity when the weather has them), y = cloud cover 0..1 for procedural shapes, or -1 - blend
+// weight when the weather's dome cloud textures shape the shadows, zw = wind velocity (m/s, world x/z)
+class cl_xrn_clouds : public R_constant_setup
+{
+	shared_str cover_of_name;
+	float cover = 0.f;
+
+	// GAMMA's weathers draw clouds into the skybox (clouds_color 0, no clouds texture): the cover comes from the
+	// weather's name, the only description of its sky; rain, storm and fog dim the sun themselves
+	float cover_for(const shared_str& weather)
+	{
+		if (weather == cover_of_name)
+			return cover;
+		cover_of_name = weather;
+		const char* n = weather.c_str() ? weather.c_str() : "";
+		if (strstr(n, "rain") || strstr(n, "storm") || strstr(n, "fog"))
+			cover = 0.f;
+		else if (strstr(n, "cloudy"))
+			cover = strstr(n, "dark") ? 0.85f : 0.7f;
+		else if (strstr(n, "partly"))
+			cover = 0.45f;
+		else if (strstr(n, "clear"))
+			cover = 0.15f;
+		else
+			cover = 0.3f;
+		Msg("* [xrn clouds] weather '%s': cloud shadow cover %.2f", n, cover);
+		return cover;
+	}
+
+	virtual void setup(R_constant* C)
+	{
+		CEnvironment& env = g_pGamePersistent->Environment();
+		const CEnvDescriptorMixer& E = *env.CurrentEnv;
+		float strength = ps_r__realistic_cloud_shadows, shape;
+		if (E.clouds_color.w > 0.f)
+		{
+			strength *= E.clouds_color.w;
+			shape = -1.f - E.weight;
+		}
+		else
+			shape = cover_for(env.CurrentWeatherName);
+		RCache.set_c(C, strength, shape, _sin(E.wind_direction) * E.wind_velocity,
+		             _cos(E.wind_direction) * E.wind_velocity);
+	}
+};
+static cl_xrn_clouds binder_xrn_clouds;
+shared_str xrn_material_name;
+}
+
+// sorted draws set the constants before the textures and only when the program changes: the engine calls this
+// after every texture change instead (CRender::apply_lmaterial); no-op for shaders without xrn_material
+void xrn_apply_material(const CTexture* base)
+{
+	if (!xrn_material_name.size())
+		xrn_material_name = "xrn_material";
+	R_constant* C = RCache.get_c(xrn_material_name);
+	if (!C)
+		return;
+	RCache.set_c(C, binder_xrn_material.material_of(base));
+}
 
 class cl_texgen : public R_constant_setup
 {
@@ -797,6 +966,7 @@ extern Fvector4 ps_ssfx_motionblur;
 
 extern Fvector4 ps_ssfx_pom;
 extern Fvector4 ps_ssfx_terrain_pom;
+extern float ps_r4_puddle_level_scale;
 
 extern Fvector4 ps_ssfx_bloom_1;
 extern Fvector4 ps_ssfx_bloom_2;
@@ -1216,7 +1386,8 @@ static class ssfx_terrain_pom : public R_constant_setup
 {
 	virtual void setup(R_constant* C)
 	{
-		RCache.set_c(C, ps_ssfx_terrain_pom);
+		RCache.set_c(C, ps_ssfx_terrain_pom.x, ps_ssfx_terrain_pom.y, ps_ssfx_terrain_pom.z,
+			ps_ssfx_terrain_pom.w * ps_r4_puddle_level_scale);
 	}
 }    ssfx_terrain_pom;
 
@@ -1607,6 +1778,9 @@ void CBlender_Compile::SetMapping()
 
 	//hemi cube
 	r_Constant("L_material", &binder_material);
+	r_Constant("xrn_material", &binder_xrn_material);
+	r_Constant("xrn_clouds", &binder_xrn_clouds);
+	xrn_material_name = "xrn_material"; // before any draw thread asks for it
 	r_Constant("hemi_cube_pos_faces", &binder_hemi_cube_pos_faces);
 	r_Constant("hemi_cube_neg_faces", &binder_hemi_cube_neg_faces);
 

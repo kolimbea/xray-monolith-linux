@@ -41,7 +41,7 @@ bool shared_target(const char* name)
 bool SvpRtSet::Build(const void* owner, u32 main_w, u32 main_h, float scale)
 {
     Destroy();
-    clamp(scale, 0.1f, 1.f);
+    clamp(scale, 0.1f, 2.f); // r__scope_native: up to the display size with an upscaler
     width = _max(u32(main_w * scale), 16u);
     height = _max(u32(main_h * scale), 16u);
 
@@ -77,8 +77,21 @@ bool SvpRtSet::Build(const void* owner, u32 main_w, u32 main_h, float scale)
         }
         pairs.push_back(p);
     }
+    // XR_PIP_SCALE: the scene depth is no render target of the set (HW.pBaseZB or the upscaler's), so a
+    // scaled scope pass gets a depth buffer of its own size (dlss::BeginSecondView hands it to SceneDepth())
+    if (width != main_w || height != main_h)
+    {
+        depth.create("$user$scene_depth$svp", width, height, D3DFMT_D24S8);
+        if (!depth || !depth->pZRT)
+        {
+            Msg("! [SVP] scope depth %ux%u could not be created (out of VRAM?), scope pass disabled", width, height);
+            Destroy();
+            return false;
+        }
+    }
     // collect first: creating the partners inserts into the same map
     xr_vector<std::pair<CTexture*, u32>> found;
+    CTexture* scene_depth_texture = nullptr;
     for (const auto& it : DEV->Textures())
     {
         // only render-target placeholders: surface_peek() on a streamed game texture loads it, and
@@ -86,6 +99,12 @@ bool SvpRtSet::Build(const void* owner, u32 main_w, u32 main_h, float scale)
         CTexture* t = it.second;
         if (!t || strncmp(it.first, "$user$", 6) != 0)
             continue;
+        // the upscaler's scene depth as a texture (dlss_ui_depth after the scope pass's EndScene)
+        if (depth && !strcmp(it.first, "$user$dlss_scene_depth"))
+        {
+            scene_depth_texture = t;
+            continue;
+        }
         ID3DBaseTexture* surface = t->surface_peek();
         if (!surface)
             continue;
@@ -103,6 +122,14 @@ bool SvpRtSet::Build(const void* owner, u32 main_w, u32 main_h, float scale)
         a.partner->surface_set(pairs[f.second].twin->pSurface);
         aliases.push_back(a);
     }
+    if (scene_depth_texture)
+    {
+        Alias a;
+        a.texture = scene_depth_texture;
+        a.partner.create("$user$svp_alias_depth");
+        a.partner->surface_set(depth->pSurface);
+        aliases.push_back(a);
+    }
 
     built_w = main_w;
     built_h = main_h;
@@ -118,6 +145,7 @@ void SvpRtSet::Destroy()
         Swap();
     pairs.clear();
     aliases.clear();
+    depth.destroy();
     built_w = built_h = 0;
     built_scale = 0.f;
     built_owner = nullptr;

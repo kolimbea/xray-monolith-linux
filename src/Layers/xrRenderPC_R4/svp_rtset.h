@@ -33,6 +33,12 @@ public:
     {
         return height;
     }
+    // XR_PIP_SCALE: a depth buffer of the scope size (scale < 1 only; at full size the scope pass keeps the
+    // scene's own). "$user$dlss_scene_depth" is aliased to it by Swap() like the colour targets.
+    ID3DDepthStencilView* Depth() const
+    {
+        return depth ? depth->pZRT : nullptr;
+    }
 
 private:
     struct Pair
@@ -51,6 +57,7 @@ private:
 
     xr_vector<Pair> pairs;
     xr_vector<Alias> aliases;
+    ref_rt depth;
     bool swapped = false;
     u32 built_w = 0, built_h = 0;
     float built_scale = 0.f;

@@ -96,6 +96,33 @@ BOOL CDetailManager::cache_Validate()
 void CDetailManager::cache_Update(int v_x, int v_z, Fvector& view, int limit)
 {
 	bool bNeedMegaUpdate = (cache_cx != v_x) || (cache_cz != v_z);
+
+	// *****	Large shift (teleport): |d| >= cache line makes the step loops below re-task every
+	// cell several times (|d| * line cache_Task calls). Task each cell once instead, same end
+	// state: same rotation (by d mod line), every slot tasked for its final cell, and slots
+	// queued into cache_task in the order the step loop first touches them.
+	const int cl = int(dm_cache_line);
+	const int dx = v_x - cache_cx;
+	if (dx >= cl || dx <= -cl)
+	{
+		const int r = ((dx % cl) + cl) % cl; // new[z][x] = old[z][(x + r) % cl]
+		cache_cx = v_x;
+		xr_vector<Slot*> row(cl);
+		for (int z = 0; z < cl; z++)
+		{
+			for (int x = 0; x < cl; x++) row[x] = cache[z][(x + r) % cl];
+			for (int x = 0; x < cl; x++) cache[z][x] = row[x];
+		}
+		// step loop first touches old columns 0..cl-1 (dx > 0) or cl-1..0 (dx < 0), rows 0..cl-1 inside
+		for (int i = 0; i < cl; i++)
+		{
+			const int c = dx > 0 ? i : cl - 1 - i;
+			const int gx = (c - r + cl) % cl;
+			for (int z = 0; z < cl; z++)
+				cache_Task(gx, z, cache[z][gx]);
+		}
+	}
+
 	// *****	Cache shift
 	while (cache_cx != v_x)
 	{
@@ -126,6 +153,28 @@ void CDetailManager::cache_Update(int v_x, int v_z, Fvector& view, int limit)
 			// R_ASSERT	(cache_Validate());
 		}
 	}
+	// z after the x step loop: same order as the step loops
+	const int dz = v_z - cache_cz;
+	if (dz >= cl || dz <= -cl)
+	{
+		const int r = (((-dz) % cl) + cl) % cl; // new[z][x] = old[(z + r) % cl][x]
+		cache_cz = v_z;
+		xr_vector<Slot*> col(cl);
+		for (int x = 0; x < cl; x++)
+		{
+			for (int z = 0; z < cl; z++) col[z] = cache[(z + r) % cl][x];
+			for (int z = 0; z < cl; z++) cache[z][x] = col[z];
+		}
+		// step loop first touches old rows cl-1..0 (dz > 0) or 0..cl-1 (dz < 0), columns 0..cl-1 inside
+		for (int i = 0; i < cl; i++)
+		{
+			const int c = dz > 0 ? cl - 1 - i : i;
+			const int gz = (c - r + cl) % cl;
+			for (int x = 0; x < cl; x++)
+				cache_Task(x, gz, cache[gz][x]);
+		}
+	}
+
 	while (cache_cz != v_z)
 	{
 		if (v_z > cache_cz)

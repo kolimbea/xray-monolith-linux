@@ -1,0 +1,9 @@
+// combine_1_nomsaa.ps: X-Ray Native Realistic ambient (hmodel.h reads our material), tone mapping (xrn_tonemap.h
+// replaces the mods' tonemap() / tonemap_linear(); common.h is included first, so the rename only reaches the call in the mods'
+// combine_1) and fog (our screenspace_fog.h, found before the mod's).
+#define XRN_COMBINE
+#include "common.h"
+#include "xrn_tonemap.h"
+#define tonemap xrn_tonemap
+#define tonemap_linear xrn_tonemap_linear // Atmospherics calls the linear entry
+#include "@mods\r3\combine_1_nomsaa.ps"

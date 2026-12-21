@@ -145,8 +145,19 @@ public:
 	u16 LL_MotionsSlotCount() { return (u16)m_Motions.size(); }
 	const shared_motions& LL_MotionsSlot(u16 idx) { return m_Motions[idx].motions; }
 
-	IC CMotionDef* LL_GetMotionDef(MotionID id) { return m_Motions[id.slot].motions.motion_def(id.idx); }
-	IC CMotion* LL_GetRootMotion(MotionID id) { return &m_Motions[id.slot].bone_motions[iRoot]->at(id.idx); }
+	IC CMotionDef* LL_GetMotionDef(MotionID id)
+	{
+		if (!id.valid() || id.slot >= m_Motions.size()) return nullptr;
+		auto& defs = *m_Motions[id.slot].motions.motion_defs();
+		return id.idx < defs.size() ? &defs[id.idx] : nullptr;
+	}
+	IC CMotion* LL_GetRootMotion(MotionID id)
+	{
+		if (!id.valid() || id.slot >= m_Motions.size()) return nullptr;
+		const auto& tracks = m_Motions[id.slot].bone_motions;
+		MotionVec* root = iRoot < tracks.size() ? tracks[iRoot] : nullptr;
+		return root && id.idx < root->size() ? &(*root)[id.idx] : nullptr;
+	}
 	IC CMotion* LL_GetMotion(MotionID id, u16 bone_id) { return &m_Motions[id.slot].bone_motions[bone_id]->at(id.idx); }
 
 	virtual IBlendDestroyCallback* GetBlendDestroyCallback();

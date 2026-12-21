@@ -20,8 +20,12 @@ character_shell_control::character_shell_control():
 	m_shot_up_factor(0.f),
 	m_after_death_velocity_factor(1.f),
 	m_was_wounded(false),
-	m_Pred_Time(0.0)
+	m_Pred_Time(0.0),
+	m_stuck_time(0.f),
+	m_stuck_anchor_init(false),
+	m_stuck_damped(false)
 {
+	m_stuck_anchor.set(0.f, 0.f, 0.f);
 }
 
 void character_shell_control::Load(LPCSTR section)
@@ -197,3 +201,55 @@ void character_shell_control::UpdateFrictionAndJointResistanse(CPhysicsShell* sh
 	m_curr_skin_friction_in_death = skeleton_skin_friction_end +
 		(remain / ddelay) * (skeleton_skin_friction_start - skeleton_skin_friction_end);
 };
+
+// Port of NG 1.0.4 (57ad549ab): a corpse shell wedged in a corner (typically right after a
+// load) can jitter forever, keeping its island awake and costing FPS. If the shell drifts
+// less than 25 cm for 3.5 s its air resistance is boosted; after 6 s it is put to sleep.
+// Any contact/hit from an awake body wakes it again through the normal island logic.
+static const float stuck_anchor_radius = 0.25f;
+static const float stuck_damp_time = 3.5f;
+static const float stuck_sleep_time = 6.0f;
+
+void character_shell_control::ResetStuckWatchdog(CPhysicsShell* sh)
+{
+	m_stuck_time = 0.f;
+	m_stuck_anchor_init = false;
+	if (m_stuck_damped && sh && sh->isActive())
+		sh->SetAirResistance(skel_airr_lin_factor, skel_airr_ang_factor);
+	m_stuck_damped = false;
+}
+
+void character_shell_control::UpdateStuckWatchdog(CPhysicsShell* sh, bool blocked)
+{
+	if (blocked || !sh || !sh->isActive() || !sh->isEnabled() || m_time_delta <= 0.f || m_time_delta >= 0.5f)
+	{
+		ResetStuckWatchdog(sh);
+		return;
+	}
+
+	Fvector pos;
+	sh->GetGlobalPositionDynamic(&pos);
+	if (!m_stuck_anchor_init || pos.distance_to_sqr(m_stuck_anchor) > stuck_anchor_radius * stuck_anchor_radius)
+	{
+		ResetStuckWatchdog(sh);
+		m_stuck_anchor = pos;
+		m_stuck_anchor_init = true;
+		return;
+	}
+
+	m_stuck_time += m_time_delta;
+	if (m_stuck_time > stuck_sleep_time)
+	{
+		const Fvector zero = {0.f, 0.f, 0.f};
+		sh->set_LinearVel(zero);
+		sh->set_AngularVel(zero);
+		sh->Disable();
+		// restores normal damping, so the body behaves normally once something wakes it
+		ResetStuckWatchdog(sh);
+	}
+	else if (m_stuck_time > stuck_damp_time && !m_stuck_damped)
+	{
+		sh->SetAirResistance(_max(skel_airr_lin_factor, 0.5f) * 8.f, _max(skel_airr_ang_factor, 0.5f) * 8.f);
+		m_stuck_damped = true;
+	}
+}

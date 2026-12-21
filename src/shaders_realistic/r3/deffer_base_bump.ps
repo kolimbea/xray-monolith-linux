@@ -1,0 +1,6 @@
+// deffer_base_bump.ps: X-Ray Native Realistic G-buffer variant (xrn_gbuffer_base.h). MSAA keeps the installed shader.
+#if defined(USE_MSAA)
+#include "@mods\r3\deffer_base_bump.ps"
+#else
+#include "xrn_gbuffer_base.h"
+#endif

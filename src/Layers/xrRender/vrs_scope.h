@@ -4,6 +4,7 @@
 // only variant B uses it, so one run compares both.
 #include "vkCore.h"
 #include <cstdlib>
+#include "ab_select.h"
 
 extern int ps_r__vrs;
 
@@ -26,8 +27,7 @@ struct vrs_scope
 	explicit vrs_scope(int pass)
 	{
 		xrvk::Core* c = xrvk::core();
-		static const bool ab = getenv("XR_VK_AB") != nullptr;
-		on = c->vrs && (ps_r__vrs & pass) && (!ab || c->ab_b);
+		on = c->vrs && (ps_r__vrs & pass) && !xrvk::ab_old_path("vrs");
 		if (on)
 		{
 			prev = c->shading_rate;

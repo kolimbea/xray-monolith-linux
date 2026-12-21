@@ -32,9 +32,10 @@ void CControlThreaten::activate()
 
 	SControlAnimationData* ctrl_anim = (SControlAnimationData*)m_man->data(this, ControlCom::eControlAnimation);
 	VERIFY(ctrl_anim);
-	ctrl_anim->global.set_motion(skel->ID_Cycle_Safe(m_data.animation));
+	ctrl_anim->global.set_motion(skel, m_data.animation);
 	ctrl_anim->global.actual = false;
 
+	if (!ctrl_anim->global.get_motion().valid()) return;
 	m_man->animation().add_anim_event(skel->LL_MotionID(m_data.animation), m_data.time,
 	                                  CControlAnimation::eAnimationCustom);
 }

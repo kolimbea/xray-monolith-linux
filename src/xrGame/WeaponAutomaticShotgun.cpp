@@ -9,6 +9,8 @@
 
 #include "HudItem.h"
 
+extern int g_shotgun_finish_shell_on_cancel; // WeaponShotgun.cpp
+
 CWeaponAutomaticShotgun::CWeaponAutomaticShotgun()
 {
 	m_eSoundClose = ESoundTypes(SOUND_TYPE_WEAPON_SHOOTING);
@@ -17,6 +19,14 @@ CWeaponAutomaticShotgun::CWeaponAutomaticShotgun()
 
 CWeaponAutomaticShotgun::~CWeaponAutomaticShotgun()
 {
+}
+
+BOOL CWeaponAutomaticShotgun::net_Spawn(CSE_Abstract* DC)
+{
+	const BOOL result = inherited::net_Spawn(DC);
+	if (result)
+		RestoreShotgunAmmo(DC);
+	return result;
 }
 
 void CWeaponAutomaticShotgun::Load(LPCSTR section)
@@ -48,6 +58,40 @@ void CWeaponAutomaticShotgun::Load(LPCSTR section)
 
 bool CWeaponAutomaticShotgun::Action(u16 cmd, u32 flags)
 {
+	if (g_shotgun_finish_shell_on_cancel && m_bTriStateReload && GetState() == eReload && !m_shotgunUnjam)
+	{
+		if (cmd == kWPN_RELOAD && (flags & CMD_START) && (m_sub_state == eSubstateReloadInProcess || m_sub_state == eSubstateReloadBegin) && ClickInterruptFlag)
+		{
+			// Reload pressed again: resume loading shells.
+			ClickInterruptFlag = false;
+			return true;
+		}
+
+		if (cmd == kWPN_FIRE && (flags & CMD_START))
+		{
+			if (m_sub_state == eSubstateReloadInProcessEmptyEnd)
+			{
+				// The close animation is already playing.
+				m_sub_state = eSubstateReloadEnd;
+				return true;
+			}
+
+			if (m_sub_state == eSubstateReloadBegin)
+				ClickInterruptFlag = true;
+
+			if (m_sub_state == eSubstateReloadInProcess)
+			{
+				// Let the shell being inserted finish; OnAnimationEnd closes the weapon.
+				ClickInterruptFlag = true;
+				return true;
+			}
+
+			if (fShotTimeCounter > 0.f)
+				return true;
+		}
+		return inherited::Action(cmd, flags);
+	}
+
     if (cmd == kWPN_FIRE && flags & CMD_START && GetState() == eReload) // ver
     {
         ClickInterruptFlag = true; // ver
@@ -73,13 +117,18 @@ bool CWeaponAutomaticShotgun::Action(u16 cmd, u32 flags)
 
 void CWeaponAutomaticShotgun::OnAnimationEnd(u32 state)
 {
-	if (!m_bTriStateReload || state != eReload)
+	if (!m_bTriStateReload || state != eReload || m_shotgunUnjam)
 		return inherited::OnAnimationEnd(state);
 
-    if (ClickInterruptFlag && MotionMarked)
-    {
-        m_sub_state = eSubstateReloadEnd;
-    }
+	if (ClickInterruptFlag && MotionMarked && (!g_shotgun_finish_shell_on_cancel || m_sub_state == eSubstateReloadBegin))
+	{
+		m_sub_state = eSubstateReloadEnd;
+		if (g_shotgun_finish_shell_on_cancel)
+		{
+			SwitchState(eReload);
+			return;
+		}
+	}
 
 	switch (m_sub_state)
 	{
@@ -92,7 +141,7 @@ void CWeaponAutomaticShotgun::OnAnimationEnd(u32 state)
 
 	case eSubstateReloadInProcess:
 		{
-			if (0 != AddCartridge(1))
+			if (0 != AddCartridge(1) || (g_shotgun_finish_shell_on_cancel && ClickInterruptFlag))
 			{
 				m_sub_state = eSubstateReloadEnd;
                 MotionMarked = false; // ver
@@ -137,6 +186,9 @@ void CWeaponAutomaticShotgun::Reload()
 
 void CWeaponAutomaticShotgun::TriStateReload()
 {
+	if (TryStartShotgunUnjam())
+		return;
+
 	if (m_magazine.size() == (u32)iMagazineSize || !HaveCartridgeInInventory(1))return;
 	CWeapon::Reload();
 	m_sub_state = eSubstateReloadBegin;
@@ -145,7 +197,7 @@ void CWeaponAutomaticShotgun::TriStateReload()
 
 void CWeaponAutomaticShotgun::OnStateSwitch(u32 S, u32 oldState)
 {
-	if (!m_bTriStateReload || S != eReload)
+	if (!m_bTriStateReload || S != eReload || m_shotgunUnjam)
 	{
 		inherited::OnStateSwitch(S, oldState);
 		return;
@@ -231,6 +283,8 @@ void CWeaponAutomaticShotgun::PlayAnimOpenWeapon()
 	VERIFY(GetState()==eReload);
 
     ClickInterruptFlag = false; // ver
+	if (g_shotgun_finish_shell_on_cancel)
+		MotionMarked = false;
 
 	PlayHUDMotion("anm_open", TRUE, this, GetState(), 1.f, 0.f, false);
 }
@@ -284,6 +338,8 @@ void CWeaponAutomaticShotgun::OnMotionMark(u32 state, const motion_marks& M, flo
 
     //Msg("motion mark detected on reload!");
     inherited::OnMotionMark(state, M, mark_start, mark_end);
+    if (state == eReload && m_shotgunUnjam)
+        return;
     
     if (state == eIdle)
     {

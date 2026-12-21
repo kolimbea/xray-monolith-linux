@@ -9,6 +9,7 @@
 #include "CSCompiler.h"
 #include "ComputeShader.h"
 #include "../xrRender/dxRenderDeviceRender.h"
+#include "../../xrCore/ShaderSet.h"
 
 CSCompiler::CSCompiler(ComputeShader& target):
 	m_Target(target), m_cs(0)
@@ -187,9 +188,11 @@ void CSCompiler::compile(const char* name)
 
 	string_path cname;
 	strconcat(sizeof(cname), cname, ::Render->getShaderPath(), name, ".cs");
+	// the realistic shader set first (xrCore/ShaderSet.h), cname stays the gamedata path for messages
+	IReader* const shader_set_file = ShaderSet::open(cname);
 	FS.update_path(cname, "$game_shaders$", cname);
 
-	IReader* file = FS.r_open(cname);
+	IReader* file = shader_set_file ? shader_set_file : FS.r_open(cname);
 	R_ASSERT2(file, cname);
 
 	// Select target

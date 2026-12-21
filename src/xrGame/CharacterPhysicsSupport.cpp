@@ -47,6 +47,7 @@ extern	BOOL death_anim_debug;
 #endif // DEBUG
 
 #include "../xrEngine/device.h"
+#include "Level.h"
 
 #define USE_SMART_HITS
 #define USE_IK
@@ -643,6 +644,12 @@ void CCharacterPhysicsSupport::in_UpdateCL()
 		UpdateDeathAnims();
 
 		m_character_shell_control.UpdateFrictionAndJointResistanse(m_pPhysicsShell);
+
+		bool watchdog_blocked = stuck_watchdog_blocked();
+		// support ray only when the watchdog is about to damp / sleep the body
+		if (!watchdog_blocked && m_character_shell_control.StuckWatchdogArmed())
+			watchdog_blocked = on_moving_support();
+		m_character_shell_control.UpdateStuckWatchdog(m_pPhysicsShell, watchdog_blocked);
 	}
 		//else if ( !m_EntityAlife.g_Alive( ) && !m_EntityAlife.use_simplified_visual( ) )
 		//{
@@ -1506,4 +1513,39 @@ CPHSynchronize* CCharacterPhysicsSupport::PHGetSyncItem(u16 item)
 		return movement()->GetSyncItem();
 	else
 		return m_EntityAlife.CPhysicsShellHolder::PHGetSyncItem(item);
+}
+
+// Stuck-ragdoll watchdog exclusions (see character_shell_control::UpdateStuckWatchdog):
+// never damp or sleep a body that is being dragged, was just hit, or plays a death animation.
+bool CCharacterPhysicsSupport::stuck_watchdog_blocked() const
+{
+	if (m_EntityAlife.g_Alive() || is_imotion(m_interactive_motion))
+		return true;
+	if (Device.dwTimeGlobal < m_hit_valide_time) // hit within the last second
+		return true;
+	return phcapture_is_captured(&m_EntityAlife); // actor / bloodsucker drag
+}
+
+// The body lies on something that can move (vehicle, awake physics prop, living creature):
+// putting it to sleep would leave it hanging in the air once the support moves away.
+bool CCharacterPhysicsSupport::on_moving_support() const
+{
+	if (!m_pPhysicsShell || !g_pGameLevel)
+		return false;
+	Fvector pos;
+	m_pPhysicsShell->GetGlobalPositionDynamic(&pos);
+	pos.y += 0.3f;
+	collide::rq_result R;
+	CObject* self = &m_EntityAlife;
+	if (!Level().ObjectSpace.RayPick(pos, Fvector().set(0.f, -1.f, 0.f), 1.5f, collide::rqtObject, R, self) || !R.O)
+		return false;
+
+	if (CEntityAlive* ea = smart_cast<CEntityAlive*>(R.O))
+	{
+		if (ea->g_Alive())
+			return true;
+		return false; // another corpse: it has its own watchdog, let the pile settle
+	}
+	CPhysicsShellHolder* sh = smart_cast<CPhysicsShellHolder*>(R.O);
+	return sh && sh->PPhysicsShell() && sh->PPhysicsShell()->isActive() && sh->PPhysicsShell()->isEnabled();
 }

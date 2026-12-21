@@ -8,6 +8,10 @@
 
 namespace xrvk
 {
+    // r__vk_state_trace, defined in vkContext.cpp
+    int state_trace_left();
+    bool state_trace_take();
+
     bool BlendState::has_interface(REFIID r) const
     {
         return iid_in(r, {__uuidof(ID3D11DeviceChild), __uuidof(ID3D11BlendState)});
@@ -266,6 +270,13 @@ HRESULT ID3D11Device::CreateSamplerState(const D3D11_SAMPLER_DESC *pSamplerDesc,
     s->xrvk_device = this;
     s->desc = d;
     XRVK_CHECK(vkCreateSampler(core()->device, &si, nullptr, &s->sampler));
+    // r__vk_state_trace (vkContext.cpp): samplers made while it is armed, e.g. by the engine's LOD bias variants
+    if (state_trace_left() > 0 && state_trace_take())
+        log("* vk state trace: CreateSamplerState F%x A%d/%d/%d cmp %d bias %g an %u lod %g-%g bc %g,%g,%g,%g -> vk min %d mag %d mip %d "
+            "compare %d op %d aniso %d/%g border %d",
+            unsigned(d.Filter), int(d.AddressU), int(d.AddressV), int(d.AddressW), int(d.ComparisonFunc), d.MipLODBias, unsigned(d.MaxAnisotropy),
+            d.MinLOD, d.MaxLOD, bc[0], bc[1], bc[2], bc[3], int(si.minFilter), int(si.magFilter), int(si.mipmapMode), int(si.compareEnable),
+            int(si.compareOp), int(si.anisotropyEnable), si.maxAnisotropy, int(si.borderColor));
     return hand_out<ID3D11SamplerState>(s, ppSamplerState);
 }
 

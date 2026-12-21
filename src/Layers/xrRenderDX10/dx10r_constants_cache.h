@@ -104,6 +104,20 @@ public:
 		seta(C, e, data);
 	}
 
+	// T-0092: rows [first, first + rows) of a float4 array constant, one write per destination buffer. The caller
+	// validates the range against the constant's declared size (R_constant_load::size).
+	ICF void seta_rows(R_constant* C, u32 first, const Fvector4* data, u32 rows)
+	{
+		if (C->destination & RC_dest_pixel) { seta_rows(C, C->ps, first, data, rows, BT_PixelBuffer); }
+		if (C->destination & RC_dest_vertex) { seta_rows(C, C->vs, first, data, rows, BT_VertexBuffer); }
+		if (C->destination & RC_dest_geometry) { seta_rows(C, C->gs, first, data, rows, BT_GeometryBuffer); }
+#ifdef USE_DX11
+		if (C->destination & RC_dest_hull) { seta_rows(C, C->hs, first, data, rows, BT_HullBuffer); }
+		if (C->destination & RC_dest_domain) { seta_rows(C, C->ds, first, data, rows, BT_DomainBuffer); }
+		if (C->destination & RC_dest_compute) { seta_rows(C, C->cs, first, data, rows, BT_Compute); }
+#endif
+	}
+
 	ICF void set_bytes(R_constant* C, const void* data, u32 bytes)
 	{
 		if (C->destination & RC_dest_pixel) { set_bytes(C, C->ps, data, bytes, BT_PixelBuffer); }
@@ -181,6 +195,12 @@ private:
 	{
 		dx10ConstantBuffer& Buffer = GetCBuffer(C, BType);
 		Buffer.seta(C, L, e, A);
+	}
+
+	void seta_rows(R_constant* C, R_constant_load& L, u32 first, const Fvector4* data, u32 rows, BufferType BType)
+	{
+		dx10ConstantBuffer& Buffer = GetCBuffer(C, BType);
+		Buffer.seta_rows(C, L, first, data, rows);
 	}
 
 	void set_bytes(R_constant* C, R_constant_load& L, const void* data, u32 bytes, BufferType BType)

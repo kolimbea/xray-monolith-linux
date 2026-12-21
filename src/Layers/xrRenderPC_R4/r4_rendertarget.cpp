@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "../../xrCore/ShaderSet.h"
 #include "../xrRender/ResourceManager.h"
 #include "blender_light_occq.h"
 #include "blender_light_mask.h"
@@ -35,6 +36,10 @@
 #include <D3DX10Tex.h>
 
 D3D_VIEWPORT custom_viewport[1] = { 0, 0, 0, 0, 0.f, 1.f };
+
+extern int ps_r__ssr_msaa_resolve;
+// Set by the CRenderTarget constructor before s_ssfx_ssr is compiled; read by CBlender_ssfx_ssr.
+bool g_ssr_msaa_resolve = false;
 
 class CBlender_dlss_postprocess : public IBlender
 {
@@ -311,6 +316,8 @@ void CRenderTarget::set_viewport_size(ID3DDeviceContext * dev, float w, float h)
 
 void CRenderTarget::u_setrt(const ref_rt& _1, const ref_rt& _2, const ref_rt& _3, const ref_rt& _4, ID3DDepthStencilView* zb)
 {
+	// slot 4 (rt_Material) is bound only by phase_scene_begin
+	RCache.set_RT(NULL, 4);
 	if (zb == HW.pBaseZB) zb = dlss::SceneDepth();
 	VERIFY(_1 || zb);
 	if (_1)
@@ -355,6 +362,8 @@ void CRenderTarget::u_setrt(const ref_rt& _1, const ref_rt& _2, const ref_rt& _3
 
 void CRenderTarget::u_setrt(const ref_rt& _1, const ref_rt& _2, const ref_rt& _3, ID3DDepthStencilView* zb)
 {
+	// slot 4 (rt_Material) is bound only by phase_scene_begin
+	RCache.set_RT(NULL, 4);
 	if (zb == HW.pBaseZB) zb = dlss::SceneDepth();
 	VERIFY(_1||zb);
 	if (_1)
@@ -397,6 +406,8 @@ void CRenderTarget::u_setrt(const ref_rt& _1, const ref_rt& _2, const ref_rt& _3
 
 void CRenderTarget::u_setrt(const ref_rt& _1, const ref_rt& _2, ID3DDepthStencilView* zb)
 {
+	// slot 4 (rt_Material) is bound only by phase_scene_begin
+	RCache.set_RT(NULL, 4);
 	if (zb == HW.pBaseZB) zb = dlss::SceneDepth();
 	VERIFY(_1||zb);
 	if (_1)
@@ -437,6 +448,8 @@ void CRenderTarget::u_setrt(const ref_rt& _1, const ref_rt& _2, ID3DDepthStencil
 void CRenderTarget::u_setrt(u32 W, u32 H, ID3DRenderTargetView* _1, ID3DRenderTargetView* _2, ID3DRenderTargetView* _3,
                             ID3DDepthStencilView* zb)
 {
+	// slot 4 (rt_Material) is bound only by phase_scene_begin
+	RCache.set_RT(NULL, 4);
 	//VERIFY									(_1);
 	dwWidth = W;
 	dwHeight = H;
@@ -812,6 +825,8 @@ CRenderTarget::CRenderTarget()
 
 		//--DSR-- HeatVision_start
 		rt_Heat.create(r2_RT_heat, w, h, D3DFMT_A8R8G8B8, SampleCount);
+		if (ShaderSet::active() && !RImplementation.o.dx10_msaa)
+			rt_Material.create(r2_RT_xrn_material, w, h, D3DFMT_A8R8G8B8, 1);
 		//--DSR-- HeatVision_end
 
 		if (RImplementation.o.dx11_hdr10) {
@@ -923,6 +938,17 @@ CRenderTarget::CRenderTarget()
 		rt_ssfx_water_waves.create(r2_RT_ssfx_water_waves, 512, 512, D3DFMT_A8R8G8B8); // Water Waves
 
 		rt_ssfx_prevPos.create(r2_RT_ssfx_prevPos, w, h, D3DFMT_A16B16G16R16F, SampleCount);
+		// The installed SSR shaders declare s_motion_vectors and s_prev_pos as Texture2D even under
+		// USE_MSAA, but both targets are multisampled then. phase_ssfx_ssr resolves them into these
+		// single-sample copies and CBlender_ssfx_ssr binds the copies. The decision is taken once
+		// here, so allocation, binding and resolve always agree; r__ssr_msaa_resolve 0 (A/B only)
+		// takes effect after vid_restart.
+		g_ssr_msaa_resolve = ps_r__ssr_msaa_resolve && RImplementation.o.dx10_msaa && RImplementation.o.ssfx_ssr;
+		if (g_ssr_msaa_resolve)
+		{
+			rt_ssfx_motion_vectors_r.create(r2_RT_ssfx_motion_vectors_r, w, h, D3DFMT_A16B16G16R16F);
+			rt_ssfx_prevPos_r.create(r2_RT_ssfx_prevPos_r, w, h, D3DFMT_A16B16G16R16F);
+		}
 		// Format, size and single sample as the Screen Space Shaders 24 engine creates it
 		if (RImplementation.o.ssfx_special_pos)
 			rt_ssfx_pos_special.create(r2_RT_ssfx_pos_special, w, h, D3DFMT_A16B16G16R16F);
@@ -1942,6 +1968,17 @@ bool CRenderTarget::need_to_render_sunshafts()
 	}
 
 	return true;
+}
+
+// r4_sun_cascade_cache: the scope view (r__true_pip pass or stock SVP frame) fits its own far cascade, so it keeps
+// its own copy. The target exists only while a scope view draws: R_sun.cpp creates it on the scope's first stored far
+// map and drops it once the scope idles; a device reset drops it with the whole render target.
+void CRenderTarget::create_smap_depth_far_scope()
+{
+	if (rt_smap_depth_far_scope || !rt_smap_depth_far)
+		return;
+	rt_smap_depth_far_scope.create("$user$smap_depth_far_scope", rt_smap_depth_far->dwWidth, rt_smap_depth_far->dwHeight,
+		rt_smap_depth_far->fmt);
 }
 
 bool CRenderTarget::use_minmax_sm_this_frame()

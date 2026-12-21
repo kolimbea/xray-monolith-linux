@@ -3668,6 +3668,16 @@ void CWeapon::UpdateSecondVP()
 		(IsSecondVPZoomPresent() || pip_3dss) && m_zoom_params.m_fZoomRotationFactor > 0.05f);
 	if (pip_3dss && IsZoomed())
 		g_scope_pip_3dss_frame = Device.dwFrame;
+	static const bool debug = getenv("XR_SCOPE_DEBUG") != nullptr;
+	static int s_state = -1;
+	const int state = (pip_3dss ? 1 : 0) | (Device.m_SecondViewport.IsSVPActive() ? 2 : 0) | (IsZoomed() ? 4 : 0) | (m_zoomtype << 3);
+	if (debug && state != s_state)
+	{
+		Msg("* [scope] svp frame %u: pip_3dss %d svp %d zoomed %d type %d (lens %u, failed %u, zoom %.1f)", Device.dwFrame,
+			state & 1, (state >> 1) & 1, (state >> 2) & 1, m_zoomtype, g_scope_3dss_lens_frame, g_scope_pass_failed_frame,
+			GetZoomFactor());
+		s_state = state;
+	}
 }
 
 Fmatrix CWeapon::RayTransform()

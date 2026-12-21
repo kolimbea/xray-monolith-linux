@@ -14,6 +14,7 @@
 #include <cstring>
 #include <condition_variable>
 #include <deque>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -152,6 +153,22 @@ namespace xrvk
                           __uuidof(IDXGISwapChain2), __uuidof(IDXGISwapChain3), __uuidof(IDXGISwapChain4)});
     }
 
+    // Core versions before frame accounting have no frame IDs or Present outcome tracking.
+    static uint64_t present_frame_id(const auto &c)
+    {
+        if constexpr (requires { c.frame_number(); })
+            return c.frame_number();
+        else
+            return 0;
+    }
+
+    static void report_present(auto &c, uint64_t frame, VkResult result)
+    {
+        if constexpr (requires { c.frame_not_shown(frame); })
+            if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
+                c.frame_not_shown(frame);
+    }
+
     // Frame generation shows two frames per engine frame, the second about half a frame later. Waiting for
     // that on the render thread would halve its frame rate, so a thread queues the presents at their times
     // (vkQueuePresentKHR under Core::queue_lock) and the render thread goes on. A frame is on screen when the
@@ -167,6 +184,7 @@ namespace xrvk
             uint32_t image;
             VkSemaphore wait;
             uint64_t gpu_value; // Core::timeline value of the submission that drew it
+            uint64_t frame;
             double delay;       // seconds after the previous present
         };
 
@@ -233,6 +251,8 @@ namespace xrvk
                 }
                 if (r != VK_SUCCESS)
                 {
+                    // Report every failure here. take_result() retains only the first for recovery.
+                    report_present(c, job.frame, r);
                     int expected = VK_SUCCESS;
                     result.compare_exchange_strong(expected, int(r));
                 }
@@ -586,16 +606,21 @@ namespace xrvk
     // Frame statistics in the log every 600 presents: frame time (average, 99th percentile), and per
     // frame the backend's draw count, rendering scopes (each one a full barrier), program binds and the
     // CPU time spent preparing draws. The baseline of the performance track.
-    // The overlay shows the last 30 frames; the GPU time is the counter's growth over those frames.
+    // Sample at fixed boundaries even when the overlay is hidden. Both GPU counters reset with times.
     static void update_overlay(const std::vector<double> &times)
     {
         static constexpr size_t kOverlayFrames = 30;
         static double gpu_at_start = 0;
-        static size_t frames = 0;
+        static uint32_t samples_at_start = 0;
+        if (times.size() % kOverlayFrames)
+            return;
         Core &c = *core();
-        if (c.gpu_ms < gpu_at_start) // the log window reset the counters
-            gpu_at_start = 0, frames = 0;
-        if (++frames < kOverlayFrames || times.size() < kOverlayFrames)
+        const bool first = times.size() == kOverlayFrames;
+        const double gpu_ms = c.gpu_ms - (first ? 0 : gpu_at_start);
+        const uint32_t samples = c.gpu_samples - (first ? 0 : samples_at_start);
+        gpu_at_start = c.gpu_ms;
+        samples_at_start = c.gpu_samples;
+        if (!g_overlay)
             return;
         std::vector<double> last(times.end() - kOverlayFrames, times.end());
         double sum = 0;
@@ -604,7 +629,7 @@ namespace xrvk
         std::sort(last.begin(), last.end());
         g_overlay_stats.frame_ms = float(sum / kOverlayFrames);
         g_overlay_stats.p99_ms = float(last.back());
-        g_overlay_stats.gpu_ms = float((c.gpu_ms - gpu_at_start) / double(frames));
+        g_overlay_stats.gpu_ms = samples ? float(gpu_ms / samples) : std::numeric_limits<float>::quiet_NaN();
         VmaBudget budgets[VK_MAX_MEMORY_HEAPS] = {};
         vmaGetHeapBudgets(c.vma, budgets);
         for (uint32_t h = 0; h < c.mem_props.memoryHeapCount; ++h)
@@ -614,8 +639,6 @@ namespace xrvk
                 g_overlay_stats.vram_budget_mb = uint32_t(budgets[h].budget >> 20);
                 break;
             }
-        gpu_at_start = c.gpu_ms;
-        frames = 0;
     }
 
     // memory per Vulkan heap: what VMA allocated in it (usage) against what the driver offers (budget);
@@ -650,6 +673,283 @@ namespace xrvk
                 sys(Core::kMemTexture), sys(Core::kMemTarget), sys(Core::kMemBuffer));
     }
 
+    // Results arrive a few frames late. Keep the current counter deltas separate from the
+    // completed recording window, whose variant is the one to use for A/B comparisons.
+    static std::string end_stats_window(auto &c)
+    {
+        if constexpr (requires { c.end_stats_window(); })
+            c.end_stats_window();
+
+        if constexpr (requires { c.gpu_windows_done; })
+        {
+            static uint32_t logged = 0;
+            if (c.gpu_windows_done && logged != c.gpu_windows_done)
+            {
+                logged = c.gpu_windows_done;
+                const auto &w = c.gpu_window_done;
+                char gpu[32] = "-", cpu[32] = "-";
+                if (w.complete)
+                    snprintf(gpu, sizeof(gpu), "%.2f", w.gpu_ms / w.complete);
+                if (w.cpu_frames)
+                    snprintf(cpu, sizeof(cpu), "%.2f", w.cpu_ms / w.cpu_frames);
+                log("* vk gpu: window %u variant %s, %u frames, GPU %s ms, %u complete, %u incomplete, "
+                    "%u untimed, %u unanswered, %u unshown, %u present_failed, peak %u submits, render CPU %s ms over %u frames",
+                    w.window, w.ab_b ? "B" : "A", w.frames, gpu, w.complete, w.incomplete, w.untimed, w.unanswered,
+                    w.unshown, w.present_failed, w.peak_submits, cpu, w.cpu_frames);
+            }
+        }
+        if constexpr (requires { c.gpu_incomplete; })
+        {
+            static uint64_t previous = 0;
+            const uint64_t incomplete = c.gpu_incomplete - previous;
+            previous = c.gpu_incomplete;
+            return std::to_string(incomplete);
+        }
+        else
+            return "-"; // older Core versions do not track incomplete frames
+    }
+
+#if XR_OPT_STATS
+    // The XR_OPT_STATS suffix of the "* vk stats" line, per frame over the same presents as the line. Checks:
+    // full_barrier = rendering + dispatch + external; rendering = renderings; dispatch = 2 x dispatches
+    // (+1 per dispatch whose descriptors failed); external = 2 x external records; recursive <= acquisitions.
+    static std::string opt_stats(const Context::Stats &s, const ContextLock::Stats &l, double n)
+    {
+        const Context::Stats::Opt &o = s.opt;
+        char acquire[32] = "-";
+        if (l.sampled)
+            snprintf(acquire, sizeof(acquire), "%.0f", l.sampled_ms * 1e6 / double(l.sampled));
+        char buf[1024];
+        snprintf(buf, sizeof(buf),
+                 " | opt per frame over %.0f presents: full_barrier %.1f (rendering %.1f, dispatch %.1f, external %.1f), "
+                 "dispatches %.1f, external records %.1f, clears outside rendering %.1f, pushes %.1f, set updates %.1f, "
+                 "descriptor writes %.1f, set binds %.1f, bindings resolved %.1f, unchanged %.1f | guard acquisitions %.1f, "
+                 "recursive %.1f, contended %.2f, contended wait %.3f ms, acquire %s ns (%llu samples)",
+                 n, o.full_barriers / n, o.full_barrier_by[Context::Stats::kBarrierRendering] / n,
+                 o.full_barrier_by[Context::Stats::kBarrierDispatch] / n, o.full_barrier_by[Context::Stats::kBarrierExternal] / n,
+                 o.dispatch_calls / n, o.external_records / n, o.clears_outside / n, o.push_calls / n, o.set_updates / n,
+                 o.descriptor_writes / n, o.set_binds / n, o.resolved / n, o.unchanged / n, l.acquisitions / n, l.recursive / n,
+                 l.contended / n, l.contended_ms / n, acquire, (unsigned long long)l.sampled);
+        return buf;
+    }
+
+    static_assert(Context::kPartDraws == Core::OptStats::kAutoCutDraws, "the automatic cut threshold moved");
+
+    // The rest of the XR_OPT_STATS suffix: totals over the window's n presents (rare waits vanish in per-frame
+    // averages). Checks:
+    //   waits: flush_and_wait inclusive = its slot wait + queue idle + other (other >= 0); its slot wait is part of
+    //     wait_ms; wait_ms + queue idle + device idle never overlap on one thread (device idle may run on others).
+    //   submits = flush (automatic cuts among them) + flush_and_wait + present/other (Present, unshown frames).
+    //   gpu: slots = complete + truncated (more than Frame::kTimedParts parts, never averaged) + unanswered; slots =
+    //     presents + flush_and_wait submits (+ unshown frames). GPU ms on the line = complete slots only.
+    //   lua gc: engine frames finished by the main thread since the last line (unpresented ones included).
+    //   slowest: the six longest present intervals of the window; pooled over ten windows they hold the six longest
+    //     of 6000 presents, i.e. the 0.1% tail.
+    static std::string core_opt_stats(Core &c, const std::vector<double> &sorted, double n)
+    {
+        Core::OptStats &o = c.opt;
+        static uint64_t incomplete_at_start = 0;
+        const uint64_t truncated = c.gpu_incomplete - incomplete_at_start;
+        incomplete_at_start = c.gpu_incomplete;
+        const uint64_t idle_calls = o.idle_calls.exchange(0, std::memory_order_relaxed);
+        const double idle_ms = double(o.idle_ns.exchange(0, std::memory_order_relaxed)) * 1e-6;
+        const double other_ms = o.fw_ms - o.fw_slot_ms - o.fw_idle_ms;
+        const uint64_t present_other = c.submits - std::min<uint64_t>(c.submits, o.flushes + o.fw_submits);
+        char coverage[32] = "-";
+        if (o.slots)
+            snprintf(coverage, sizeof(coverage), "%.1f%%", 100.0 * c.gpu_samples / double(o.slots));
+        char gc[256] = "-";
+        const xr_lua_gc_stats::totals g = g_overlay_stats.lua_gc.take_completed();
+        if (g.frames)
+        {
+            const double gc_ms = double(g.elapsed_ns) * 1e-6;
+            snprintf(gc, sizeof(gc), "%llu steps, %llu cycles, %.3f ms (%.4f ms/engine frame, %.4f ms/present), max step %.3f ms",
+                     (unsigned long long)g.steps, (unsigned long long)g.cycles, gc_ms, gc_ms / double(g.frames), gc_ms / n,
+                     double(g.max_step_ns) * 1e-6);
+        }
+        std::string slowest;
+        for (size_t i = 0; i < 6 && i < sorted.size(); ++i)
+        {
+            char one[16];
+            snprintf(one, sizeof(one), "%s%.2f", i ? "," : "", sorted[sorted.size() - 1 - i]);
+            slowest += one;
+        }
+        char buf[1536];
+        snprintf(buf, sizeof(buf),
+                 " | waits over %.0f presents: wait_ms %.2f ms, flush_and_wait %llu calls %.2f ms inclusive = slot wait %.2f ms "
+                 "(in wait_ms) + queue idle %.2f ms + other %.2f ms, device idle %llu calls %.2f ms, non-overlapping %.2f ms"
+                 " | submits %u = flush %llu (automatic cuts %llu) + flush_and_wait %llu + present/other %llu, peak %u parts/slot"
+                 " | gpu slots %llu: complete %u (coverage %s), truncated %llu (%llu untimed parts past %u), unanswered %llu"
+                 " | lua gc over %llu engine frames: %s | slowest 6 intervals ms: %s",
+                 n, c.wait_ms, (unsigned long long)o.fw_calls, o.fw_ms, o.fw_slot_ms, o.fw_idle_ms, other_ms,
+                 (unsigned long long)idle_calls, idle_ms, c.wait_ms + o.fw_idle_ms + idle_ms, c.submits,
+                 (unsigned long long)o.flushes, (unsigned long long)o.flush_cuts, (unsigned long long)o.fw_submits,
+                 (unsigned long long)present_other, o.peak_parts, (unsigned long long)o.slots, c.gpu_samples, coverage,
+                 (unsigned long long)truncated, (unsigned long long)o.untimed_parts, Frame::kTimedParts,
+                 (unsigned long long)o.unanswered, (unsigned long long)g.frames, gc, slowest.c_str());
+        o.reset();
+        return buf;
+    }
+#endif
+
+    // vkContext.cpp: logs and resets the r__vk_color_clear_sync counts of the window (XR_VK_AB only)
+    void color_clear_window_end(bool variant_b);
+    // vkContext.cpp: logs and resets the r__vk_part_draws automatic cut counts of the window (XR_VK_AB only)
+    void part_draws_window_end(bool variant_b);
+    // vkContext.cpp: logs the XR_VK_SCOPE_SYNC counts of the window (env set only); reset with Context::stats
+    void scope_sync_window_end(const Context::Stats &s);
+
+    // Under the immediate context guard. Consume arrivals before a stats reset
+    // and after next_frame, including unshown slots. Low-latency is a different
+    // wait even though the legacy counter adds both. These are receipt times,
+    // not GPU timings of the engine frame currently being measured.
+    static void cpu_receipts(Core &c, bool reset = false, bool latency_only = false)
+    {
+        static double wait = 0, gpu = 0;
+        static uint32_t samples = 0;
+        auto &v = xr_cpu::vk;
+        if (v.active && c.wait_ms >= wait && c.gpu_samples >= samples)
+        {
+            if (!latency_only)
+                v.slot_ms += c.wait_ms - wait;
+            v.gpu_ms += c.gpu_ms - gpu;
+            v.gpu_samples += c.gpu_samples - samples;
+            v.window_end |= reset;
+        }
+#if XR_OPT_STATS
+        static double queue_idle = 0;
+        static uint64_t idle_ns = 0;
+        const auto idle = c.opt.idle_ns.load(std::memory_order_relaxed);
+        if (v.active)
+        {
+            v.idle_available = true;
+            if (c.opt.fw_idle_ms >= queue_idle)
+                v.queue_idle_ms += c.opt.fw_idle_ms - queue_idle;
+            if (idle >= idle_ns)
+                v.device_idle_ms += double(idle - idle_ns) * 1e-6;
+        }
+        queue_idle = reset ? 0 : c.opt.fw_idle_ms;
+        idle_ns = reset ? 0 : idle;
+#endif
+        wait = reset ? 0 : c.wait_ms;
+        gpu = reset ? 0 : c.gpu_ms;
+        samples = reset ? 0 : c.gpu_samples;
+    }
+
+    // XR_LIGHT_SMAP_CACHE=1 (lights_render.cpp, light_smap_cache): work that trades GPU time for CPU time runs only
+    // while the GPU has room. Decided every kGateFrames presents from the window's present intervals, its GPU time
+    // (timed slots, scaled to all slots) and the CPU's waits for a frame slot (wait_ms: next_frame, r_low_latency):
+    //   room:    GPU busy under 80% of the interval and the CPU waited under 10% of it, two windows in a row: on
+    //            (more after a recent switch off, see the back-off in present());
+    //   limited: GPU busy over 90%, the CPU waited over 20%, or under a quarter of the slots timed: off at once.
+    // Between the bands the state stays: the cached path itself moves GPU and CPU time by a few percent of the frame.
+    // r_low_latency makes the CPU wait for the GPU on purpose every frame: then only the GPU share decides. A frame
+    // capped by vsync also makes the CPU wait for a slot: off there, where saved CPU time would show nowhere.
+    // Written by Present (frame_stats), read by the render thread: relaxed, one frame late at worst.
+    static std::atomic<bool> g_gpu_headroom{false};
+
+    // lights_render.cpp declares it itself (vkExternal.h stays as it is)
+    bool gpu_headroom();
+    bool gpu_headroom()
+    {
+        return g_gpu_headroom.load(std::memory_order_relaxed);
+    }
+
+    // lights_render.cpp declares it itself (T-0098): the largest device-local heap stays at or under `share` of the
+    // driver's budget with `bytes` more allocated. VMA's usage includes allocations whose deferred free is still pending
+    // (released images wait for their last submission). Without VK_EXT_memory_budget VMA estimates the budget (80% of
+    // the heap) and counts its own allocations only. Any thread (vmaGetHeapBudgets is thread-safe).
+    bool vram_room(uint64_t bytes, double share);
+    bool vram_room(uint64_t bytes, double share)
+    {
+        Core &c = *core();
+        if (!c.vma)
+            return false;
+        VmaBudget budgets[VK_MAX_MEMORY_HEAPS] = {};
+        vmaGetHeapBudgets(c.vma, budgets);
+        uint32_t vram = UINT32_MAX;
+        for (uint32_t h = 0; h < c.mem_props.memoryHeapCount; ++h)
+            if ((c.mem_props.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) &&
+                (vram == UINT32_MAX || c.mem_props.memoryHeaps[h].size > c.mem_props.memoryHeaps[vram].size))
+                vram = h;
+        if (vram == UINT32_MAX)
+            return false;
+        const VmaBudget &b = budgets[vram];
+        return b.budget && double(b.usage + bytes) <= double(b.budget) * share;
+    }
+
+    namespace headroom_gate
+    {
+        static constexpr uint32_t kGateFrames = 30;
+        static double base_wait = 0, base_gpu = 0, interval = 0;
+        static int64_t base_samples = 0;
+        static uint64_t base_incomplete = 0;
+        static uint32_t presents = 0, room_windows = 0;
+        static bool primed = false;
+
+        static void rebase(const Core &c)
+        {
+            base_wait = c.wait_ms;
+            base_gpu = c.gpu_ms;
+            base_samples = int64_t(c.gpu_samples);
+            base_incomplete = c.gpu_incomplete;
+            interval = 0;
+            presents = 0;
+        }
+
+        // every present, before frame_stats may reset the counters (the interval is the one that just ended)
+        static void present(const Core &c, double interval_ms)
+        {
+            if (!primed)
+            {
+                primed = true;
+                rebase(c);
+                return;
+            }
+            interval += interval_ms;
+            if (++presents < kGateFrames)
+                return;
+            const double n = double(presents), frame = interval / n;
+            const int64_t samples = int64_t(c.gpu_samples) - base_samples; // complete slots
+            const double slots = double(samples) + double(c.gpu_incomplete - base_incomplete); // + truncated ones
+            const bool timed = samples > 0 && double(samples) * 4.0 >= slots;
+            const double gpu = timed ? (c.gpu_ms - base_gpu) / double(samples) * slots / n : 0; // per present
+            const double busy = frame > 0 ? gpu / frame : 1.0;
+            const double waited = c.low_latency > 0 || frame <= 0 ? 0 : (c.wait_ms - base_wait) / n / frame;
+            const bool limited = !timed || busy > 0.90 || waited > 0.20;
+            const bool room = !limited && busy < 0.80 && waited < 0.10;
+            room_windows = room ? room_windows + 1 : 0;
+            // T-0098 back-off: a switch off soon after a switch on (under kStableOn windows) doubles the room windows
+            // the next switch on needs (2, 4, ... kMaxNeed: up to 16 s at 30 fps); staying on that long resets it
+            static constexpr uint32_t kStableOn = 20, kMaxNeed = 16;
+            static uint32_t on_need = 2, on_windows = 0;
+            const bool on = g_gpu_headroom.load(std::memory_order_relaxed);
+            if (limited)
+            {
+                if (on)
+                    on_need = on_windows >= kStableOn ? 2 : std::min(on_need * 2, kMaxNeed);
+                on_windows = 0;
+                g_gpu_headroom.store(false, std::memory_order_relaxed);
+            }
+            else if (on)
+                ++on_windows;
+            else if (room_windows >= on_need)
+            {
+                on_windows = 0;
+                g_gpu_headroom.store(true, std::memory_order_relaxed);
+            }
+            rebase(c);
+        }
+
+        // frame_stats zeroes wait_ms, gpu_ms and gpu_samples every kStatFrames: the open window keeps its deltas
+        static void before_reset(const Core &c)
+        {
+            base_wait -= c.wait_ms;
+            base_gpu -= c.gpu_ms;
+            base_samples -= int64_t(c.gpu_samples);
+        }
+    } // namespace headroom_gate
+
     void frame_stats(SwapChain *, Context *ctx)
     {
         static constexpr uint32_t kStatFrames = 600;
@@ -658,8 +958,18 @@ namespace xrvk
         const auto now = std::chrono::steady_clock::now();
         times.push_back(std::chrono::duration<double, std::milli>(now - last).count());
         last = now;
-        if (g_overlay)
-            update_overlay(times);
+        headroom_gate::present(*core(), times.back());
+        // A long frame is a hitch the 600-frame average hides (first-use texture uploads and links after a load):
+        // log each one with its present number, so its place among the load messages shows its cause
+        static uint64_t presents = 0;
+        static int long_logged = 0;
+        ++presents;
+        if (times.back() > 50.0 && long_logged < 300)
+        {
+            ++long_logged;
+            log("* vk: long frame %llu: %.1f ms", (unsigned long long)presents, times.back());
+        }
+        update_overlay(times);
         if (g_frames_to_memory_log > 0 && --g_frames_to_memory_log == 0)
             log_memory(" after resize");
         if (times.size() < kStatFrames)
@@ -676,12 +986,25 @@ namespace xrvk
         double lat = 0, lat99 = 0;
         if (g_latency)
             g_latency->take(lat, lat99);
-        log("* vk stats: %.2f ms/frame (%.1f fps), p99 %.2f ms | per frame: GPU %.2f ms in %.1f submits, CPU waits for a frame slot %.2f ms, "
+        cpu_receipts(c, true); // before core_opt_stats resets the idle counters
+        auto incomplete = end_stats_window(c);
+#if XR_OPT_STATS
+        incomplete += opt_stats(s, ctx->lock.stats, n); // the line's last field: the suffix follows it
+        incomplete += core_opt_stats(c, sorted, n);     // before wait_ms and the GPU counters are reset below
+#endif
+        char gpu[32] = "-";
+        if (c.gpu_samples)
+            snprintf(gpu, sizeof(gpu), "%.2f", c.gpu_ms / c.gpu_samples);
+        log("* vk stats: %.2f ms/frame (%.1f fps), p99 %.2f ms | per frame: GPU %s ms in %.1f submits, CPU waits for a frame slot %.2f ms, "
             "%.0f query polls not ready, %.0f draws, %.1f renderings, %.0f program binds, prepare %.2f ms | host heap %llu MB"
-            " | latency %.2f ms, p99 %.2f ms (low_latency %d)",
-            avg, 1000.0 / avg, p99, c.gpu_ms / n, c.submits / n, c.wait_ms / n, c.query_polls / n, s.draws / n, s.renderings / n,
-            s.program_binds / n, s.prepare_ms / n, (unsigned long long)(c.heap->bytes_in_pages() >> 20), lat, lat99, c.low_latency);
+            " | latency %.2f ms, p99 %.2f ms (low_latency %d) | results received: gpu_samples %u, gpu_incomplete %s",
+            avg, 1000.0 / avg, p99, gpu, c.submits / n, c.wait_ms / n, c.query_polls / n, s.draws / n, s.renderings / n,
+            s.program_binds / n, s.prepare_ms / n, (unsigned long long)(c.heap->bytes_in_pages() >> 20), lat, lat99, c.low_latency,
+            c.gpu_samples, incomplete.c_str());
         log_memory("");
+        color_clear_window_end(c.ab_b); // the variant of the window that just ended, before the flip below
+        part_draws_window_end(c.ab_b);
+        scope_sync_window_end(s);
         static const bool ab = getenv("XR_VK_AB") != nullptr;
         if (ab)
         {
@@ -689,9 +1012,13 @@ namespace xrvk
             c.ab_b = !c.ab_b;
             g_overlay_stats.ab_b = c.ab_b;
         }
+        headroom_gate::before_reset(c);
         c.gpu_ms = c.wait_ms = 0;
         c.gpu_samples = c.submits = c.query_polls = 0;
         ctx->stats = {};
+#if XR_OPT_STATS
+        ctx->lock.stats = {}; // Present holds the lock: no acquisition is counted concurrently
+#endif
         times.clear();
     }
 } // namespace xrvk
@@ -816,8 +1143,11 @@ HRESULT IDXGIAdapter1::GetDesc1(DXGI_ADAPTER_DESC1 *pDesc)
     return S_OK;
 }
 
-// The application's usage and the driver's budget of the device-local heaps (LOCAL) or the others
-// (NON_LOCAL), from VMA's heap budgets (VK_EXT_memory_budget when the driver has it).
+// The application's usage and the driver's budget of video memory (LOCAL) or of the heaps that are not device-local
+// (NON_LOCAL), from VMA's heap budgets (VK_EXT_memory_budget when the driver has it). LOCAL is the largest
+// device-local heap only: that is where textures and targets live. A second small device-local heap (the 256 MB
+// host-visible BAR window without resizable BAR) cannot take them, and counting it made a full VRAM look 240 MB
+// emptier, so texture promotion and streaming kept filling it until textures spilled to system memory.
 HRESULT IDXGIAdapter3::QueryVideoMemoryInfo(UINT, DXGI_MEMORY_SEGMENT_GROUP segment_group, DXGI_QUERY_VIDEO_MEMORY_INFO *memory_info)
 {
     if (!memory_info)
@@ -828,13 +1158,26 @@ HRESULT IDXGIAdapter3::QueryVideoMemoryInfo(UINT, DXGI_MEMORY_SEGMENT_GROUP segm
         return DXGI_ERROR_INVALID_CALL;
     VmaBudget budgets[VK_MAX_MEMORY_HEAPS] = {};
     vmaGetHeapBudgets(c->vma, budgets);
-    const bool local = segment_group == DXGI_MEMORY_SEGMENT_GROUP_LOCAL;
-    for (uint32_t h = 0; h < c->mem_props.memoryHeapCount; ++h)
-        if (((c->mem_props.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0) == local)
+    const auto device_local = [c](uint32_t h) { return (c->mem_props.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0; };
+    if (segment_group == DXGI_MEMORY_SEGMENT_GROUP_LOCAL)
+    {
+        uint32_t vram = VK_MAX_MEMORY_HEAPS;
+        for (uint32_t h = 0; h < c->mem_props.memoryHeapCount; ++h)
+            if (device_local(h) && (vram == VK_MAX_MEMORY_HEAPS || c->mem_props.memoryHeaps[h].size > c->mem_props.memoryHeaps[vram].size))
+                vram = h;
+        if (vram != VK_MAX_MEMORY_HEAPS)
         {
-            memory_info->Budget += budgets[h].budget;
-            memory_info->CurrentUsage += budgets[h].usage;
+            memory_info->Budget = budgets[vram].budget;
+            memory_info->CurrentUsage = budgets[vram].usage;
         }
+    }
+    else
+        for (uint32_t h = 0; h < c->mem_props.memoryHeapCount; ++h)
+            if (!device_local(h))
+            {
+                memory_info->Budget += budgets[h].budget;
+                memory_info->CurrentUsage += budgets[h].usage;
+            }
     memory_info->AvailableForReservation = memory_info->Budget / 2;
     return S_OK;
 }
@@ -930,6 +1273,7 @@ HRESULT IDXGISwapChain::Present(UINT sync_interval, UINT flags)
     auto unshown = [&] {
         c.submit();
         c.next_frame();
+        cpu_receipts(c);
         return S_OK;
     };
     // what the pacer's presents ran into since the last frame (handled like an own vkQueuePresentKHR below)
@@ -988,7 +1332,11 @@ HRESULT IDXGISwapChain::Present(UINT sync_interval, UINT flags)
         fake_not_ready = fake_not_ready_frames;
         fake_not_ready_at = -1;
     }
-    VkResult r = fake_not_ready > 0 ? (--fake_not_ready, VK_NOT_READY) : vkAcquireNextImageKHR(c.device, sc->swapchain, UINT64_MAX, acquire, VK_NULL_HANDLE, &idx);
+    auto acquire_image = [&] {
+        XR_CPU_SCOPE(acquire);
+        return vkAcquireNextImageKHR(c.device, sc->swapchain, UINT64_MAX, acquire, VK_NULL_HANDLE, &idx);
+    };
+    VkResult r = fake_not_ready > 0 ? (--fake_not_ready, VK_NOT_READY) : acquire_image();
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR)
     {
         if (r == VK_ERROR_SURFACE_LOST_KHR)
@@ -1003,7 +1351,7 @@ HRESULT IDXGISwapChain::Present(UINT sync_interval, UINT flags)
         }
         if (!sc->swapchain)
             return unshown();
-        r = vkAcquireNextImageKHR(c.device, sc->swapchain, UINT64_MAX, acquire, VK_NULL_HANDLE, &idx);
+        r = acquire_image();
     }
     if (r == VK_ERROR_SURFACE_LOST_KHR)
     {
@@ -1086,7 +1434,8 @@ HRESULT IDXGISwapChain::Present(UINT sync_interval, UINT flags)
     g_latency->push(c.timeline_value, g_frame_start);
     if (sc->pacer)
     {
-        sc->pacer->push({sc->swapchain, idx, sc->present_ready[idx], c.timeline_value, delay > 0 ? delay : 0});
+        XR_CPU_SCOPE(present);
+        sc->pacer->push({sc->swapchain, idx, sc->present_ready[idx], c.timeline_value, present_frame_id(c), delay > 0 ? delay : 0});
         r = VK_SUCCESS; // its result is seen by the next Present
     }
     else
@@ -1097,8 +1446,12 @@ HRESULT IDXGISwapChain::Present(UINT sync_interval, UINT flags)
         pi.swapchainCount = 1;
         pi.pSwapchains = &sc->swapchain;
         pi.pImageIndices = &idx;
-        std::lock_guard<std::mutex> q(c.queue_lock);
-        r = vkQueuePresentKHR(c.queue, &pi);
+        {
+            XR_CPU_SCOPE(present);
+            std::lock_guard<std::mutex> q(c.queue_lock);
+            r = vkQueuePresentKHR(c.queue, &pi);
+        }
+        report_present(c, present_frame_id(c), r);
     }
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR)
     {
@@ -1109,10 +1462,18 @@ HRESULT IDXGISwapChain::Present(UINT sync_interval, UINT flags)
         sc->recreate_surface(); // this frame is not shown
     else if (r != VK_SUCCESS)
         fail("vkQueuePresentKHR: %s (%d)%s", result_name(r), int(r), result_hint(r));
+    if (xr_cpu::vk.active && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR))
+    {
+        if (sc->pacer)
+            ++xr_cpu::vk.queued; // asynchronous result not yet known
+        else
+            ++xr_cpu::vk.shown;
+    }
     shot.write(sc);
     frame_stats(sc, impl(static_cast<Device *>(sc->device)->immediate));
     ++sc->presents;
     c.next_frame();
+    cpu_receipts(c);
     // r_low_latency: hold the next frame (and so its input) until the GPU caught up, instead of letting
     // the CPU queue up to kFramesInFlight frames that each add a GPU frame of delay
     const uint64_t this_frame = c.timeline_value;
@@ -1126,8 +1487,11 @@ HRESULT IDXGISwapChain::Present(UINT sync_interval, UINT flags)
             wi.pSemaphores = &c.timeline;
             wi.pValues = &until;
             const auto t0 = std::chrono::steady_clock::now();
+            XR_CPU_SCOPE(latency);
             XRVK_CHECK(vkWaitSemaphores(c.device, &wi, UINT64_MAX));
-            c.wait_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            const double waited = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            c.wait_ms += waited;
+            cpu_receipts(c, false, true);
         }
     }
     g_prev_frame_value = this_frame;

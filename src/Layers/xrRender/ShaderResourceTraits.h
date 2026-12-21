@@ -1,4 +1,5 @@
 #pragma once
+#include "../../xrCore/ShaderSet.h"
 
 #ifdef USE_DX11
 
@@ -123,10 +124,12 @@ inline T* CResourceManager::CreateShader(const char* name)
 		// Open file
 		string_path cname;
 		strconcat(sizeof(cname), cname, ::Render->getShaderPath(),/*name*/shName, ShaderTypeTraits<T>::GetShaderExt());
+		// the realistic shader set first (xrCore/ShaderSet.h), cname stays the gamedata path for messages
+		IReader* const shader_set_file = ShaderSet::open(cname);
 		FS.update_path(cname, "$game_shaders$", cname);
 
 		// duplicate and zero-terminate
-		IReader* file = FS.r_open(cname);
+		IReader* file = shader_set_file ? shader_set_file : FS.r_open(cname);
 		R_ASSERT2(file, cname);
 
 		// Select target

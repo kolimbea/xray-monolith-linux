@@ -129,6 +129,20 @@ protected:
 	u32 CurrentFrame;
 	Fmatrix	Matrix_Prev;
 	Fmatrix Matrix_Temp;
+	void ResetMotionHistory();
+
+	// T-0092 XR_BONES_BULK (CSkeletonX::_Render): BonesRev changes whenever any bone's mRenderTransform or
+	// mRenderTransform_prev may have changed (Bone_Calculate, bone hide, CopyBonesFrom, Spawn, instance
+	// (re)creation, the motion-vector history advance). The packed float4 rows (3 per bone, the exact bytes the
+	// per-bone set_ca path writes) are valid while BonesPackRev == BonesRev and BonesPackFrame == Device.dwFrame;
+	// BonesPackCount / BonesPackPrevCount are the bones packed so far (children extend it on demand).
+	u32 BonesRev = 0;
+	u32 BonesPackRev = 0;
+	u32 BonesPackFrame = u32(-1);
+	u32 BonesPackCount = 0;
+	u32 BonesPackPrevCount = 0;
+	xr_vector<Fvector4> BonesPack;
+	xr_vector<Fvector4> BonesPackPrev;
 
 	// Globals
 	CInifile* pUserData;

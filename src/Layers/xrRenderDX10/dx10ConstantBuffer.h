@@ -25,13 +25,24 @@ public:
 	//	Array buffer member
 	void seta(R_constant* C, R_constant_load& L, u32 e, const Fmatrix& A);
 	void seta(R_constant* C, R_constant_load& L, u32 e, const Fvector4& A);
+	//	T-0092: float4 array rows [first, first + rows) in one Write, the same bytes as rows seta(e) calls
+	void seta_rows(R_constant* C, R_constant_load& L, u32 first, const Fvector4* src, u32 rows);
 	//	Raw bytes over the declared size, the tail past the data is zeroed
 	void set_bytes(R_constant_load& L, const void* data, u32 bytes);
 
 	void* AccessDirect(R_constant_load& L, u32 DataSize);
 
+	// XR_CB_DEDUP=1: writers compare with the CPU shadow and only mark the buffer changed when the bytes differ
+	// (with XR_VK_AB only in variant B windows). s_dedup is the gate of the current frame, refreshed by DedupFrame
+	// from R_constants::flush_cache once per frame. Render thread only (the single RCache).
+	static bool s_dedup;
+	static u32 s_dedup_frame;
+	static void DedupFrame();
+
 private:
-	Fvector4* Access(u16 offset);
+	void Write(u32 offset, const void* src, u32 size);
+
+	static u32 s_writes, s_skipped, s_uploads, s_would;
 
 private:
 	shared_str m_strBufferName;
@@ -46,6 +57,7 @@ private:
 	u32 m_uiBufferSize; //	Cache buffer size for debug validation
 	void* m_pBufferData;
 	bool m_bChanged;
+	bool m_bTouched = false; // written (changed or not) since the last Flush while dedup was on: counter only
 
 	static const u32 lineSize = sizeof(Fvector4);
 

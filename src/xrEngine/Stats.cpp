@@ -432,6 +432,23 @@ void CStats::Show()
 		pFont->OutSet(10, 10);
 		pFont->OutNext("FPS %.0f  frame %.2f ms  max %.2f ms", o.frame_ms > 0 ? 1000.f / o.frame_ms : 0.f, o.frame_ms, o.p99_ms);
 		pFont->OutNext("GPU %.2f ms  VRAM %u/%u MB  Lua %u MB", o.gpu_ms, o.vram_used_mb, o.vram_budget_mb, o.lua_mb);
+#ifdef __linux__
+		const auto& c = xr_cpu::completed;
+		if (xr_cpu::mode && c.frames)
+		{
+			const double n = c.frames;
+			pFont->OutNext("CPU main %.2f  slot %.2f ms  shown %u queued %u missed %u bad %u",
+				c.main_ms/n, c.slot_ms/n, c.shown, c.queued, c.missed, c.invalid);
+			if (xr_cpu::mode == 1)
+			{
+				pFont->OutNext("Path %.2f  join %.2f  overlap %.2f  TBB %u busy %.2f wait %.2f ms",
+					c.critical_ms/n, c.join_ms/n, c.overlap_ms/n, c.workers, c.worker_ms/n, c.worker_wait_ms/n);
+				pFont->OutNext("CPU ms P %.2f  V %.2f  K %.2f  G %.2f  GC %.2f",
+					c.task_ms[xr_cpu::P]/n, c.task_ms[xr_cpu::V]/n, c.task_ms[xr_cpu::K]/n,
+					c.task_ms[xr_cpu::G]/n, c.task_ms[xr_cpu::GC]/n);
+			}
+		}
+#endif
 		pFont->OnRender();
 	}
 

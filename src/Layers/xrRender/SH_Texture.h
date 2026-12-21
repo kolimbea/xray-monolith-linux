@@ -105,6 +105,14 @@ public: //	Public class members (must be encapsulated furthur)
     u32 dwLastUsedFrame = 0; // frame index of last Apply() call — used for eviction
     // Set by owners that copy the surface instead of applying it, eviction skips these
     bool bNoEvict = false;
+#if defined(USE_DX11)
+    // XR_TEX_STREAM (CTextureStreamer): the surface holds only some mips; get_Width/get_Height report the full size
+    bool bStreamed = false;
+    u32 m_streamW = 0, m_streamH = 0;
+    // streamer swaps (references handed over; partial: still streamed, keep the reported full size)
+    void SwapStreamedSurface(ID3DBaseTexture* newSurf, ID3DShaderResourceView* newSrv, u32 newMemBytes, bool partial);
+    void SwapStreamedView(ID3DShaderResourceView* newSrv);
+#endif
 
 	xr_delegate<void(u32)> bind;
 

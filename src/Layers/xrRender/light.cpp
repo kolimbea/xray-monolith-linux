@@ -5,6 +5,9 @@
 #include "../../xrEngine/IGame_Level.h"
 
 extern int ps_r2_shadow_omnipart_vischeck;
+#if defined(USE_VK)
+void light_smap_cache_forget(light* L); // lights_render.cpp
+#endif
 
 light::light()
 {
@@ -65,6 +68,9 @@ light::~light()
 	m_parent = nullptr;
 #if (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4)
 	RImplementation.v_all_lights.erase(this);
+#if defined(USE_VK)
+	light_smap_cache_forget(this);
+#endif
 	for (int f = 0; f < 6; f++) xr_delete(omnipart[f]);
 	_RELEASE(vis.Q);
 #endif // (RENDER==R_R2) || (RENDER==R_R3) || (RENDER==R_R4)

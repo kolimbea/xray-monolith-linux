@@ -245,22 +245,28 @@ ISpatial_DB::~ISpatial_DB()
 	// Startup deletes the spatial databases before the game, the renderer's lights and particle instances are
 	// destroyed. Those destructors still unregister; detached here, they skip the freed database instead of
 	// locking its lock (abort) or walking its nodes (SIGSEGV) on exit.
+	// Every live node, the root included, is listed in `nodes` exactly once (_node_create/_node_destroy keep it in
+	// sync), so each is deleted here once. Going through _node_destroy for the root alone and pop_back for the rest
+	// leaked every non-root node and the references their items held.
 	for (ISpatial_NODE* N : nodes)
+	{
 		for (ISpatialShared& S : N->items)
 			if (S)
 			{
 				S->spatial.node_ptr = nullptr;
 				S->spatial.sector = nullptr;
 			}
-	if (m_root)
-	{
-		_node_destroy(m_root);
+		// Drops the database's reference. If it was the last one, ~ISpatial runs Unregister, which sees the
+		// cleared node_ptr and does nothing.
+		N->items.clear();
 	}
-
-	while (!nodes.empty())
-	{
-		nodes.pop_back();
-	}
+	for (ISpatial_NODE*& N : nodes)
+		xr_delete(N);
+	nodes.clear();
+	m_root = nullptr;
+	rt_insert_object = nullptr;
+	stat_nodes = 0;
+	stat_objects = 0;
 }
 
 void ISpatial_DB::initialize(Fbox& BB)

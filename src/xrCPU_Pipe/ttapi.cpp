@@ -117,6 +117,8 @@ void SetThreadName(DWORD dwThreadID, LPCSTR szThreadName)
 }
 #endif
 
+static VOID ttapi_Release(DWORD started);
+
 DWORD ttapi_Init(_processor_info* ID)
 {
 	if (ttapi_initialized)
@@ -149,10 +151,13 @@ DWORD ttapi_Init(_processor_info* ID)
 	// Helper threads count
 	ttapi_threads_count = ttapi_workers_count - 1;
 
-	if ((ttapi_threads_handles = (LPHANDLE)malloc(sizeof(HANDLE) * ttapi_threads_count)) == NULL)
+	ttapi_threads_handles = (LPHANDLE)malloc(sizeof(HANDLE) * ttapi_threads_count);
+	ttapi_worker_params = (PTTAPI_WORKER_PARAMS)malloc(sizeof(TTAPI_WORKER_PARAMS) * ttapi_workers_count);
+	if (ttapi_threads_handles == NULL || ttapi_worker_params == NULL)
+	{
+		ttapi_Release(0);
 		return 0;
-	if ((ttapi_worker_params = (PTTAPI_WORKER_PARAMS)malloc(sizeof(TTAPI_WORKER_PARAMS) * ttapi_workers_count)) == NULL)
-		return 0;
+	}
 
 	// Clear params
 	memset(ttapi_worker_params, 0, sizeof(TTAPI_WORKER_PARAMS) * ttapi_workers_count);
@@ -177,7 +182,12 @@ DWORD ttapi_Init(_processor_info* ID)
 		);
 
 		if (ttapi_threads_handles[i] == NULL)
+		{
+			// Without the rollback the earlier helpers kept spinning and ttapi_GetWorkersCount still reported the
+			// full pool, so the threaded skinning path was bound to slots that had no thread behind them.
+			ttapi_Release(i);
 			return 0;
+		}
 
 		// Modern Thread Naming (Windows 10 Build 1607+)
 		// Falls back gracefully on older windows if not available, 
@@ -249,20 +259,26 @@ VOID ttapi_RunAllWorkers()
 	ttapi_assigned_workers = 0;
 }
 
-VOID ttapi_Done()
+// Stops the first `started` helper threads, closes their handles and frees the pool. Used by ttapi_Done and by
+// ttapi_Init when it fails part way, so a failed Init leaves no running thread and reports zero workers.
+static VOID ttapi_Release(DWORD started)
 {
-	if (! ttapi_initialized)
-		return;
-
 	// Asking helper threads to terminate
-	for (DWORD i = 0; i < ttapi_threads_count; i++)
+	for (DWORD i = 0; i < started; i++)
 	{
 		ttapi_worker_params[i].lpWorkerFunc = NULL;
 		_InterlockedExchange(&ttapi_worker_params[i].vlFlag, 0);
 	}
 
-	// Waiting threads for completion
-	WaitForMultipleObjects(ttapi_threads_count, ttapi_threads_handles, TRUE, INFINITE);
+	// Waiting for each thread, then releasing its handle (Windows: kernel handle; Linux shim: pthread join state and
+	// the Handle allocation). One wait per handle also avoids the MAXIMUM_WAIT_OBJECTS (64) limit of
+	// WaitForMultipleObjects on CPUs with more than 65 hardware threads.
+	for (DWORD i = 0; i < started; i++)
+	{
+		WaitForSingleObject(ttapi_threads_handles[i], INFINITE);
+		CloseHandle(ttapi_threads_handles[i]);
+		ttapi_threads_handles[i] = NULL;
+	}
 
 	// Freeing resources
 	free(ttapi_threads_handles);
@@ -275,4 +291,12 @@ VOID ttapi_Done()
 	ttapi_assigned_workers = 0;
 
 	ttapi_initialized = FALSE;
+}
+
+VOID ttapi_Done()
+{
+	if (! ttapi_initialized)
+		return;
+
+	ttapi_Release(ttapi_threads_count);
 }

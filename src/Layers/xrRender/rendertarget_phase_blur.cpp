@@ -205,6 +205,16 @@ void CRenderTarget::phase_ssfx_ssr()
 	p0.set(0.0f, 0.0f);
 	p1.set(1.0f, 1.0f);
 
+	// Under MSAA the gloss and SSR passes read single-sample resolves of the multisampled motion
+	// vector and previous-position targets (see CBlender_ssfx_ssr). rt_ssfx_prevPos still holds the
+	// previous frame here: phase_combine copies rt_Position into it after this phase.
+	if (rt_ssfx_motion_vectors_r && rt_ssfx_prevPos_r)
+	{
+		HW.pContext->ResolveSubresource(rt_ssfx_motion_vectors_r->pTexture->surface_peek(), 0,
+			rt_ssfx_motion_vectors->pTexture->surface_peek(), 0, DXGI_FORMAT_R16G16B16A16_FLOAT);
+		HW.pContext->ResolveSubresource(rt_ssfx_prevPos_r->pTexture->surface_peek(), 0,
+			rt_ssfx_prevPos->pTexture->surface_peek(), 0, DXGI_FORMAT_R16G16B16A16_FLOAT);
+	}
 
 	// GLOSS /////////////////////////////////////////////////////////////////
 	u_setrt(rt_ssfx_temp3, 0, 0, HW.pBaseZB);

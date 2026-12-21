@@ -1531,7 +1531,17 @@ void CAI_Stalker::aim_target(Fvector& result, const CGameObject* object)
 BOOL CAI_Stalker::AlwaysTheCrow()
 {
 	VERIFY(character_physics_support ());
-	return (character_physics_support()->interactive_motion());
+	if (character_physics_support()->interactive_motion())
+		return TRUE;
+
+	// NG 1.0.4: keep actively moving stalkers (e.g. companions running long detours out of view)
+	// in the crow list so they don't drop to shedule_Update cadence beyond CROW_RADIUS (30m).
+	if (g_Alive() && movement().enabled() && !movement().path_completed())
+	{
+		if (Position().distance_to_sqr(Device.vCameraPosition) < 200.f * 200.f)
+			return TRUE;
+	}
+	return FALSE;
 }
 
 smart_cover::cover const* CAI_Stalker::get_current_smart_cover()

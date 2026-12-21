@@ -191,6 +191,7 @@ void CKinematics::Bone_Calculate(CBoneData* bd, Fmatrix* parent)
 {
 	u16 SelfID = bd->GetSelfID();
 	CBoneInstance& BONE_INST = LL_GetBoneInstance(SelfID);
+	++BonesRev; // T-0092: mRenderTransform rewritten (also reached from IK / HUD legs callers outside CalculateBones)
 	CLBone(bd, BONE_INST, parent, u8(-1));
 	// Calculate children
 	for (CBoneData* bd : bd->children)

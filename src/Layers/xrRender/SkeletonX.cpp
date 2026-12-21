@@ -23,6 +23,91 @@
 shared_str s_bones_array_const;
 shared_str s_bones_array_prev_const;
 
+#ifdef USE_DX11
+extern int ps_r__skin_mv_history_legacy; // xrRender_console.cpp
+#endif
+
+#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_VK)
+#include "../xrRenderVK/vkCore.h"
+#include "ab_select.h"
+#endif
+
+// T-0092 XR_BONES_BULK=1 (with XR_VK_AB only in variant B windows): a hardware-skinned child sends its bone rows
+// (and the motion-vector history rows) as one contiguous write per constant instead of three set_ca per bone, from
+// rows packed once per skeleton and reused by its other children and later passes (see CKinematics::BonesRev).
+// Render thread only (the single RCache), so the counters are plain integers.
+namespace
+{
+u32 s_bb_draws = 0, s_bb_rows = 0, s_bb_packs = 0, s_bb_reused = 0;
+
+bool bones_bulk_on()
+{
+	static u32 frame = u32(-1);
+	static bool on = false;
+	if (frame == Device.dwFrame)
+		return on;
+	frame = Device.dwFrame;
+	static const bool env = [] {
+		const char* v = getenv("XR_BONES_BULK");
+		return v && *v && *v != '0';
+	}();
+	if (!env)
+		return false;
+	// `on` still holds the previous (completed) frame: count the frames that ran the bulk path
+	static u32 frames = 0;
+	if (on && ++frames >= 600)
+	{
+		const double n = frames;
+		Msg("* bones bulk: draws %.0f/frame, rows %.0f/frame, packs %.0f/frame (reused %.1f%%)", s_bb_draws / n,
+		    s_bb_rows / n, s_bb_packs / n, s_bb_draws ? 100.0 * s_bb_reused / s_bb_draws : 0.0);
+		frames = 0;
+		s_bb_draws = s_bb_rows = s_bb_packs = s_bb_reused = 0;
+	}
+	on = true;
+#if defined(USE_VK)
+	if (xrvk::ab_old_path("bones_bulk"))
+		on = false;
+#endif
+	return on;
+}
+
+// float4 rows the array constant holds in every buffer it is bound to; 0 = not a float array of float4 (the caller
+// keeps the per-bone path). Each constant table owns its R_constant objects and dsgraph draws are sorted by shader,
+// so one remembered constant per role (0 current, 1 previous bones) validates once per run of a constant table.
+u32 bones_const_rows(R_constant* C, u32 role)
+{
+	struct Slot
+	{
+		R_constant* c;
+		u32 dest, index, size, rows;
+	};
+	static Slot slots[2] = {};
+	Slot& s = slots[role];
+	if (s.c == C && s.dest == u32(C->destination) && s.index == u32(C->vs.index) && s.size == u32(C->vs.size))
+		return s.rows;
+
+	u32 rows = RC_float == C->type ? u32(-1) : 0;
+	auto check = [&](u32 bit, const R_constant_load& L) {
+		if (C->destination & bit)
+			rows = RC_1x4 == L.cls ? _min(rows, u32(L.size) / u32(sizeof(Fvector4))) : 0;
+	};
+	check(RC_dest_pixel, C->ps);
+	check(RC_dest_vertex, C->vs);
+	check(RC_dest_geometry, C->gs);
+#ifdef USE_DX11
+	check(RC_dest_hull, C->hs);
+	check(RC_dest_domain, C->ds);
+	check(RC_dest_compute, C->cs);
+#endif
+	if (rows == u32(-1))
+		rows = 0;
+	s = {C, u32(C->destination), u32(C->vs.index), u32(C->vs.size), rows};
+	return rows;
+}
+} // namespace
+#endif
+
 //////////////////////////////////////////////////////////////////////
 // Body Part
 //////////////////////////////////////////////////////////////////////
@@ -64,22 +149,32 @@ void CSkeletonX::_Render(ref_geom& hGeom, u32 vCount, u32 iOffset, u32 pCount)
 #ifdef USE_DX11 //
 	if (RImplementation.o.ssfx_motionvectors)
 	{
-		if (Device.dwFrame > Parent->CurrentFrame)
+		// The previous-frame transforms (Matrix_Prev, mRenderTransform_prev) advance once per game frame, keyed on
+		// Core.dwFrame like the rigid dynamics (r__dsgraph_render.cpp set_dynamic_world_prev). r__true_pip renders
+		// the scope pass at Device.dwFrame N and the main view at N+1 within one game frame, so with the render
+		// counter a skeleton drawn in both (in view or in a shadow map) read the scope pass's transforms of the same
+		// frame as "previous" in the main view: zero object motion and a temporal trail under DLSS/FSR/TAA.
+		CKinematics& K = *Parent;
+		const Fmatrix& world = RCache.xforms.m_w;
+		const bool legacy = ps_r__skin_mv_history_legacy != 0;
+		const u32 frame = legacy ? Device.dwFrame : Core.dwFrame;
+		if (legacy ? frame > K.CurrentFrame : frame != K.CurrentFrame)
 		{
-			// Save current frame
-			Parent->CurrentFrame = Device.dwFrame;
-
-			// Save prev m_W and save current m_W for the next frame
-			Parent->Matrix_Prev.set(Parent->Matrix_Temp);
-			Parent->Matrix_Temp.set(RCache.xforms.m_w);
-
-			// Save bone matrix to use in the next frame
-			for (u16 b = 0; b < Parent->LL_BoneCount(); b++)
+			// The saved transforms are last frame's only if the skeleton was drawn on the previous game frame.
+			// Otherwise (first draw, hidden for a while, switched from the legacy key whose counter runs ahead,
+			// CurrentFrame never set by the constructor) there is no usable history: assume no object motion rather
+			// than read stale or uninitialized matrices. The legacy key keeps whatever history there is.
+			const bool continuous = legacy || K.CurrentFrame + 1 == frame;
+			K.CurrentFrame = frame;
+			K.Matrix_Prev.set(continuous ? K.Matrix_Temp : world);
+			K.Matrix_Temp.set(world);
+			for (u16 b = 0; b < K.LL_BoneCount(); b++)
 			{
-				CBoneInstance& Bone = Parent->LL_GetBoneInstance(b);
-				Bone.mRenderTransform_prev.set(Bone.mRenderTransform_temp);
+				CBoneInstance& Bone = K.LL_GetBoneInstance(b);
+				Bone.mRenderTransform_prev.set(continuous ? Bone.mRenderTransform_temp : Bone.mRenderTransform);
 				Bone.mRenderTransform_temp.set(Bone.mRenderTransform);
 			}
+			K.BonesPackPrevCount = 0; // T-0092: mRenderTransform_prev changed, repack the history rows
 		}
 
 		// Build previous WV & WVP
@@ -129,6 +224,68 @@ void CSkeletonX::_Render(ref_geom& hGeom, u32 vCount, u32 iOffset, u32 pCount)
 			R_constant* array = RCache.get_c(s_bones_array_const);
 			R_constant* array_prev = RImplementation.phase == RImplementation.PHASE_NORMAL ? RCache.get_c(s_bones_array_prev_const) : array;
 
+			bool sent = false;
+#if defined(USE_DX10) || defined(USE_DX11)
+			if (array && bones_bulk_on())
+			{
+				PROF_EVENT("SEND_MATRICES_BULK", PROF_CAT(Rendering));
+				CKinematics& K = *Parent;
+				const u32 count = RMS_bonecount;
+				const u32 rows = count * 3;
+#ifdef USE_DX11
+				const bool want_prev = RImplementation.phase == RImplementation.PHASE_NORMAL &&
+					RImplementation.o.ssfx_motionvectors && array_prev;
+#else
+				const bool want_prev = false;
+#endif
+				// a constant smaller than the rows (or not a float4 array) keeps the per-bone path and its behaviour
+				if (rows <= bones_const_rows(array, 0) && (!want_prev || rows <= bones_const_rows(array_prev, 1)))
+				{
+					// the packed rows are this skeleton's for this pose revision and this frame only
+					if (K.BonesPackRev != K.BonesRev || K.BonesPackFrame != Device.dwFrame)
+					{
+						K.BonesPackRev = K.BonesRev;
+						K.BonesPackFrame = Device.dwFrame;
+						K.BonesPackCount = 0;
+						K.BonesPackPrevCount = 0;
+					}
+					// rows of bone b are 3b..3b+2, the same values set_ca(id + 0..2) writes below
+					auto pack = [&K](xr_vector<Fvector4>& dst, u32& have, u32 need, bool prev) -> bool
+					{
+						if (need <= have)
+							return false;
+						if (dst.size() < need * 3)
+							dst.resize(need * 3);
+						for (u32 b = have; b < need; ++b)
+						{
+							const CBoneInstance& B = K.LL_GetBoneInstance(u16(b));
+							const Fmatrix& M = prev ? B.mRenderTransform_prev : B.mRenderTransform;
+							Fvector4* r = &dst[b * 3];
+							r[0].set(M._11, M._21, M._31, M._41);
+							r[1].set(M._12, M._22, M._32, M._42);
+							r[2].set(M._13, M._23, M._33, M._43);
+						}
+						have = need;
+						return true;
+					};
+					bool packed = pack(K.BonesPack, K.BonesPackCount, count, false);
+					RCache.set_ca_rows(array, 0, K.BonesPack.data(), rows);
+					u32 sent_rows = rows;
+					if (want_prev)
+					{
+						packed |= pack(K.BonesPackPrev, K.BonesPackPrevCount, count, true);
+						RCache.set_ca_rows(array_prev, 0, K.BonesPackPrev.data(), rows);
+						sent_rows += rows;
+					}
+					++s_bb_draws;
+					s_bb_rows += sent_rows;
+					++(packed ? s_bb_packs : s_bb_reused);
+					sent = true;
+				}
+			}
+#endif
+
+			if (!sent)
 			{
 				PROF_EVENT("SEND_MATRICES", PROF_CAT(Rendering));
 				u32 count = RMS_bonecount;

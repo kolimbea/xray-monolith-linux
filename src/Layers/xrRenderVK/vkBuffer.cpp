@@ -113,11 +113,13 @@ namespace xrvk
                 const Slice s = c->heap->alloc(d.ByteWidth);
                 memcpy(s.ptr, data, d.ByteWidth);
                 {
+                    // released under the same lock as the copy is recorded: the copy goes with the submission
+                    // recording_value() names only while Core::submit cannot take the upload buffer in between
                     std::lock_guard<std::mutex> g(c->upload_lock);
                     VkBufferCopy r{s.offset, 0, d.ByteWidth};
                     vkCmdCopyBuffer(c->upload_cmd(), s.buffer, b->buffer, 1, &r);
+                    c->heap->release(s, c->recording_value());
                 }
-                c->heap->release(s, c->recording_value());
             }
             return b;
         }

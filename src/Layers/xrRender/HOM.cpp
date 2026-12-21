@@ -15,6 +15,16 @@ float psOSSR = .001f;
 
 void __stdcall CHOM::MT_RENDER()
 {
+	Build(false);
+}
+
+void __stdcall CHOM::MT_RENDER_FRAME_START()
+{
+	Build(true);
+}
+
+void CHOM::Build(bool frame_start_view)
+{
 	PROF_EVENT("Render HOM", PROF_CAT(Visibility));
 
 	xrCriticalSectionGuard guard(m_mt_render_guard);
@@ -29,8 +39,26 @@ void __stdcall CHOM::MT_RENDER()
 
 	if (MT_frame_rendered.load(std::memory_order_acquire) != current_frame)
 	{
+		// One read of the view for every build input. The parallel task runs beside the render thread, which may
+		// swap the camera for the true PiP scope pass, so it reads the frame-start copies the device writes before
+		// starting it (device.cpp, "Matrices"); they equal the live camera unless a swap overlaps the task.
+		m_build.frame = current_frame;
+		if (frame_start_view)
+		{
+			m_build.full = Device.mFullTransform_saved;
+			m_build.view = Device.mView_saved;
+			m_build.project = Device.mProject_saved;
+			m_build.pos = Device.vCameraPosition_saved;
+		}
+		else
+		{
+			m_build.full = Device.mFullTransform;
+			m_build.view = Device.mView;
+			m_build.project = Device.mProject;
+			m_build.pos = Device.vCameraPosition;
+		}
 		CFrustum ViewBase;
-		ViewBase.CreateFromMatrix(Device.mFullTransform, FRUSTUM_P_LRTB + FRUSTUM_P_FAR);
+		ViewBase.CreateFromMatrix(m_build.full, FRUSTUM_P_LRTB + FRUSTUM_P_FAR);
 		Enable();
 		Render(ViewBase);
 	}
@@ -46,6 +74,23 @@ CHOM::CHOM()
 	m_pModel = 0;
 	m_pTris = 0;
     MT_frame_rendered.store(0, std::memory_order_relaxed);
+	m_build.frame = u32(-1);
+	m_build.full.identity();
+	m_build.view.identity();
+	m_build.project.identity();
+	m_build.pos.set(0, 0, 0);
+	for (hom_view& V : m_views)
+		V = m_build;
+	m_raster_frame = u32(-1);
+	m_arm_frame = u32(-1);
+	m_arm_state = arm_no_raster;
+	m_arm_scope = false;
+	m_arm_view = m_build;
+	m_arm_xform_01.identity();
+	for (hom_view& V : m_arm_views)
+		V = m_build;
+	// m_arm_raster: level 0 is filled by retest_arm before any use
+	retest_reset();
 #ifdef DEBUG
 	Device.seqRender.Add(this,REG_PRIORITY_LOW-1000);
 #endif
@@ -141,7 +186,7 @@ void CHOM::Load()
 	if (ps_r2_ls_flags.test(R2FLAG_EXP_MT_CALC))
 	{
 		// MT-HOM (@front)
-		Device.seqParallelRender.push_back(xr_make_delegate(this, &CHOM::MT_RENDER));
+		Device.seqParallelRender.push_back(xr_make_delegate(this, &CHOM::MT_RENDER_FRAME_START));
 	}
 }
 
@@ -151,7 +196,7 @@ void CHOM::Unload()
 	xr_free(m_pTris);
 	bEnabled = FALSE;
 
-	auto I = std::find(Device.seqParallelRender.begin(), Device.seqParallelRender.end(), xr_make_delegate(this, &CHOM::MT_RENDER));
+	auto I = std::find(Device.seqParallelRender.begin(), Device.seqParallelRender.end(), xr_make_delegate(this, &CHOM::MT_RENDER_FRAME_START));
 	if (I != Device.seqParallelRender.end())
 		Device.seqParallelRender.erase(I);
 }
@@ -200,8 +245,10 @@ void CHOM::Render_DB(CFrustum& base)
 		0.0f, 0.0f, 1.0f, 0.0f,
 		1.f / 2.f + 0 + 0, 1.f / 2.f + 0 + 0, 0.0f, 1.0f
 	};
-	m_xform.mul(m_viewport, Device.mFullTransform);
-	m_xform_01.mul(m_viewport_01, Device.mFullTransform);
+	// every view input comes from the snapshot Build took (it built the query frustum from it as well)
+	m_xform.mul(m_viewport, m_build.full);
+	m_xform_01.mul(m_viewport_01, m_build.full);
+	m_views[m_build.frame & (hom_view_history - 1)] = m_build;
 
 	// Query DB
 	xrc.frustum_options(0);
@@ -212,13 +259,13 @@ void CHOM::Render_DB(CFrustum& base)
 	CDB::RESULT* it = xrc.r_begin();
 	CDB::RESULT* end = xrc.r_end();
 
-	Fvector COP = Device.vCameraPosition;
+	Fvector COP = m_build.pos;
 	end = std::remove_if(it, end, pred_fb(m_pTris));
 	std::sort(it, end, pred_fb(m_pTris, COP));
 
 	// Build frustum with near plane only
 	CFrustum clip;
-	clip.CreateFromMatrix(Device.mFullTransform,FRUSTUM_P_NEAR);
+	clip.CreateFromMatrix(m_build.full,FRUSTUM_P_NEAR);
 	sPoly src, dst;
 	u32 _frame = Device.dwFrame;
 #ifdef DEBUG
@@ -282,9 +329,11 @@ void CHOM::Render(CFrustum& base)
 	PROF_EVENT("CHOM::Render", PROF_CAT(Visibility));
 
 	Device.Statistic->RenderCALC_HOM.Begin();
+	// runs under m_mt_render_guard (only Build calls Render)
 	Raster.clear();
 	Render_DB(base);
 	Raster.propagade();
+	m_raster_frame = m_build.frame;
 	MT_frame_rendered.store(Device.dwFrame, std::memory_order_release);
 	Device.Statistic->RenderCALC_HOM.End();
 }
@@ -317,7 +366,8 @@ ICF BOOL xform_b1(Fvector2& min, Fvector2& max, float& minz, Fmatrix& X, float _
 	return FALSE;
 }
 
-IC BOOL _visible(Fbox& B, Fmatrix& m_xform_01)
+// R: the shared raster, or the copy r__hom_static_retest tests against (occRasterizer::test reads level 0 only)
+IC BOOL _visible(Fbox& B, Fmatrix& m_xform_01, occRasterizer& R = Raster)
 {
 	// Find min/max points of xformed-box
 	Fvector2 min, max;
@@ -330,7 +380,7 @@ IC BOOL _visible(Fbox& B, Fmatrix& m_xform_01)
 	if (xform_b1(min, max, z, m_xform_01, B.min.x, B.max.y, B.max.z)) return TRUE;
 	if (xform_b1(min, max, z, m_xform_01, B.max.x, B.max.y, B.max.z)) return TRUE;
 	if (xform_b1(min, max, z, m_xform_01, B.max.x, B.max.y, B.min.z)) return TRUE;
-	return Raster.test(min.x, min.y, max.x, max.y, z);
+	return R.test(min.x, min.y, max.x, max.y, z);
 }
 
 BOOL CHOM::visible(Fbox3& B)
@@ -385,6 +435,132 @@ BOOL CHOM::visible(vis_data& vis)
 	Device.Statistic->RenderCALC_HOM.End	();
 #endif
 
+	return result;
+}
+
+extern int ps_r__hom_static_retest;
+
+// Decides once per view, on the traversing render thread, whether this view may be retested, and copies what the
+// retests read (level-0 depth, box transform, view history) under the guard, so the per-visual tests read only
+// this thread's data and never a raster a build is writing. Valid only when the last completed build is for this
+// frame number and its view snapshot is bit-identical to this thread's live view (view, projection, their product,
+// eye). Otherwise, e.g. the true PiP scope pass reusing the raster built for the main view, a main menu frame
+// marked rendered without a build, or a projection changed after the build (jitter), nothing is retested.
+void CHOM::retest_arm(retest_counts& C)
+{
+	const u32 frame = Device.dwFrame;
+	m_arm_frame = frame;
+	m_arm_state = arm_no_raster;
+	{
+		xrCriticalSectionGuard guard(m_mt_render_guard);
+		const hom_view& V = m_views[frame & (hom_view_history - 1)];
+		if (bEnabled && m_raster_frame == frame && MT_frame_rendered.load(std::memory_order_relaxed) == frame &&
+			V.frame == frame)
+		{
+			m_arm_state = arm_other_view;
+			if (0 == memcmp(&V.full, &Device.mFullTransform, sizeof(Fmatrix)) &&
+				0 == memcmp(&V.view, &Device.mView, sizeof(Fmatrix)) &&
+				0 == memcmp(&V.project, &Device.mProject, sizeof(Fmatrix)) &&
+				0 == memcmp(&V.pos, &Device.vCameraPosition, sizeof(Fvector)))
+			{
+				m_arm_state = arm_valid;
+				m_arm_view = V;
+				m_arm_xform_01 = m_xform_01;
+				std::copy(std::begin(m_views), std::end(m_views), m_arm_views);
+				CopyMemory(m_arm_raster.get_depth_level(0), Raster.get_depth_level(0),
+					sizeof(occD) * occ_dim_0 * occ_dim_0);
+			}
+		}
+	}
+	++C.views[m_arm_state];
+}
+
+void CHOM::retest_reset()
+{
+	m_retest_start = u32(-1);
+	m_arm_frame = u32(-1);
+	ZeroMemory(m_retest, sizeof(m_retest));
+}
+
+// '[HOM] static retest' for every 600 elapsed engine frames (Core.dwFrame steps once per frame, while Device.dwFrame
+// also steps between the true PiP scope pass and the main view), frames without candidates included; main and
+// scope counts are reported apart. Checked before the current frame counts anything.
+void CHOM::retest_window()
+{
+	const u32 now = Core.dwFrame;
+	if (m_retest_start == u32(-1))
+	{
+		m_retest_start = now;
+		return;
+	}
+	if (now - m_retest_start < 600)
+		return;
+	const retest_counts& M = m_retest[0];
+	const retest_counts& S = m_retest[1];
+	Msg("* [HOM] static retest: engine frames %u..%u | main: views valid %u, other view %u, no raster %u, "
+		"deferred %u, skipped %u, retests %u, occluded %u | scope: views valid %u, other view %u, no raster %u, "
+		"deferred %u, skipped %u, retests %u, occluded %u",
+		m_retest_start, m_retest_start + 599, M.views[arm_valid], M.views[arm_other_view], M.views[arm_no_raster],
+		M.deferred, M.skipped, M.tests, M.occluded, S.views[arm_valid], S.views[arm_other_view],
+		S.views[arm_no_raster], S.deferred, S.skipped, S.tests, S.occluded);
+	ZeroMemory(m_retest, sizeof(m_retest));
+	m_retest_start += 600;
+	if (now - m_retest_start >= 600) // a long stretch without static traversal (menu, loading): restart here
+		m_retest_start = now;
+}
+
+BOOL CHOM::visible_static(vis_data& vis)
+{
+	if (!ps_r__hom_static_retest)
+	{
+		if (m_retest_start != u32(-1))
+			retest_reset();
+		return visible(vis);
+	}
+	retest_window();
+
+	// Scheduled tests run exactly as before (same delays, same ::Random draws)
+	if (Device.dwFrame >= vis.hom_frame || !bEnabled)
+		return visible(vis);
+
+	// Deferred "visible" result. The retest only reads: hom_frame/hom_tested stay as scheduled and a rejection
+	// holds for this view alone, so the scope pass and the main view never feed each other's decisions.
+	if (m_arm_frame != Device.dwFrame)
+	{
+		m_arm_scope = Device.m_SecondViewport.IsSVPFrame();
+		retest_arm(m_retest[m_arm_scope ? 1 : 0]);
+	}
+	retest_counts& C = m_retest[m_arm_scope ? 1 : 0];
+	++C.deferred;
+	if (m_arm_state != arm_valid)
+	{
+		++C.skipped;
+		return TRUE;
+	}
+
+	// Retest only when the camera moved, turned or zoomed since the raster that produced the deferred result. An
+	// unknown one (no build on that frame) counts as changed: the test itself is the stock conservative one.
+	const hom_view& now = m_arm_view;
+	const hom_view& then = m_arm_views[vis.hom_tested & (hom_view_history - 1)];
+	if (then.frame == vis.hom_tested)
+	{
+		constexpr float pos_eps_sqr = 0.1f * 0.1f; // metres
+		constexpr float dir_cos = 0.99985f; // ~1 degree
+		constexpr float proj_rel = 0.01f;
+		const bool moved = now.pos.distance_to_sqr(then.pos) > pos_eps_sqr;
+		// the view matrix's third column is the camera direction (Fmatrix::build_camera_dir)
+		const float dir_dot = now.view._13 * then.view._13 + now.view._23 * then.view._23 + now.view._33 * then.view._33;
+		const bool turned = dir_dot < dir_cos;
+		const bool zoomed = _abs(now.project._11 - then.project._11) > proj_rel * _abs(then.project._11) ||
+			_abs(now.project._22 - then.project._22) > proj_rel * _abs(then.project._22);
+		if (!moved && !turned && !zoomed)
+			return TRUE;
+	}
+
+	++C.tests;
+	const BOOL result = _visible(vis.box, m_arm_xform_01, m_arm_raster);
+	if (!result)
+		++C.occluded;
 	return result;
 }
 

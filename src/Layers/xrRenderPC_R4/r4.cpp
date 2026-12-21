@@ -22,6 +22,7 @@
 #include "../../xrCore/ShaderSourceCRC.h"
 
 #include "D3DX10Core.h"
+#include "../../xrCore/ShaderSet.h"
 
 CRender RImplementation;
 
@@ -203,6 +204,9 @@ extern ENGINE_API BOOL r2_sun_static;
 extern ENGINE_API BOOL r2_advanced_pp; //	advanced post process and effects
 //////////////////////////////////////////////////////////////////////////
 // Just two static storage
+extern u32 ps_r__shader_set;
+void xrn_debug_release();
+
 void CRender::create()
 {
 	Device.seqFrame.Add(this,REG_PRIORITY_HIGH + 0x12345678);
@@ -494,28 +498,38 @@ void CRender::create()
 		}
 	}
 
+	// the scene shader set is chosen before anything probes or compiles a shader
+	ShaderSet::set_active(ps_r__shader_set == 1);
+
 	// Check if SSS shaders exist
 	string_path fn;
-	o.ssfx_core = FS.exist(fn, "$game_shaders$", "r3\\screenspace_common", ".h") ? 1 : 0;
-	o.ssfx_rain = FS.exist(fn, "$game_shaders$", "r3\\effects_rain_splash", ".ps") ? 1 : 0;
-	o.ssfx_blood = FS.exist(fn, "$game_shaders$", "r3\\effects_wallmark_blood", ".ps") ? 1 : 0;
-	o.ssfx_branches = FS.exist(fn, "$game_shaders$", "r3\\deffer_tree_branch_aref_bump-hq", ".ps") ? 1 : 0;
-	o.ssfx_hud_raindrops = FS.exist(fn, "$game_shaders$", "r3\\deffer_base_hud_bump", ".ps") ? 1 : 0;
-	o.ssfx_ssr = FS.exist(fn, "$game_shaders$", "r3\\ssfx_ssr", ".ps") ? 1 : 0;
-	o.ssfx_terrain = FS.exist(fn, "$game_shaders$", "r3\\deffer_terrain_high_flat_d", ".ps") ? 1 : 0;
-	o.ssfx_volumetric = FS.exist(fn, "$game_shaders$", "r3\\ssfx_volumetric_blur", ".ps") ? 1 : 0;
-	o.ssfx_water = FS.exist(fn, "$game_shaders$", "r3\\ssfx_water", ".ps") ? 1 : 0;
-	o.ssfx_ao = FS.exist(fn, "$game_shaders$", "r3\\ssfx_ao", ".ps") ? 1 : 0;
-	o.ssfx_il = FS.exist(fn, "$game_shaders$", "r3\\ssfx_il", ".ps") ? 1 : 0;
-	o.ssfx_sss = FS.exist(fn, "$game_shaders$", "r3\\ssfx_sss", ".ps") ? 1 : 0;
+	// a pass is on when its file is in the active shader set or in gamedata (xrCore/ShaderSet.h)
+	auto ssfx_probe = [](string_path& out, LPCSTR name, LPCSTR ext) -> bool
+	{
+		string_path rel;
+		strconcat(sizeof(rel), rel, name, ext);
+		return ShaderSet::has(rel) || FS.exist(out, "$game_shaders$", name, ext);
+	};
+	o.ssfx_core = ssfx_probe(fn, "r3\\screenspace_common", ".h") ? 1 : 0;
+	o.ssfx_rain = ssfx_probe(fn, "r3\\effects_rain_splash", ".ps") ? 1 : 0;
+	o.ssfx_blood = ssfx_probe(fn, "r3\\effects_wallmark_blood", ".ps") ? 1 : 0;
+	o.ssfx_branches = ssfx_probe(fn, "r3\\deffer_tree_branch_aref_bump-hq", ".ps") ? 1 : 0;
+	o.ssfx_hud_raindrops = ssfx_probe(fn, "r3\\deffer_base_hud_bump", ".ps") ? 1 : 0;
+	o.ssfx_ssr = ssfx_probe(fn, "r3\\ssfx_ssr", ".ps") ? 1 : 0;
+	o.ssfx_terrain = ssfx_probe(fn, "r3\\deffer_terrain_high_flat_d", ".ps") ? 1 : 0;
+	o.ssfx_volumetric = ssfx_probe(fn, "r3\\ssfx_volumetric_blur", ".ps") ? 1 : 0;
+	o.ssfx_water = ssfx_probe(fn, "r3\\ssfx_water", ".ps") ? 1 : 0;
+	o.ssfx_ao = ssfx_probe(fn, "r3\\ssfx_ao", ".ps") ? 1 : 0;
+	o.ssfx_il = ssfx_probe(fn, "r3\\ssfx_il", ".ps") ? 1 : 0;
+	o.ssfx_sss = ssfx_probe(fn, "r3\\ssfx_sss", ".ps") ? 1 : 0;
 	// ssfx_special_pos.ps reads s_position as a plain Texture2D: with MSAA the pass stays off, s_pos_special reads $null
-	o.ssfx_special_pos = !o.dx10_msaa && FS.exist(fn, "$game_shaders$", "r3\\ssfx_special_pos", ".ps") ? 1 : 0;
-	o.ssfx_bloom = FS.exist(fn, "$game_shaders$", "r3\\ssfx_bloom", ".ps") ? 1 : 0;
-	o.ssfx_taa = FS.exist(fn, "$game_shaders$", "r3\\ssfx_taa", ".ps") ? 1 : 0;
-	o.ssfx_fog = FS.exist(fn, "$game_shaders$", "r3\\ssfx_fog_scattering", ".ps") ? 1 : 0;
-	o.ssfx_motionblur = FS.exist(fn, "$game_shaders$", "r3\\ssfx_motion_blur", ".ps") ? 1 : 0;
-	o.ssfx_motionvectors = FS.exist(fn, "$game_shaders$", "r3\\screenspace_mvectors", ".h") ? 1 : 0;
-	o.ssfx_glass = FS.exist(fn, "$game_shaders$", "r3\\ssfx_glass", ".ps") ? 1 : 0; 
+	o.ssfx_special_pos = !o.dx10_msaa && ssfx_probe(fn, "r3\\ssfx_special_pos", ".ps") ? 1 : 0;
+	o.ssfx_bloom = ssfx_probe(fn, "r3\\ssfx_bloom", ".ps") ? 1 : 0;
+	o.ssfx_taa = ssfx_probe(fn, "r3\\ssfx_taa", ".ps") ? 1 : 0;
+	o.ssfx_fog = ssfx_probe(fn, "r3\\ssfx_fog_scattering", ".ps") ? 1 : 0;
+	o.ssfx_motionblur = ssfx_probe(fn, "r3\\ssfx_motion_blur", ".ps") ? 1 : 0;
+	o.ssfx_motionvectors = ssfx_probe(fn, "r3\\screenspace_mvectors", ".h") ? 1 : 0;
+	o.ssfx_glass = ssfx_probe(fn, "r3\\ssfx_glass", ".ps") ? 1 : 0; 
 
 	Msg("- Supports SSS UPDATE 23");
 	Msg("- SSS CORE INSTALLED %i", o.ssfx_core);
@@ -571,6 +585,11 @@ void CRender::create()
 
 void scope_optics_release(); // r4_R_render.cpp
 
+void ssfx_terrain_heights_release();
+
+#if defined(USE_VK)
+void light_smap_cache_release(); // lights_render.cpp: the cached light shadow depth goes with the targets
+#endif
 void CRender::destroy()
 {
 	m_bMakeAsyncSS = false;
@@ -579,8 +598,13 @@ void CRender::destroy()
 
 	HWOCC.occq_destroy();
 	xr_delete(Models);
+#if defined(USE_VK)
+	light_smap_cache_release();
+#endif
 	svp_rts.Destroy(); // the twins mirror this target set
 	scope_optics_release();
+	ssfx_terrain_heights_release();
+	xrn_debug_release();
 	xr_delete(Target);
 	gpu_timeline::destroy();
 	PSLibrary.OnDestroy();
@@ -599,6 +623,9 @@ void CRender::reset_begin()
 	}
 	//-AVO
 
+#if defined(USE_VK)
+	light_smap_cache_release();
+#endif
 	svp_rts.Destroy(); // the twins mirror this target set
 	scope_optics_release();
 	xr_delete(Target);
@@ -1263,13 +1290,84 @@ static HRESULT create_shader(
 //--------------------------------------------------------------------------------------------------------------
 class includer : public ID3DInclude
 {
+	// "@mods\\..." names written in the realistic set's sources. DXC on Linux builds a nested include's name from
+	// its parent's directory, so every include inside an "@mods" file arrives as "@mods/..." too; only the names
+	// our sources wrote reach the installed file directly (once each), the nested ones resolve as usual (our set
+	// first), the same order as the source CRC (xrCore/ShaderSourceCRC.cpp).
+	xr_vector<xr_string> explicit_mods;
+
+	static xr_string normalized(LPCSTR rel)
+	{
+		xr_string r = rel;
+		for (char& c : r)
+			c = (c == '/') ? '\\' : char(tolower(c));
+		return r;
+	}
+
 public:
+	void note_source(const char* text, size_t size)
+	{
+		static const char key[] = "\"@mods";
+		const char* end = text + size;
+		for (const char* c = text; c + sizeof(key) < end; ++c)
+		{
+			if (memcmp(c, key, sizeof(key) - 1) != 0)
+				continue;
+			const char* name = c + 1;
+			const char* close = static_cast<const char*>(memchr(name, '"', size_t(end - name)));
+			if (!close)
+				break;
+			string_path mods;
+			const xr_string full(name, size_t(close - name));
+			if (ShaderSet::mods_path(full.c_str(), mods))
+				explicit_mods.push_back(normalized(mods));
+			c = close;
+		}
+	}
+
 	HRESULT __stdcall Open(D3D10_INCLUDE_TYPE IncludeType, LPCSTR pFileName, LPCVOID pParentData, LPCVOID* ppData,
 	                       UINT* pBytes)
 	{
+		// a file reached through "@mods/" passes that directory to its own includes: an explicit "@mods\\" written
+		// in it then arrives as "@mods/r3/@mods/r3/<name>", the last one is the name it wrote
+		for (LPCSTR at = strstr(pFileName, "@mods"); at; at = strstr(at + 1, "@mods"))
+			if (at[5] == '/' || at[5] == '\\')
+				pFileName = at;
+		string_path mods;
+		if (ShaderSet::mods_path(pFileName, mods))
+		{
+			const auto it = std::find(explicit_mods.begin(), explicit_mods.end(), normalized(mods));
+			if (it == explicit_mods.end())
+				return open_resolved(mods, mods, ppData, pBytes); // nested inside an installed file
+			explicit_mods.erase(it);
+			// "@mods/...": the installed mods' file, past our set
+			IReader* M = FS.r_open("$game_shaders$", mods);
+			if (!M)
+				return E_FAIL;
+			const u32 msize = M->length();
+			u8* mdata = xr_alloc<u8>(msize + 1);
+			CopyMemory(mdata, M->pointer(), msize);
+			mdata[msize] = 0;
+			FS.r_close(M);
+			*ppData = mdata;
+			*pBytes = msize;
+			return D3D_OK;
+		}
 		string_path pname;
 		strconcat(sizeof(pname), pname, ::Render->getShaderPath(), pFileName);
-		IReader* R = FS.r_open("$game_shaders$", pname);
+		return open_resolved(pname, pFileName, ppData, pBytes);
+	}
+
+	HRESULT open_resolved(LPCSTR pname, LPCSTR pFileName, LPCVOID* ppData, UINT* pBytes)
+	{
+		// the realistic shader set's include first (xrCore/ShaderSet.h), the same order as the source CRC
+		IReader* R = ShaderSet::open(pname);
+		if (!R)
+			R = ShaderSet::open(pFileName);
+		if (R)
+			note_source(static_cast<const char*>(R->pointer()), size_t(R->length()));
+		if (!R)
+			R = FS.r_open("$game_shaders$", pname);
 		if (0 == R)
 		{
 			// possibly in shared directory or somewhere else - open directly
@@ -1887,6 +1985,25 @@ HRESULT CRender::shader_compile(
 	sh_name[len] = '1';
 	++len;
 
+	// the realistic shader set (xrCore/ShaderSet.h): its shaders know whether the installed G-buffer has a
+	// velocity target and whether the material target (rt_Material, slot 4) is bound
+	if (ShaderSet::active())
+	{
+		defines[def_it].Name = "XRN_REALISTIC";
+		defines[def_it].Definition = "1";
+		def_it++;
+		defines[def_it].Name = "XRN_GBUFFER_VELOCITY";
+		defines[def_it].Definition = o.ssfx_motionvectors ? "1" : "0";
+		def_it++;
+		defines[def_it].Name = "XRN_MATERIAL_RT";
+		defines[def_it].Definition = o.dx10_msaa ? "0" : "1";
+		def_it++;
+		sh_name[len] = o.ssfx_motionvectors ? '1' : '0';
+		++len;
+		sh_name[len] = o.dx10_msaa ? '0' : '1';
+		++len;
+	}
+
 	//Be carefull!!!!! this should be at the end to correctly generate
 	//compiled shader name;
 	// add a #define for DX10_1 MSAA support
@@ -2047,12 +2164,14 @@ HRESULT CRender::shader_compile(
 	FS.file_list(m_file_set, folder_name, FS_ListFiles | FS_RootOnly, "*");
 
 	string_path temp_file_name, file_name;
-	bool const useGeneratedShaderCache =
+	// the realistic set never takes a mod's precompiled shader: its sources differ from the mod's
+	bool const useGeneratedShaderCache = ShaderSet::active() ||
 		psDeviceFlags2.test(rsPrecompiledShaders) || !match_shader_id(name, sh_name, m_file_set, temp_file_name);
 	if (useGeneratedShaderCache)
 	{
 		string_path file;
-		xr_strcpy(file, "shaders_cache\\r4\\");
+		// one cache per shader set: the same name compiles from different sources
+		xr_strcpy(file, ShaderSet::active() ? "shaders_cache\\r4_realistic\\" : "shaders_cache\\r4\\");
 		xr_strcat(file, name);
 		xr_strcat(file, ".");
 		xr_strcat(file, extension);
@@ -2074,6 +2193,11 @@ HRESULT CRender::shader_compile(
 	// recompile it. Bump on every such change. 2: storage images without a format.
 	static constexpr u32 vk_compiler_revision = 2;
 	source_crc = crc32(&vk_compiler_revision, sizeof(vk_compiler_revision), source_crc);
+	// the realistic set's own cache (r4_realistic): 1 after the includer fix for nested @mods includes, which
+	// changed what a source compiles to without changing its CRC (stale binaries showed a white haze)
+	static constexpr u32 realistic_cache_revision = 1;
+	if (ShaderSet::active())
+		source_crc = crc32(&realistic_cache_revision, sizeof(realistic_cache_revision), source_crc);
 #endif
 
 	if (FS.exist(file_name))
@@ -2118,6 +2242,7 @@ HRESULT CRender::shader_compile(
 	if (FAILED(_result))
 	{
 		includer Includer;
+		Includer.note_source(reinterpret_cast<const char*>(pSrcData), SrcDataLen);
 		LPD3DBLOB pShaderBuf = NULL;
 		LPD3DBLOB pErrorBuf = NULL;
 		_result =

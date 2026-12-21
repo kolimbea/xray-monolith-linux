@@ -1143,6 +1143,15 @@ Fvector3 ssfx_wetness_multiplier = Fvector3().set(1.0f, 0.3f, 0.0f);
 
 BOOL dump_cvar_enable = TRUE;
 
+#if defined(__linux__) && XRCORE_PROFILER == PROFILER_NONE
+class CCC_CpuStats : public CCC_Integer
+{
+public:
+	explicit CCC_CpuStats(LPCSTR name) : CCC_Integer(name, &xr_cpu::mode, 0, 2) {}
+	void Save(IWriter*) override {}
+};
+#endif
+
 void CCC_Register()
 {
 	// General
@@ -1158,6 +1167,9 @@ void CCC_Register()
 	CMD1(CCC_DumpCVars, "dump_cvar");
         CMD4(CCC_Integer, "dump_cvar_enable", &dump_cvar_enable, 0, 1);
         CMD4(CCC_Integer, "r_overlay", &g_overlay, 0, 1);
+#if defined(__linux__) && XRCORE_PROFILER == PROFILER_NONE
+	CMD1(CCC_CpuStats, "r_cpu_stats");
+#endif
 	CMD1(CCC_RenderDocCapture, "rdoc_capture");
 	CMD1(CCC_RenderDocOpen, "rdoc_open");
 	CMD1(CCC_RenderDocOverlay, "rdoc_overlay");

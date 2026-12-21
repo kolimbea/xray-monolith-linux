@@ -1,4 +1,7 @@
 #include "stdafx.h"
+#if defined(USE_DX11)
+#include "../xrRenderPC_R4/r4_texture_streamer.h"
+#endif
 #include <atomic>
 #include <chrono>
 #pragma hdrstop
@@ -185,6 +188,11 @@ ID3DBaseTexture* CTexture::surface_get()
 	}
 	if (flags.bLoadedAsStaging)
 		ProcessStaging();
+#if defined(USE_DX11)
+	// a consumer of the surface itself (copies, size checks) gets the full mip chain
+	if (bStreamed)
+		CTextureStreamer::Instance().MakeResident(this);
+#endif
 
 	if (pSurface) pSurface->AddRef();
 	return pSurface;
@@ -201,6 +209,13 @@ void CTexture::surface_swap(CTexture& other)
 {
 	wait_for_loading();
 	other.wait_for_loading();
+#if defined(USE_DX11)
+	// the streamer tracks a CTexture by pointer: neither may stay streamed across the swap
+	if (bStreamed)
+		CTextureStreamer::Instance().MakeResident(this);
+	if (other.bStreamed)
+		CTextureStreamer::Instance().MakeResident(&other);
+#endif
 	std::swap(pSurface, other.pSurface);
 	std::swap(desc_cache, other.desc_cache);
 	std::swap(desc, other.desc);
@@ -799,6 +814,25 @@ void CTexture::Load()
 	{
 		// Normal texture
 		u32 mem = 0;
+#if defined(USE_DX11)
+		ID3DBaseTexture* streamedSurf = nullptr;
+		ID3DShaderResourceView* streamedSrv = nullptr;
+		u32 streamW = 0, streamH = 0;
+		if (CTextureStreamer::Enabled() &&
+			CTextureStreamer::Instance().TryLoadTexture(this, *cName, streamedSurf, streamedSrv, mem, streamW, streamH))
+		{
+			bStreamed = true;
+			m_streamW = streamW;
+			m_streamH = streamH;
+			pSurface = streamedSurf;
+			m_pSRView = streamedSrv;
+			flags.MemoryUsage = _min(mem, 0x07FFFFFFu);
+			PostLoad();
+			flags.bLoading = false;
+			flags.bLoaded = true;
+			return;
+		}
+#endif
 		//pSurface = ::RImplementation.texture_load	(*cName,mem);
 		pSurface = ::RImplementation.texture_load(*cName, mem, true);
 
@@ -843,6 +877,14 @@ void CTexture::Unload()
 
 	flags.bLoaded = FALSE;
 	flags.bLoadedAsStaging = FALSE;
+#if defined(USE_DX11)
+	if (bStreamed)
+	{
+		CTextureStreamer::Instance().UnregisterTexture(this);
+		bStreamed = false;
+		m_streamW = m_streamH = 0;
+	}
+#endif
 	if (!seqDATA.empty())
 	{
 		for (u32 I = 0; I < seqDATA.size(); I++)
@@ -891,9 +933,40 @@ void CTexture::desc_update()
 		{
 			ID3DTexture2D* T = (ID3DTexture2D*)pSurface;
 			T->GetDesc(&desc);
+#if defined(USE_DX11)
+			if (bStreamed && m_streamW && m_streamH)
+			{
+				desc.Width = m_streamW;
+				desc.Height = m_streamH;
+			}
+#endif
 		}
 	}
 }
+
+#if defined(USE_DX11)
+void CTexture::SwapStreamedSurface(ID3DBaseTexture* newSurf, ID3DShaderResourceView* newSrv, u32 newMemBytes, bool partial)
+{
+	// the streamer keeps the old surface/view alive until the next frame (deferred release) and resets the SRV cache
+	_RELEASE(pSurface);
+	_RELEASE(m_pSRView);
+	pSurface = newSurf;
+	m_pSRView = newSrv;
+	flags.MemoryUsage = _min(newMemBytes, 0x07FFFFFFu);
+	if (!partial)
+	{
+		bStreamed = false;
+		m_streamW = m_streamH = 0;
+	}
+	desc_update();
+}
+
+void CTexture::SwapStreamedView(ID3DShaderResourceView* newSrv)
+{
+	_RELEASE(m_pSRView);
+	m_pSRView = newSrv;
+}
+#endif
 
 D3D_USAGE CTexture::GetUsage()
 {

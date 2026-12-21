@@ -27,6 +27,7 @@ public:
 
 	void Release();
 	void RemoveConnection(IPhysicsShellHolder* O);
+	const IPhysicsShellHolder* CapturedObject() const { return m_taget_object; }
 
 protected:
 	CPHCharacter* m_character;

@@ -78,6 +78,7 @@ namespace R_dsgraph
 		Fmatrix* pMatrix = nullptr;
 		ShaderElement* pSE = nullptr;
 		bool b_hud_mode = false;
+		bool smap_plain = false; // classified once for a settled local light, travels with the packet through sorts
 		float fov = 0.f;
 		u32 bus_tag = 0;
 

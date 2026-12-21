@@ -35,6 +35,9 @@ void CBlender_accum_direct::Compile(CBlender_Compile& C)
 
 		C.r_dx10Texture("s_position", r2_RT_P);
 		C.r_dx10Texture("s_diffuse", r2_RT_albedo);
+		C.r_dx10Texture("s_xrn_material", r2_RT_xrn_material); // realistic set only (else not declared)
+		C.r_dx10Texture("s_xrn_clouds0", "$user$xrn_clouds0");
+		C.r_dx10Texture("s_xrn_clouds1", "$user$xrn_clouds1");
 
 		C.r_dx10Texture("s_material", r2_material);
 		C.r_dx10Texture("s_accumulator", r2_RT_accum);
@@ -61,6 +64,9 @@ void CBlender_accum_direct::Compile(CBlender_Compile& C)
 
 		C.r_dx10Texture("s_position", r2_RT_P);
 		C.r_dx10Texture("s_diffuse", r2_RT_albedo);
+		C.r_dx10Texture("s_xrn_material", r2_RT_xrn_material); // realistic set only (else not declared)
+		C.r_dx10Texture("s_xrn_clouds0", "$user$xrn_clouds0");
+		C.r_dx10Texture("s_xrn_clouds1", "$user$xrn_clouds1");
 
 		C.r_dx10Texture("s_material", r2_material);
 		C.r_dx10Texture("s_accumulator", r2_RT_accum);
@@ -91,6 +97,9 @@ void CBlender_accum_direct::Compile(CBlender_Compile& C)
 
 		C.r_dx10Texture("s_position", r2_RT_P);
 		C.r_dx10Texture("s_diffuse", r2_RT_albedo);
+		C.r_dx10Texture("s_xrn_material", r2_RT_xrn_material); // realistic set only (else not declared)
+		C.r_dx10Texture("s_xrn_clouds0", "$user$xrn_clouds0");
+		C.r_dx10Texture("s_xrn_clouds1", "$user$xrn_clouds1");
 
 		C.r_dx10Texture("s_material", r2_material);
 		C.r_dx10Texture("s_smap", r2_RT_generic0);
@@ -110,6 +119,9 @@ void CBlender_accum_direct::Compile(CBlender_Compile& C)
 
 		C.r_dx10Texture("s_position", r2_RT_P);
 		C.r_dx10Texture("s_diffuse", r2_RT_albedo);
+		C.r_dx10Texture("s_xrn_material", r2_RT_xrn_material); // realistic set only (else not declared)
+		C.r_dx10Texture("s_xrn_clouds0", "$user$xrn_clouds0");
+		C.r_dx10Texture("s_xrn_clouds1", "$user$xrn_clouds1");
 
 		C.r_dx10Texture("s_material", r2_material);
 		C.r_dx10Texture("s_accumulator", r2_RT_accum);
@@ -174,6 +186,9 @@ void CBlender_accum_direct_msaa::Compile(CBlender_Compile& C)
 
 		C.r_dx10Texture("s_position", r2_RT_P);
 		C.r_dx10Texture("s_diffuse", r2_RT_albedo);
+		C.r_dx10Texture("s_xrn_material", r2_RT_xrn_material); // realistic set only (else not declared)
+		C.r_dx10Texture("s_xrn_clouds0", "$user$xrn_clouds0");
+		C.r_dx10Texture("s_xrn_clouds1", "$user$xrn_clouds1");
 
 		C.r_dx10Texture("s_material", r2_material);
 		C.r_dx10Texture("s_accumulator", r2_RT_accum);
@@ -199,6 +214,9 @@ void CBlender_accum_direct_msaa::Compile(CBlender_Compile& C)
 
 		C.r_dx10Texture("s_position", r2_RT_P);
 		C.r_dx10Texture("s_diffuse", r2_RT_albedo);
+		C.r_dx10Texture("s_xrn_material", r2_RT_xrn_material); // realistic set only (else not declared)
+		C.r_dx10Texture("s_xrn_clouds0", "$user$xrn_clouds0");
+		C.r_dx10Texture("s_xrn_clouds1", "$user$xrn_clouds1");
 
 		C.r_dx10Texture("s_material", r2_material);
 		C.r_dx10Texture("s_accumulator", r2_RT_accum);
@@ -234,6 +252,9 @@ void CBlender_accum_direct_msaa::Compile(CBlender_Compile& C)
 
 		C.r_dx10Texture("s_position", r2_RT_P);
 		C.r_dx10Texture("s_diffuse", r2_RT_albedo);
+		C.r_dx10Texture("s_xrn_material", r2_RT_xrn_material); // realistic set only (else not declared)
+		C.r_dx10Texture("s_xrn_clouds0", "$user$xrn_clouds0");
+		C.r_dx10Texture("s_xrn_clouds1", "$user$xrn_clouds1");
 
 		C.r_dx10Texture("s_material", r2_material);
 		C.r_dx10Texture("s_smap", r2_RT_generic0);
@@ -254,6 +275,9 @@ void CBlender_accum_direct_msaa::Compile(CBlender_Compile& C)
 
 		C.r_dx10Texture("s_position", r2_RT_P);
 		C.r_dx10Texture("s_diffuse", r2_RT_albedo);
+		C.r_dx10Texture("s_xrn_material", r2_RT_xrn_material); // realistic set only (else not declared)
+		C.r_dx10Texture("s_xrn_clouds0", "$user$xrn_clouds0");
+		C.r_dx10Texture("s_xrn_clouds1", "$user$xrn_clouds1");
 
 		C.r_dx10Texture("s_material", r2_material);
 		C.r_dx10Texture("s_accumulator", r2_RT_accum);

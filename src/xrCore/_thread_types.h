@@ -33,22 +33,98 @@ using xr_atomic_u32 = std::atomic_uint32_t;
 using xr_atomic_s32 = std::atomic_int;
 using xr_atomic_bool = std::atomic_bool;
 
+#ifdef __linux__
+#include "xr_overlay_stats.h"
+#include "profiler.h"
+#include <string_view>
+
+// In the native build the null backend erases these sites. Select only
+// the relevant events at compile time. Leave Optick's own macros intact.
+#if XRCORE_PROFILER == PROFILER_NONE
+namespace xr_cpu
+{
+consteval zone classify(std::string_view event, std::string_view function)
+{
+	auto has = [event](std::string_view text) { return event.find(text) != std::string_view::npos; };
+	if (function == "UpdateRT") return scheduler_rt;
+	if (function == "UpdateDeferred") return scheduler_normal;
+	if (has("SingleUpdate")) return single_update;
+	if (function == "q_box" || has("ISpatial_DB::q_")) return spatial;
+	if (has("Animation")) return animation;
+	if (has("ALife/") || has("A-Life Update")) return alife;
+	if (has("feel_vision") || has("Exec_Visibility") || has("visuals/") || has("/vision") ||
+		has("vision_client::") || has("feel_sound") || has("/feel_touch")) return perception;
+	if (has("Physics")) return physics;
+	if (has("Particles Wait")) return particle_wait;
+	if (has("Particle")) return particles;
+	if (has("details") || has("CDetailManager")) return details;
+	if (has("DeferredUpload")) return deferred_upload;
+	return unclassified;
+}
+template<zone Z> struct event_scope : scope { event_scope() : scope(Z) {} };
+template<> struct event_scope<unclassified> {};
+}
+#define XR_CPU_NAME_(a,b) a##b
+#define XR_CPU_NAME(a,b) XR_CPU_NAME_(a,b)
+#undef PROF_EVENT
+#undef START_PROFILE
+#define XR_CPU_EVENT(text) [[maybe_unused]] ::xr_cpu::event_scope<::xr_cpu::classify(text, __func__)> XR_CPU_NAME(cpu_event_,__COUNTER__);
+#define PROF_EVENT(...) XR_CPU_EVENT(#__VA_ARGS__)
+#define START_PROFILE(...) { XR_CPU_EVENT(#__VA_ARGS__)
+#endif
+
+namespace xr_cpu
+{
+template<class F> inline void invoke(ticket t, const F& f)
+{
+	if (!t.generation && !current)
+		return f();
+	worker run(t);
+	f();
+}
+}
+#endif
+
 // Tasks Redefinition
 #if defined(XRCORE_PROFILER) && defined(PROFILER_OPTICK) && XRCORE_PROFILER == PROFILER_OPTICK
 #include "profiler.h"
 #define XR_PROFILER_WORKERS
 #endif
 
-#if defined(XR_PROFILER_WORKERS) || defined(__linux__)
+namespace xr_join_trace
+{
+enum task { P, V, K, G, GC, other };
+extern const void* const group;
+void finish(task id);
+}
+
 class xr_task_group : public concurrency::task_group
 {
 public:
-#ifdef XR_PROFILER_WORKERS
-	// Registers each pool worker with the profiler before it runs an engine task
-	template <typename Function>
-	void run(const Function& Func)
+	// Untagged secondary work (e.g. vision updates) can outlast the named tasks.
+	template <xr_join_trace::task Id = xr_join_trace::other, typename Function>
+	void run(const Function& func)
 	{
-		concurrency::task_group::run([Func]() { ::xrProfiler::RegisterWorker(); Func(); });
+		run<Id>(func, func);
+	}
+
+	// Select the instrumented body at submission so GC needs no per-step checks.
+	template <xr_join_trace::task Id, typename Function, typename Traced>
+	void run(const Function& func, const Traced& traced)
+	{
+		if (this == xr_join_trace::group)
+			submit([traced]() { traced(); xr_join_trace::finish(Id); });
+		else
+			submit(func);
+	}
+
+#if defined(__linux__) && !defined(XR_PROFILER_WORKERS)
+	auto wait()
+	{
+		if (!xr_cpu::current || this == xr_cpu::secondary)
+			return concurrency::task_group::wait();
+		xr_cpu::scope wait(xr_cpu::group_wait);
+		return concurrency::task_group::wait();
 	}
 #endif
 #ifdef __linux__
@@ -61,10 +137,21 @@ public:
 		catch (...) {}
 	}
 #endif
-};
+
+private:
+	template <typename Function>
+	void submit(const Function& func)
+	{
+#if defined(__linux__) && !defined(XR_PROFILER_WORKERS)
+		auto t = xr_cpu::fork_task(this);
+		concurrency::task_group::run([func, t]() { xr_cpu::invoke(t, func); });
+#elif defined(XR_PROFILER_WORKERS)
+		concurrency::task_group::run([func]() { ::xrProfiler::RegisterWorker(); func(); });
 #else
-using xr_task_group = concurrency::task_group;
+		concurrency::task_group::run(func);
 #endif
+	}
+};
 
 template <typename T, typename U>
 using xr_concurrent_unordered_map = concurrency::concurrent_unordered_map<T, U>;
@@ -77,6 +164,11 @@ inline void xr_parallel_for(BlockRangeType Begin, BlockRangeType End, Body Funct
 {
 #ifdef XR_PROFILER_WORKERS
 	concurrency::parallel_for(Begin, End, [&Functor](BlockRangeType i) { ::xrProfiler::RegisterWorker(); Functor(i); });
+#elif defined(__linux__)
+	if (auto t = xr_cpu::fork_task(nullptr); t.generation)
+		concurrency::parallel_for(Begin, End, [&Functor, t](BlockRangeType i) { xr_cpu::invoke(t, [&] { Functor(i); }); });
+	else
+		concurrency::parallel_for(Begin, End, Functor);
 #else
 	concurrency::parallel_for(Begin, End, Functor);
 #endif
@@ -87,6 +179,16 @@ inline void xr_parallel_foreach(Index Begin, Index End, Body Functor)
 {
 #ifdef XR_PROFILER_WORKERS
 	concurrency::parallel_for_each(Begin, End, [&Functor](auto&& v) { ::xrProfiler::RegisterWorker(); Functor(v); });
+#elif defined(__linux__)
+	if (auto t = xr_cpu::fork_task(nullptr); t.generation)
+	{
+		// DeferredUpload runs each texture Load in this synchronous loop.
+		// Carry the event across the task boundary, including inline help.
+		t.deferred_texture = xr_cpu::current->active == xr_cpu::deferred_upload;
+		concurrency::parallel_for_each(Begin, End, [&Functor, t](auto&& i) { xr_cpu::invoke(t, [&] { Functor(i); }); });
+	}
+	else
+		concurrency::parallel_for_each(Begin, End, Functor);
 #else
 	concurrency::parallel_for_each(Begin, End, Functor);
 #endif
@@ -108,6 +210,16 @@ IC void xr_parallel_sort(RandomIt first, RandomIt last, P pred = {})
 {
 #ifdef XR_PROFILER_WORKERS
     concurrency::parallel_sort(first, last, [pred](const IterValueT<RandomIt>& a, const IterValueT<RandomIt>& b) { ::xrProfiler::RegisterWorker(); return pred(a, b); });
+#elif defined(__linux__)
+    // Reading the CPU clock for each comparison would dominate this sort.
+    // Register the worker once and use its whole-frame scheduled CPU.
+    if (auto t = xr_cpu::fork_task(nullptr); t.generation)
+        concurrency::parallel_sort(first, last, [pred, t](const auto& a, const auto& b) {
+            if (!xr_cpu::current) xr_cpu::register_worker(t.generation);
+            return pred(a, b);
+        });
+    else
+        concurrency::parallel_sort(first, last, pred);
 #else
     concurrency::parallel_sort(first, last, pred);
 #endif

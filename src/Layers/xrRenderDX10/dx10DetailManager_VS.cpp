@@ -1,10 +1,34 @@
 #include "stdafx.h"
+#if defined(USE_DX11)
+#include "../xrRenderPC_R4/r4_gpu_grass_cull.h"
+#endif
 #include "../xrRender/DetailManager.h"
 
 #include "../../xrEngine/IGame_Persistent.h"
 #include "../../xrEngine/Environment.h"
 
 #include "../xrRenderDX10/dx10BufferUtils.h"
+#if defined(USE_VK)
+#include "../xrRenderVK/vkCore.h"
+#include "../xrRender/ab_select.h"
+#endif
+
+// XR_VK_PIP_GRASS_CULL=1: the scope (PiP) view draws only the grass instances inside its own narrow frustum. The
+// visible lists are built once per frame for the main view (UpdateVisibleM), so the scope pass otherwise sends every
+// instance of the wide view and the lens shows a few of them. Shadow passes keep the full list (grass outside the
+// lens can cast into it). With XR_VK_AB only variant B windows cull, so one run compares both.
+static bool pip_grass_cull()
+{
+	static const bool on = getenv("XR_VK_PIP_GRASS_CULL") != nullptr;
+	if (!on)
+		return false;
+#if defined(USE_VK)
+	if (xrvk::ab_old_path("pip_grass"))
+		return false;
+#endif
+	return true;
+}
+static u64 s_pip_grass_seen = 0, s_pip_grass_culled = 0, s_pip_grass_calls = 0;
 
 // Vars to store wind prev frame data ( Motion vectors )
 static u32 prev_frame = -1;
@@ -181,12 +205,100 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 
 	vis_list& list = m_visibles[var_id];
 
+	// the sector tests do not change during this call; each takes a lock and a hash lookup, and they ran per
+	// grass instance and pass (thousands per frame)
+	const bool outdoor_visible = RImplementation.GMBase.is_sector_visible(RImplementation.pOutdoorSector);
+	const bool smap_light = RImplementation.phase == CRender::PHASE_SMAP && L;
+	const bool light_sees_outdoor = smap_light && L->GMLight.is_sector_visible(RImplementation.pOutdoorSector);
+	const bool pip_cull = Device.m_SecondViewport.inPass && RImplementation.phase != CRender::PHASE_SMAP && pip_grass_cull();
+	CFrustum pip_view;
+	if (pip_cull)
+	{
+		pip_view.CreateFromMatrix(Device.mFullTransform, FRUSTUM_P_LRTB + FRUSTUM_P_FAR);
+		if (++s_pip_grass_calls % 3000 == 0 && s_pip_grass_seen)
+			Msg("* [DETAILS] scope grass cull: %.1f%% of %llu instances outside the scope frustum", 100.0 * double(s_pip_grass_culled) / double(s_pip_grass_seen),
+				(unsigned long long)s_pip_grass_seen);
+	}
+
 	CEnvDescriptor& desc = *g_pGamePersistent->Environment().CurrentEnv;
 	Fvector c_sun, c_ambient, c_hemi;
 	c_sun.set(desc.sun_color.x, desc.sun_color.y, desc.sun_color.z);
 	c_sun.mul(.5f);
 	c_ambient.set(desc.ambient.x, desc.ambient.y, desc.ambient.z);
 	c_hemi.set(desc.hemi_color.x, desc.hemi_color.y, desc.hemi_color.z);
+
+	// per (detail object, pass) shader setup; also replayed for the GPU-culled draws below
+	auto setup_pass = [&](CDetail& Object, u32 iPass) {
+		RCache.set_Element(Object.shader->E[lod_id], iPass);
+		RImplementation.apply_lmaterial();
+
+		//	This could be cached in the corresponding consatant buffer
+		//	as it is done for DX9
+		RCache.set_c(strConsts, consts);
+		RCache.set_c(strWave, wave);
+		RCache.set_c(strDir2D, wind);
+		RCache.set_c(strXForm, Device.mFullTransform);
+		RCache.set_c(strGrassAlign, ps_ssfx_terrain_grass_align);
+
+		RCache.set_c(strWavePrev, prev_wave);
+		RCache.set_c(strDir2DPrev, prev_wind);
+
+		if (ps_ssfx_grass_interactive.y > 0)
+		{
+			RCache.set_c(strGrassSetup, ps_ssfx_int_grass_params_1);
+
+			Fvector4* c_grass;
+			{
+				void* GrassData;
+				RCache.get_ConstantDirect(strPos, BendersQty * sizeof(Fvector4) * 2, &GrassData, 0, 0);
+				c_grass = (Fvector4*)GrassData;
+			}
+			VERIFY(c_grass);
+
+			if (c_grass)
+			{
+				c_grass[0].set(player_pos);
+				c_grass[16].set(0.0f, -99.0f, 0.0f, 1.0f);
+
+				for (int Bend = 1; Bend < BendersQty; Bend++)
+				{
+					c_grass[Bend].set(GData.pos[Bend].x, GData.pos[Bend].y, GData.pos[Bend].z, GData.radius_curr[Bend]);
+					c_grass[Bend + 16].set(GData.dir[Bend].x, GData.dir[Bend].y, GData.dir[Bend].z, GData.str[Bend]);
+				}
+			}
+
+			Fvector4* c_prev_grass;
+			{
+				void* prev_GrassData;
+				RCache.get_ConstantDirect(strPrevPos, BendersQty * sizeof(Fvector4) * 2, &prev_GrassData, 0, 0);
+				c_prev_grass = (Fvector4*)prev_GrassData;
+			}
+			VERIFY(c_prev_grass);
+
+			if (c_prev_grass)
+			{
+				for (int Bend = 0; Bend < BendersQty; Bend++)
+				{
+					c_prev_grass[Bend].set(GData.prev_pos[Bend]);
+					c_prev_grass[Bend + 16].set(GData.prev_dir[Bend]);
+				}
+			}
+		}
+
+	};
+
+#if defined(USE_DX11)
+	// XR_GRASS_GPU_CULL (T-0117): instanced-grass records of all objects/passes go into one buffer, one compute
+	// dispatch frustum/Hi-Z culls them and each (object, pass) draws its survivors with an indirect draw after the
+	// loop. Colour views only (shadow maps and the scope view keep the CPU path).
+	struct GpuDraw { u32 O, iPass, base, count, vOff, iOff; };
+	static thread_local xr_vector<GpuDraw> s_gpu_draws;
+	static thread_local xr_vector<InstanceData> s_gpu_records;
+	static thread_local xr_vector<SGrassBucketGPU> s_gpu_buckets;
+	s_gpu_draws.clear();
+	s_gpu_records.clear();
+	const bool gpu_cull = CGpuGrassCuller::Mode() && RImplementation.phase != CRender::PHASE_SMAP && !Device.m_SecondViewport.inPass;
+#endif
 
 	// Iterate
 	for (u32 O = 0; O < objects.size(); O++)
@@ -199,61 +311,7 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 			{
 				// Setup matrices + colors (and flush it as necessary)
 				//RCache.set_Element				(Object.shader->E[lod_id]);
-				RCache.set_Element(Object.shader->E[lod_id], iPass);
-				RImplementation.apply_lmaterial();
-
-				//	This could be cached in the corresponding consatant buffer
-				//	as it is done for DX9
-				RCache.set_c(strConsts, consts);
-				RCache.set_c(strWave, wave);
-				RCache.set_c(strDir2D, wind);
-				RCache.set_c(strXForm, Device.mFullTransform);
-				RCache.set_c(strGrassAlign, ps_ssfx_terrain_grass_align);
-
-				RCache.set_c(strWavePrev, prev_wave);
-				RCache.set_c(strDir2DPrev, prev_wind);
-
-				if (ps_ssfx_grass_interactive.y > 0)
-				{
-					RCache.set_c(strGrassSetup, ps_ssfx_int_grass_params_1);
-
-					Fvector4* c_grass;
-					{
-						void* GrassData;
-						RCache.get_ConstantDirect(strPos, BendersQty * sizeof(Fvector4) * 2, &GrassData, 0, 0);
-						c_grass = (Fvector4*)GrassData;
-					}
-					VERIFY(c_grass);
-
-					if (c_grass)
-					{
-						c_grass[0].set(player_pos);
-						c_grass[16].set(0.0f, -99.0f, 0.0f, 1.0f);
-
-						for (int Bend = 1; Bend < BendersQty; Bend++)
-						{
-							c_grass[Bend].set(GData.pos[Bend].x, GData.pos[Bend].y, GData.pos[Bend].z, GData.radius_curr[Bend]);
-							c_grass[Bend + 16].set(GData.dir[Bend].x, GData.dir[Bend].y, GData.dir[Bend].z, GData.str[Bend]);
-						}
-					}
-
-					Fvector4* c_prev_grass;
-					{
-						void* prev_GrassData;
-						RCache.get_ConstantDirect(strPrevPos, BendersQty * sizeof(Fvector4) * 2, &prev_GrassData, 0, 0);
-						c_prev_grass = (Fvector4*)prev_GrassData;
-					}
-					VERIFY(c_prev_grass);
-
-					if (c_prev_grass)
-					{
-						for (int Bend = 0; Bend < BendersQty; Bend++)
-						{
-							c_prev_grass[Bend].set(GData.prev_pos[Bend]);
-							c_prev_grass[Bend + 16].set(GData.prev_dir[Bend]);
-						}
-					}
-				}
+				setup_pass(Object, iPass);
 
 				Fvector4* c_ExData = 0;
 				{
@@ -317,12 +375,12 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 					{
 						SlotItem& Instance = **_iI;
 
-						if (!RImplementation.GMBase.is_sector_visible(RImplementation.pOutdoorSector))
+						if (!outdoor_visible)
 							continue;
 
-						if (RImplementation.phase == CRender::PHASE_SMAP && L)
+						if (smap_light)
 						{
-							if (!L->GMLight.is_sector_visible(RImplementation.pOutdoorSector))
+							if (!light_sees_outdoor)
 								continue;
 
 							if (L->position.distance_to_sqr(Instance.position) >= _sqr(L->range))
@@ -346,6 +404,21 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 							break;
 
 						Fmatrix& M = Instance.mRotY_calculated;
+						if (pip_cull)
+						{
+							// after the alpha step above, so fading advances exactly as without the cull
+							// bound: the model's sphere at the instance scale, plus room for wind sway and bending
+							const float s_total = M.i.magnitude() * scale;
+							const float r = (Object.bv_sphere.P.magnitude() + Object.bv_sphere.R) * s_total;
+							Fvector at = {M._41, M._42, M._43};
+							++s_pip_grass_seen;
+							u32 mask = 0xff;
+							if (fcvNone == pip_view.testSphere(at, r * 1.5f + 1.f, mask))
+							{
+								++s_pip_grass_culled;
+								continue;
+							}
+						}
 						if (instanced)
 						{
 							// the shader rebuilds the matrix as setHPB(hpb) * scale (its setMatrix() is Fmatrix::setHPB)
@@ -413,6 +486,21 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 				}
 				if (instanced)
 				{
+#if defined(USE_DX11)
+					if (gpu_cull)
+					{
+						if (!hw_InstData.empty())
+						{
+							while (s_gpu_records.size() % CGpuGrassCuller::kAlign)
+								s_gpu_records.emplace_back() = InstanceData{}; // padding, outside every bucket
+							const u32 base = u32(s_gpu_records.size());
+							s_gpu_records.insert(s_gpu_records.end(), hw_InstData.begin(), hw_InstData.end());
+							s_gpu_draws.push_back({O, iPass, base, u32(hw_InstData.size()), vOffset, iOffset});
+							hw_InstData.clear();
+						}
+						continue;
+					}
+#endif
 					if (!hw_InstData.empty() && hw_Instanced_Upload())
 					{
 						const u32 n = u32(hw_InstData.size());
@@ -448,6 +536,55 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 		vOffset += hw_BatchSize * Object.number_vertices;
 		iOffset += hw_BatchSize * Object.number_indices;
 	}
+#if defined(USE_DX11)
+	if (!s_gpu_draws.empty())
+	{
+		CGpuGrassCuller& culler = CGpuGrassCuller::Instance();
+		hw_InstData.swap(s_gpu_records);
+		const bool uploaded = hw_Instanced_Upload();
+		hw_InstData.swap(s_gpu_records);
+		if (uploaded)
+		{
+			s_gpu_buckets.clear();
+			for (const GpuDraw& d : s_gpu_draws)
+			{
+				const CDetail& Object = *objects[d.O];
+				SGrassBucketGPU b{};
+				b.srcBase = d.base;
+				b.srcCount = d.count;
+				b.indexCount = Object.number_indices;
+				b.startIndex = d.iOff;
+				b.baseVertex = s32(d.vOff);
+				b.radiusK = Object.bv_sphere.P.magnitude() + Object.bv_sphere.R;
+				s_gpu_buckets.push_back(b);
+			}
+			const bool main_view = RImplementation.phase == CRender::PHASE_NORMAL;
+			const bool culled = culler.Dispatch(hw_InstSRV, hw_InstBuf, u32(s_gpu_records.size()), s_gpu_buckets.data(),
+				u32(s_gpu_buckets.size()), Device.mFullTransform, main_view);
+			for (u32 i = 0; i < u32(s_gpu_draws.size()); ++i)
+			{
+				const GpuDraw& d = s_gpu_draws[i];
+				CDetail& Object = *objects[d.O];
+				ID3D11ShaderResourceView* srv = culled ? culler.BucketSRV(i) : culler.SourceSRV(hw_InstBuf, s_gpu_buckets[i]);
+				if (!srv)
+					continue;
+				setup_pass(Object, d.iPass);
+				SRVSManager.SetVSResource(0, srv);
+				Device.Statistic->RenderDUMP_DT_Count += d.count;
+				if (culled)
+					RCache.Render_IndexedIndirect(D3DPT_TRIANGLELIST, culler.Args(), CGpuGrassCuller::ArgsOffset(i));
+				else
+				{
+					culler.CountFallback(d.count);
+					RCache.Render_Instanced(D3DPT_TRIANGLELIST, d.vOff, Object.number_vertices, d.iOff, Object.number_indices / 3, d.count);
+				}
+				RCache.stat.r.s_details.add(d.count * Object.number_vertices);
+			}
+			SRVSManager.SetVSResource(0, nullptr);
+		}
+		s_gpu_draws.clear();
+	}
+#endif
 }
 
 #ifdef USE_DX11

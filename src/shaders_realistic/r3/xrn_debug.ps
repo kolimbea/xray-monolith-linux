@@ -1,0 +1,36 @@
+// X-Ray Native Realistic: G-buffer and material inspection (r__realistic_debug 1..7), drawn instead of the scene.
+// 1 albedo, 2 normal (view space), 3 gloss, 4 metal, 5 porosity, 6 material class, 7 cavity.
+#include "common.h"
+
+Texture2D s_xrn_material;
+uniform float4 xrn_debug_mode;
+
+float3 xrn_class_color(float cls)
+{
+	// 0 nothing written, 1 dielectric, 2 metal, 3 mineral, 4 wood, 5 soil, 6 foliage, 7 organic
+	static const float3 colors[8] = {float3(0.0f, 0.0f, 0.0f), float3(0.6f, 0.6f, 0.6f), float3(0.3f, 0.6f, 1.0f),
+	                                 float3(0.9f, 0.85f, 0.6f), float3(0.7f, 0.4f, 0.15f), float3(0.45f, 0.3f, 0.2f),
+	                                 float3(0.2f, 0.8f, 0.2f), float3(1.0f, 0.4f, 0.6f)};
+	return colors[clamp(int(cls * 7.0f + 0.5f), 0, 7)];
+}
+
+float4 main(p_screen I, float4 pos2d : SV_Position) : SV_Target
+{
+	gbuffer_data gbd = gbuffer_load_data(I.tc0, pos2d.xy);
+	float4 m = s_xrn_material.Sample(smp_nofilter, I.tc0);
+	int mode = int(xrn_debug_mode.x + 0.5f);
+	float3 c = gbd.C;
+	if (mode == 2)
+		c = gbd.N * 0.5f + 0.5f;
+	else if (mode == 3)
+		c = gbd.gloss.xxx;
+	else if (mode == 4)
+		c = m.xxx;
+	else if (mode == 5)
+		c = m.yyy;
+	else if (mode == 6)
+		c = xrn_class_color(m.z);
+	else if (mode == 7)
+		c = m.www;
+	return float4(c, 1.0f);
+}

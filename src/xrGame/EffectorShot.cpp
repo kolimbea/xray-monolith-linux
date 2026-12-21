@@ -12,6 +12,13 @@
 
 // calculate horz recoil independently of vert recoil
 BOOL g_decouple_horz_recoil = FALSE;
+int g_scope_recoil_timing = 1; // default on (user decision 2026-12-21): aimed player fire and recoil independent of FPS
+
+bool scope_recoil_player_aim(const CWeapon* weapon)
+{
+	return IsGameTypeSingle() && g_actor && weapon->H_Parent() == g_actor &&
+		weapon->IsZoomed() && weapon->GetZoomType() == 0 && g_actor->cam_Active() == g_actor->cam_FirstEye();
+}
 
 CWeaponShotEffector::CWeaponShotEffector()
 {
@@ -72,6 +79,11 @@ void CWeaponShotEffector::Shot(CWeapon* weapon)
 		* weapon->cur_scope_koef.cam_disper_inc
 		* weapon->cur_launcher_koef.cam_disper_inc
 		* (float)m_shot_numer;
+	// The elapsed interval precedes this impulse. Relax only the old kick,
+	// then let the next Update publish the full new peak even at low FPS.
+	m_first_shot = g_scope_recoil_timing && m_cam_recoil.ReturnMode && scope_recoil_player_aim(weapon);
+	if (m_first_shot && m_actived)
+		Relax();
 	Shot2(angle);
 }
 
@@ -99,7 +111,6 @@ void CWeaponShotEffector::Shot2(float angle)
 
 	clamp(m_angle_horz, -m_cam_recoil.MaxAngleHorz, m_cam_recoil.MaxAngleHorz);
 
-	m_first_shot = true;
 	m_actived = true;
 	m_shot_end = false;
 }
@@ -107,6 +118,14 @@ void CWeaponShotEffector::Shot2(float angle)
 void CWeaponShotEffector::Relax()
 {
 	float time_to_relax = _abs(m_angle_vert) / m_cam_recoil.RelaxSpeed;
+	// Both axes return in the same time. A long last frame used to send yaw
+	// past zero just as pitch stopped the effector, leaving a permanent kick.
+	if (Device.fTimeDelta >= time_to_relax)
+	{
+		m_angle_vert = m_angle_horz = 0.f;
+		m_actived = false;
+		return;
+	}
 	float relax_speed_horz = (fis_zero(time_to_relax)) ? 0.0f : _abs(m_angle_horz) / time_to_relax;
 
 	float dt = Device.fTimeDelta;
@@ -142,7 +161,9 @@ void CWeaponShotEffector::Relax()
 
 void CWeaponShotEffector::Update()
 {
-	if (m_actived && m_cam_recoil.ReturnMode /*|| m_single_shot*/)
+	if (m_first_shot)
+		m_first_shot = false;
+	else if (m_actived && m_cam_recoil.ReturnMode /*|| m_single_shot*/)
 	{
 		Relax();
 	}

@@ -41,6 +41,7 @@ __declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\";
 #include "Render.h"
 #include "renderdoc_integration.h"
 #include <chrono>
+#include <cstdlib>
 
 // must be defined before include of FS_impl.h
 #define INCLUDE_FROM_ENGINE
@@ -63,7 +64,464 @@ __declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\";
 
 #pragma comment( lib, "d3dx9.lib" )
 
+#ifdef __linux__
+#include <sys/resource.h>
+#include <unistd.h>
+#include <map>
+#include <mutex>
+#include <vector>
+
+namespace xr_cpu
+{
+struct thread_sample
+{
+	cost timed{};
+	uint64_t scheduled = 0;
+	unsigned runs = 0;
+};
+struct interval { uint64_t begin, end; };
+struct sample
+{
+	unsigned id = 0, shown = 0, queued = 0, errors = 0;
+	uint64_t duration = 0, critical = 0, overlap = 0, assist = 0, rusage = 0;
+	cost logical[task_count]{};
+	interval span[task_count]{};
+	uint64_t cpu[zone_count]{}, wall[zone_count]{}, main_cpu[zone_count]{};
+	unsigned main_calls[zone_count]{};
+	unsigned calls[zone_count]{}, runs[task_count]{};
+	std::map<int, thread_sample> threads;
+	double slot = 0, gpu = 0, queue_idle = 0, device_idle = 0;
+	bool idle_available = false;
+	unsigned gpu_samples = 0;
+};
+
+// One entry per physical thread, including workers used only by parallel_sort.
+// Store the kernel clock id, never dereference a pthread handle after exit.
+struct registration { clockid_t clock; uint64_t start; };
+static std::map<int, registration> clocks;
+static std::mutex handoff;
+static sample pending;
+static uint64_t generation, serial;
+static int primary;
+static std::atomic<uint64_t> game_path;
+static int tid() { static thread_local int id = gettid(); return id; }
+
+void register_worker(uint64_t frame_id)
+{
+	static thread_local uint64_t seen;
+	if (seen == frame_id) return;
+	seen = frame_id;
+	clockid_t clock;
+	if (pthread_getcpuclockid(pthread_self(), &clock) != 0) return;
+	const auto start = ns(clock);
+	std::lock_guard guard(handoff);
+	if (generation == frame_id && tid() != primary)
+		clocks.try_emplace(tid(), registration{clock, start});
+}
+
+static void submit(const execution& e)
+{
+	std::lock_guard guard(handoff);
+	// A texture/prefetch task can outlive the secondary group. Its result
+	// must never leak into a later frame or touch a published sample.
+	if (generation != e.origin.generation) return;
+	pending.errors += e.invalid;
+	auto& th = pending.threads[tid()];
+	th.timed.add(e.total);
+	++th.runs;
+	pending.logical[e.logical].add(e.total);
+	++pending.runs[e.logical];
+	if (e.logical != other)
+		pending.span[e.logical] = {e.start.wall, e.last.wall};
+	if (e.origin.joined)
+		pending.critical = std::max(pending.critical, e.path);
+	for (int i = 0; i < zone_count; ++i)
+	{
+		pending.cpu[i] += e.cpu[i];
+		if (e.logical == main_thread)
+		{
+			pending.main_cpu[i] += e.cpu[i];
+			pending.main_calls[i] += e.calls[i];
+		}
+		pending.wall[i] += e.wall[i];
+		pending.calls[i] += e.calls[i];
+	}
+}
+
+worker::worker(ticket t) : parent(current)
+{
+	if (parent) parent->split(now());
+	current = nullptr;
+	if (!t.generation) return;
+	register_worker(t.generation);
+	data = {};
+	data.origin = t;
+	data.logical = other;
+	if (t.deferred_texture)
+	{
+		data.active = deferred_upload;
+		++data.calls[deferred_upload];
+	}
+	data.start = data.last = now();
+	data.path = t.prefix;
+	// Work executed by a waiting caller is serial with what it already did.
+	if (parent && parent->origin.generation == t.generation)
+		data.path = std::max(data.path, parent->path);
+	current = &data;
+}
+
+worker::~worker()
+{
+	if (current)
+	{
+		data.split(now());
+		if (parent && parent->origin.generation == data.origin.generation)
+		{
+			parent->path = data.path;
+			if (parent->active == join)
+				pending.assist += data.last.wall - data.start.wall; // main only
+		}
+		submit(data);
+	}
+	current = parent;
+	if (parent) parent->last = now();
+}
+
+void name_task(task id)
+{
+	if (current) current->logical = id;
+}
+void publish_game_path()
+{
+	if (!current) return;
+	current->split(now());
+	game_path.store(current->path, std::memory_order_release);
+}
+void follow_game_path()
+{
+	if (current)
+	{
+		current->split(now());
+		current->path = std::max(current->path, game_path.load(std::memory_order_acquire));
+	}
+}
+
+static uint64_t usage()
+{
+	rusage r{};
+	if (getrusage(RUSAGE_THREAD, &r)) return 0;
+	return (uint64_t(r.ru_utime.tv_sec + r.ru_stime.tv_sec) * 1000000 +
+		r.ru_utime.tv_usec + r.ru_stime.tv_usec) * 1000;
+}
+
+// Wall overlap of at least two named secondary bodies. A triple overlap
+// counts once. Main includes the join and is deliberately not in this sweep.
+static uint64_t overlap(const sample& s)
+{
+	std::pair<uint64_t, int> edges[2 * (other - P)];
+	int n = 0, running = 0;
+	for (int i = P; i < other; ++i)
+	{
+		const auto& span = s.span[i];
+		edges[n++] = {span.begin, 1};
+		edges[n++] = {span.end, -1};
+	}
+	std::sort(edges, edges + n);
+	uint64_t result = 0;
+	for (int i = 0; i < n; ++i)
+	{
+		if (running >= 2) result += edges[i].first - edges[i-1].first;
+		running += edges[i].second;
+	}
+	return result;
+}
+
+static constexpr double ms = 1e-6;
+static summary window;
+static std::vector<sample> batch;
+static int previous_mode;
+
+// Nearest-rank percentiles across valid engine frames, including a zero
+// when a task was absent. calls counts occurrences, n counts engine frames.
+static void report(int capture)
+{
+	const auto n = batch.size();
+	unsigned shown = 0, queued = 0, invalid = 0, gpu_samples = 0, idle_samples = 0;
+	double gpu = 0;
+	std::map<int, unsigned> tids;
+	for (const auto& s : batch)
+	{
+		shown += s.shown;
+		queued += s.queued;
+		invalid += s.errors != 0;
+		gpu += s.gpu;
+		gpu_samples += s.gpu_samples;
+		idle_samples += s.idle_available;
+		for (auto& [id, t] : s.threads) tids[id] += t.runs;
+	}
+	Msg("* cpu stats mode=%d engine=%u..%u n=%zu presented=%u queued=%u unpresented=%zu invalid=%u gpu_received=%u gpu_total_ms=%.3f",
+		capture, batch.front().id, batch.back().id, n, shown, queued, n-shown-queued, invalid, gpu_samples, gpu);
+	std::vector<double> sorted;
+	sorted.reserve(n);
+	auto distribution = [&](const char* name, auto value, unsigned count, const char* group = "frame", bool idle = false)
+	{
+		sorted.clear();
+		double sum = 0;
+		for (auto& s : batch)
+		{
+			if (s.errors || (idle && !s.idle_available)) continue;
+			const double v = value(s) * ms;
+			sorted.push_back(v);
+			sum += v;
+		}
+		if (sorted.empty()) return;
+		std::sort(sorted.begin(), sorted.end());
+		auto p = [&](unsigned q) { return sorted[(q * sorted.size() - 1) / 100]; };
+		Msg("* cpu %s %s ms n=%zu calls=%u mean=%.4f median=%.4f p95=%.4f p99=%.4f",
+			group, name, sorted.size(), count, sum / sorted.size(), p(50), p(95), p(99));
+	};
+	distribution("wall", [](auto& s){ return s.duration; }, n);
+	distribution("main_rusage", [](auto& s){ return s.rusage; }, n);
+	distribution("slot", [](auto& s){ return s.slot * 1e6; }, n);
+	if (idle_samples)
+	{
+		distribution("queue_idle", [](auto& s){ return s.queue_idle * 1e6; }, idle_samples, "receipt", true);
+		distribution("device_idle", [](auto& s){ return s.device_idle * 1e6; }, idle_samples, "receipt", true);
+	}
+	if (capture != 1)
+	{
+		distribution("main_clock", [](auto& s){ return s.logical[main_thread].busy; }, n);
+		return;
+	}
+	distribution("critical", [](auto& s){ return s.critical; }, n);
+	distribution("outside_ranked_scopes", [](auto& s){ return s.cpu[unclassified]; }, n);
+	distribution("overlap", [](auto& s){ return s.overlap; }, n);
+	distribution("join_help", [](auto& s){ return s.assist; }, n);
+	auto costs = [&](const char* label, auto get, unsigned runs)
+	{
+		distribution("busy", [&](auto& s){ return get(s).busy; }, runs, label);
+		distribution("wait_wall", [&](auto& s){ return get(s).wait; }, runs, label);
+		distribution("wait_cpu", [&](auto& s){ return get(s).wait_cpu; }, runs, label);
+	};
+	for (int i = 0; i < task_count; ++i)
+	{
+		unsigned runs = 0;
+		for (auto& s : batch) runs += s.runs[i];
+		costs(tasks[i], [i](auto& s){ return s.logical[i]; }, runs);
+	}
+	for (auto [id, runs] : tids)
+	{
+		char label[48];
+		snprintf(label, sizeof(label), "%s_tid%d", id == primary ? "main" : "TBB", id);
+		auto get = [&](auto& s)
+		{
+			auto it = s.threads.find(id);
+			return it == s.threads.end() ? thread_sample{} : it->second;
+		};
+		costs(label, [&](auto& s){ return get(s).timed; }, runs);
+		distribution("scheduled_cpu", [&](auto& s){ return get(s).scheduled; }, runs, label);
+	}
+	// Rank exclusive CPU, not inclusive event durations. Traversal overhead
+	// and nested subsystem work are separate entries in the same ranking.
+	uint64_t total[zone_count]{}, main_total[zone_count]{};
+	unsigned calls[zone_count]{}, main_calls[zone_count]{};
+	std::vector<int> rank;
+	// Six explicit scopes, then the scheduler's UpdateRT/UpdateDeferred
+	// and CObjectList's SingleUpdate loop from the profiler backend.
+	static_assert(single_update - before_render + 1 == 9);
+	unsigned traversals = 0, missing = 0;
+	for (int i = before_render; i < zone_count; ++i)
+	{
+		unsigned frames = 0, missed = 0;
+		for (auto& s : batch)
+		{
+			if (s.errors) continue;
+			total[i] += s.cpu[i];
+			main_total[i] += s.main_cpu[i];
+			calls[i] += s.calls[i];
+			main_calls[i] += s.main_calls[i];
+			frames += s.calls[i] != 0;
+			// A frame can skip rendering. Scheduler and object updates are
+			// conditional too, so report their coverage without assuming a rate.
+			const bool required = i == before_render || i == frame || i == parallel_render ||
+				i == parallel || i == frame_mt || (i == render && (s.shown || s.queued));
+			if (required && !s.calls[i]) ++missed;
+		}
+		if (i < join)
+		{
+			const bool traversal = i <= single_update;
+			if (traversal && calls[i]) ++traversals;
+			missing += missed;
+			Msg("* cpu coverage %s %s calls=%u main_calls=%u frames=%u/%zu required_misses=%u%s",
+				traversal ? "traversal" : "category", names[i], calls[i], main_calls[i],
+				frames, n-invalid, missed, calls[i] ? "" : " UNOBSERVED");
+		}
+		if (!calls[i])
+		{
+			if (i >= join) Msg("* cpu %s no samples", names[i]);
+			continue;
+		}
+		if (i < join) rank.push_back(i);
+		else
+		{
+			distribution("wall", [i](auto& s){ return s.wall[i]; }, calls[i], names[i]);
+			distribution("cpu", [i](auto& s){ return s.cpu[i]; }, calls[i], names[i]);
+		}
+	}
+	Msg("* cpu coverage traversals=%u/9 required_misses=%u | DeferredUpload counts dispatch and texture callbacks"
+		" | uploadRecord=%s", traversals, missing, calls[upload_record] ? "observed" : "unmeasured");
+	std::stable_sort(rank.begin(), rank.end(), [&](int a, int b){ return total[a] > total[b]; });
+	for (int i : rank)
+		distribution(names[i], [i](auto& s){ return s.cpu[i]; }, calls[i], "rank_all_exclusive");
+	std::stable_sort(rank.begin(), rank.end(), [&](int a, int b){ return main_total[a] > main_total[b]; });
+	for (int i : rank)
+		if (main_total[i])
+			distribution(names[i], [i](auto& s){ return s.main_cpu[i]; }, main_calls[i], "rank_main_exclusive");
+}
+
+static execution main_run;
+static uint64_t usage_start;
+static int capture;
+
+// Switch modes after warmup. A mode change discards any partial 1000-engine-
+// frame batch, independently of the 600-Present vk stats cadence. Reference
+// mode shares the frame boundaries and rusage cross-check but no task clocks.
+static void begin(const void* group)
+{
+	capture = mode;
+	if (previous_mode != capture)
+	{
+		batch.clear();
+		window = completed = {};
+		previous_mode = capture;
+	}
+	if (!capture) return;
+	secondary = group;
+	vk = {};
+	vk.active = true;
+	pending = {};
+	main_run = {};
+	game_path.store(0, std::memory_order_relaxed);
+	primary = tid();
+	if (capture == 1)
+	{
+		std::lock_guard guard(handoff);
+		generation = ++serial;
+		for (auto& [id, clock] : clocks) clock.start = ns(clock.clock);
+		main_run.origin = {generation, 0, true};
+		current = &main_run;
+	}
+	usage_start = usage();
+	main_run.start = main_run.last = now();
+}
+
+static void finish(unsigned id)
+{
+	if (!capture) return;
+	main_run.split(now());
+	vk.active = false;
+	current = nullptr;
+	auto& s = pending;
+	s.rusage = usage() - usage_start;
+	s.duration = main_run.last.wall - main_run.start.wall;
+	if (capture == 1)
+	{
+		submit(main_run);
+		std::lock_guard guard(handoff);
+		generation = 0;
+		for (auto it = clocks.begin(); it != clocks.end(); )
+		{
+			const auto [clock, start] = it->second;
+			const auto end = ns(clock);
+			if (!start || end < start)
+			{
+				it = clocks.erase(it);
+				++s.errors;
+				continue;
+			}
+			s.threads[it->first].scheduled = end - start;
+			++it;
+		}
+		s.threads[primary].scheduled = main_run.last.cpu - main_run.start.cpu;
+		s.overlap = overlap(s);
+	}
+	else
+	{
+		s.errors = main_run.invalid;
+		s.logical[main_thread] = main_run.total;
+	}
+	s.id = id;
+	s.shown = vk.shown != 0;
+	s.queued = !s.shown && vk.queued;
+	s.slot = vk.slot_ms;
+	s.idle_available = vk.idle_available;
+	s.queue_idle = vk.queue_idle_ms;
+	s.device_idle = vk.device_idle_ms;
+	s.gpu = vk.gpu_ms;
+	s.gpu_samples = vk.gpu_samples;
+	++window.frames;
+	window.shown += s.shown;
+	window.queued += s.queued;
+	window.missed += !s.shown && !s.queued;
+	window.invalid += s.errors != 0;
+	window.workers = unsigned(s.threads.size() - s.threads.count(primary));
+	window.critical_ms += s.critical * ms;
+	window.main_ms += s.logical[main_thread].busy * ms;
+	window.slot_ms += s.slot;
+	window.join_ms += s.wall[join] * ms;
+	window.latency_ms += s.wall[latency] * ms;
+	window.overlap_ms += s.overlap * ms;
+	for (auto& [thread, t] : s.threads)
+		if (thread != primary)
+		{
+			window.worker_ms += t.timed.busy * ms;
+			window.worker_wait_ms += t.timed.wait * ms;
+		}
+	for (int i = P; i < task_count; ++i) window.task_ms[i] += s.logical[i].busy * ms;
+	completed = window;
+	if (vk.window_end && capture == 2)
+	{
+		Msg("* vk cpu reference through=%u n=%u main clock %.3f ms slot %.3f ms", id, window.frames,
+			window.main_ms/window.frames, window.slot_ms/window.frames);
+		window = {};
+	}
+	else if (vk.window_end)
+	{
+		const double n = window.frames;
+		Msg("* vk cpu stats mode=%d through=%u n=%u presented=%u queued=%u unpresented=%u invalid=%u"
+			" | mean ms main=%.3f critical=%.3f TBB busy=%.3f wait=%.3f join=%.3f slot=%.3f latency=%.3f overlap=%.3f"
+			" | P=%.3f V=%.3f K=%.3f G=%.3f GC=%.3f",
+			capture, id, window.frames, window.shown, window.queued, window.missed, window.invalid,
+			window.main_ms/n, window.critical_ms/n, window.worker_ms/n, window.worker_wait_ms/n,
+			window.join_ms/n, window.slot_ms/n, window.latency_ms/n, window.overlap_ms/n,
+			window.task_ms[P]/n, window.task_ms[V]/n, window.task_ms[K]/n, window.task_ms[G]/n, window.task_ms[GC]/n);
+		window = {};
+	}
+	batch.push_back(std::move(s));
+	if (batch.size() == 1000)
+	{
+		report(capture);
+		batch.clear();
+	}
+}
+}
+#endif
+
 ENGINE_API CRenderDevice Device;
+namespace xr_join_trace
+{
+const void* const group = [] {
+	const char* value = std::getenv("XR_JOIN_TRACE");
+	return value && value[0] == '1' && !value[1] ? &Device.secondary_tasks : nullptr;
+}();
+
+void report(u32 frame, std::chrono::steady_clock::time_point entry, std::chrono::steady_clock::time_point exit);
+}
+namespace xr_gc_late
+{
+void render_end(); // EngineThreading.cpp, XR_GC_NO_LATE
+}
+
 ENGINE_API CLoadScreenRenderer load_screen_renderer;
 ENGINE_API CRenderDevice* DevicePtr = nullptr;
 
@@ -420,6 +878,9 @@ void CRenderDevice::on_idle()
 		g_SASH.StartBenchmark();
 	}
 
+#ifdef __linux__
+	xr_cpu::begin(&secondary_tasks);
+#endif
 #ifdef XR_DX12_BRIDGE
     fg::BeginSimulation();
 #endif
@@ -430,6 +891,7 @@ void CRenderDevice::on_idle()
 
 	{
 		PROF_EVENT("seqParallelBeforRender", PROF_CAT(GameLogic));
+		XR_CPU_SCOPE(before_render);
 		xrCriticalSectionGuard guard(&Device.seqParallelBeforRenderCS);
 
 		// A callback invoked here can destroy an object that owns a particle
@@ -460,13 +922,17 @@ void CRenderDevice::on_idle()
         PROF_EVENT("Update Particles", PROF_CAT(VFX));
         g_pGamePersistent->UpdateParticles();
     }
-    secondary_tasks.run(&XRay::Engine::PreRenderThread);
+	// The perf hub's next read_record() skips precache when the gate is
+	// false. Keep the cap/join latch above, but lower the gate before P
+	// can read it and use the same precache decision for the camera.
+	const bool precache = dwPrecacheFrame != 0;
+	if (precache)
+		frame_record_on = false;
+    secondary_tasks.run<xr_join_trace::P>(&XRay::Engine::PreRenderThread);
 
 	// Precache
-	if (dwPrecacheFrame)
+	if (precache)
 	{
-		// Precache frames are part of the load for the perf hub too
-		frame_record_on = false;
 		PROF_EVENT("Precache frame", PROF_CAT(Rendering));
 		float factor = float(dwPrecacheFrame) / float(dwPrecacheTotal);
 		float angle = PI_MUL_2 * factor;
@@ -543,18 +1009,26 @@ void CRenderDevice::on_idle()
 	STOP_PROFILE;
 
     // TODO: Try to move this upper
-    secondary_tasks.run(&XRay::Engine::PreRenderPostTransformsThread);
+    secondary_tasks.run<xr_join_trace::V>(&XRay::Engine::PreRenderPostTransformsThread);
 	if (mt_calc_bones)
-		secondary_tasks.run(&XRay::Engine::CalculateBonesThread);
+		secondary_tasks.run<xr_join_trace::K>(&XRay::Engine::CalculateBonesThread);
 	else
+	{
+#ifdef __linux__
+		xr_cpu::invoke(xr_cpu::fork_task(&secondary_tasks), &XRay::Engine::CalculateBonesThread);
+#else
 		XRay::Engine::CalculateBonesThread();
+#endif
+		if (xr_join_trace::group)
+			xr_join_trace::finish(xr_join_trace::K);
+	}
 
 	Device.isRendering = true;
 	Device.LuaGCDone = false;
 	Device.LuaGCCount = 0;
 
 	XRay::Engine::GameThreadStarting(dwFrame);
-	secondary_tasks.run(&XRay::Engine::GameThread);
+	secondary_tasks.run<xr_join_trace::G>(&XRay::Engine::GameThread);
 	
 	if (record)
 		frame_record.cap[0] = CPU::QPC();
@@ -568,6 +1042,7 @@ void CRenderDevice::on_idle()
 	if (Device.Paused() || IsMainMenuActive() || engineLimiter)
 	{
 		PROF_EVENT("Eco Render", PROF_CAT(Wait));
+		XR_CPU_SCOPE(limiter);
 
 		if (refresh_rate == 0)
 			refresh_rate = GetMonitorRefresh();
@@ -607,7 +1082,10 @@ void CRenderDevice::on_idle()
 	if (b_is_Active && Begin())
 	{
 		START_PROFILE("Process seqRender", PROF_CAT(Rendering));
-		seqRender.Process(rp_Render);
+		{
+			XR_CPU_SCOPE(render);
+			seqRender.Process(rp_Render);
+		}
 		STOP_PROFILE;
 
 		if (psDeviceFlags.test(rsCameraPos) || psDeviceFlags.test(rsStatistic) || Statistic->errors.size() || g_overlay)
@@ -624,18 +1102,42 @@ void CRenderDevice::on_idle()
 	Statistic->RenderTOTAL.accum = Statistic->RenderTOTAL_Real.accum;
 #endif 
 	Device.isRendering = false;
+	xr_gc_late::render_end();
 
-	if (record)
-		frame_record.join[0] = CPU::QPC();
+	// Keep trace formatting and logging outside the existing join and frame measurements.
+	auto finish_frame = [this, record](auto wait) {
+		if (record)
+			frame_record.join[0] = CPU::QPC();
+		{
+			PROF_EVENT("secondary_tasks.wait", PROF_CAT(Wait));
+			XR_CPU_SCOPE(join);
+			wait();
+		}
+		if (record)
+		{
+			frame_record.join[1] = CPU::QPC();
+			frame_record.frame = dwFrame;
+		}
+#if defined(XR_OPT_STATS) && XR_OPT_STATS
+		g_overlay_stats.lua_gc.finish_frame();
+#endif
+#ifdef __linux__
+		xr_cpu::finish(Core.dwFrame);
+#endif
+	};
+	if (xr_join_trace::group)
 	{
-		PROF_EVENT("secondary_tasks.wait", PROF_CAT(Wait));
-		secondary_tasks.wait();
+		using Clock = std::chrono::steady_clock;
+		Clock::time_point entry, exit;
+		finish_frame([&] {
+			entry = Clock::now();
+			secondary_tasks.wait();
+			exit = Clock::now();
+		});
+		xr_join_trace::report(Core.dwFrame, entry, exit);
 	}
-	if (record)
-	{
-		frame_record.join[1] = CPU::QPC();
-		frame_record.frame = dwFrame;
-	}
+	else
+		finish_frame([this] { secondary_tasks.wait(); });
 
 	if (psLua_ParallelGC_debug && psLua_ParallelGC && Device.LuaGCDebug)
 	{
@@ -822,7 +1324,10 @@ void CRenderDevice::FrameMove()
 	ShaderBus::frame_latch();
 	
 	START_PROFILE("Process seqFrame", PROF_CAT(GameLogic));
-	Device.seqFrame.Process(rp_Frame);
+	{
+		XR_CPU_SCOPE(frame);
+		Device.seqFrame.Process(rp_Frame);
+	}
 	ShaderBus::frame_latch_late();
 	STOP_PROFILE;
 	

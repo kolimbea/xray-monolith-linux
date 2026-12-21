@@ -4,6 +4,8 @@ class IKinematicsAnimated;
 class CBlend;
 class CGameObject;
 
+void LogMissingAnimation(LPCSTR model, LPCSTR motion);
+
 class anim_script_callback
 {
 	bool on_end;

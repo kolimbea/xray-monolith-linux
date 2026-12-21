@@ -9,6 +9,7 @@
 
 #include "pure.h"
 #include "../xrCore/xrSyncronize.h"
+#include <atomic>
 //#include "hw.h"
 #include "../xrCore/FTimer.h"
 #include "Stats.h"
@@ -257,7 +258,8 @@ public:
 	xr_delegate<void()> ParticleWorkerCallback;
 	xr_delegate<void()> ModelDefferClear;
 
-	bool isRendering;
+	// Read by the Lua GC worker while the main thread renders, so it must be atomic
+	std::atomic<bool> isRendering{false};
 
 	// CPU stamps of one frame for the perf hub, written only while frame_record_on
 	// Each field has one writer, and the hub reads them after the join

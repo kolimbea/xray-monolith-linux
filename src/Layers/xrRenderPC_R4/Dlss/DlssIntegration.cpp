@@ -92,6 +92,9 @@ Fvector lastPosition, lastDirection;
 float lastFov = 0;
 bool haveCamera = false;
 bool secondView = false, savedInScene = false, savedMainView = false;
+// XR_PIP_SCALE: the scope view's reduced size and depth buffer while secondView (invalid size: full size)
+dlss::Size secondSize;
+ID3DDepthStencilView* secondDepth = nullptr;
 dlss::Offset savedJitter;
 bool reportedEvaluation = false;
 string512 backendError = {};
@@ -423,15 +426,43 @@ void SupportSummary(char* text, unsigned size)
     xr_strcat(text, size, " vk=1");
 #endif
 }
-unsigned RenderWidth() { return renderSize.Valid() ? renderSize.width : Device.dwWidth; }
-unsigned RenderHeight() { return renderSize.Valid() ? renderSize.height : Device.dwHeight; }
+unsigned RenderWidth()
+{
+    if (secondView && secondSize.Valid()) return secondSize.width;
+    return renderSize.Valid() ? renderSize.width : Device.dwWidth;
+}
+unsigned RenderHeight()
+{
+    if (secondView && secondSize.Valid()) return secondSize.height;
+    return renderSize.Valid() ? renderSize.height : Device.dwHeight;
+}
+bool SecondViewScaled() { return secondView && secondSize.Valid(); }
+float PipScale()
+{
+    static const float scale = [] {
+        const char* v = getenv("XR_PIP_SCALE");
+        float s = v && v[0] ? float(atof(v)) : 1.f; // full size for the release (0.75 not measured)
+        if (!(s > 0.f) || s >= 1.f)
+            s = 1.f;
+        else if (s < 0.5f)
+            s = 0.5f;
+        if (s < 1.f)
+            Msg("* [SVP] XR_PIP_SCALE: scope view rendered at %.2f of the scene size", s);
+        return s;
+    }();
+    return scale;
+}
 bool Configured() { return configured; }
 bool HdrInput() { return configured && hdrInput; }
 bool Active() { return configured && inScene && mainView && BackendReady(); }
 unsigned UpscalerKind() { return Active() ? (UsesFsr() ? 1u : 2u) : 0u; }
 Offset RasterJitter() { return rasterJitter; }
 Offset PreviousRasterJitter() { return previousJitter; }
-ID3DDepthStencilView* SceneDepth() { return inScene && configured ? sceneDepthView.Get() : HW.pBaseZB; }
+ID3DDepthStencilView* SceneDepth()
+{
+    if (inScene && secondView && secondDepth) return secondDepth;
+    return inScene && configured ? sceneDepthView.Get() : HW.pBaseZB;
+}
 ID3D11Texture2D* SceneDepthTexture() { return sceneDepth.Get(); }
 ID3D11Texture2D* Output()
 {
@@ -492,7 +523,7 @@ void EndScene(bool invalidateHistory)
     if (invalidateHistory) { ResetHistory(); jitterIndex = 0; haveCamera = false; previousJitter = {}; }
 }
 
-void BeginSecondView()
+void BeginSecondView(unsigned width, unsigned height, ID3DDepthStencilView* depth)
 {
     if (secondView) return;
     secondView = true;
@@ -501,6 +532,15 @@ void BeginSecondView()
     savedJitter = rasterJitter;
     mainView = false;
     rasterJitter = {};
+    secondSize = {};
+    secondDepth = nullptr;
+    if (width && height && depth)
+    {
+        secondSize = {width, height};
+        secondDepth = depth;
+        const D3D11_VIEWPORT viewport{0, 0, float(width), float(height), 0, 1};
+        HW.pContext->RSSetViewports(1, &viewport);
+    }
 }
 
 // Back to the main view's scene as BeginScene left it: viewport, mip bias, jitter.
@@ -508,10 +548,13 @@ void EndSecondView()
 {
     if (!secondView) return;
     secondView = false;
+    const bool scaled = secondSize.Valid();
+    secondSize = {};
+    secondDepth = nullptr;
     inScene = savedInScene;
     mainView = savedMainView;
     rasterJitter = savedJitter;
-    if (configured && inScene)
+    if ((configured && inScene) || scaled)
     {
         const D3D11_VIEWPORT viewport{0, 0, float(RenderWidth()), float(RenderHeight()), 0, 1};
         HW.pContext->RSSetViewports(1, &viewport);

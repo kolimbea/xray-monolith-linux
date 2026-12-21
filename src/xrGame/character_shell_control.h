@@ -15,6 +15,11 @@ public:
 	void TestForWounded(const Fmatrix& xform, IKinematics* CKA);
 	void UpdateFrictionAndJointResistanse(CPhysicsShell* sh);
 	void CalculateTimeDelta();
+	// NG 1.0.4 stuck-ragdoll watchdog: damp after 3.5 s, sleep after 6 s of < 25 cm drift.
+	// blocked = drag / recent hit / death anim / moving support: reset and undo damping.
+	void UpdateStuckWatchdog(CPhysicsShell* sh, bool blocked);
+	// true shortly before the watchdog would act (lets the caller run costlier checks lazily)
+	bool StuckWatchdogArmed() const { return m_stuck_anchor_init && m_stuck_time > 3.0f; }
 private:
 	//skeleton modell(!share?)
 	float skel_airr_lin_factor;
@@ -48,4 +53,11 @@ private:
 	//gray_wolf>
 	float m_curr_skin_friction_in_death;
 	//gray_wolf<
+
+	// Stuck dead-body ragdoll damping/sleep watchdog (runtime only, not saved)
+	void ResetStuckWatchdog(CPhysicsShell* sh);
+	float m_stuck_time;
+	Fvector m_stuck_anchor;
+	bool m_stuck_anchor_init;
+	bool m_stuck_damped;
 };

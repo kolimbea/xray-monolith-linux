@@ -2,6 +2,9 @@
 #define r_backendH
 #pragma once
 
+// colour targets the backend tracks (D3D11 allows 8)
+#define XR_RT_SLOTS 5
+
 //#define RBackend_PGO
 
 #ifdef	RBackend_PGO
@@ -147,9 +150,13 @@ public:
 	DWORD dummy2; //	Padding to avoid warning	
 #endif
 private:
-	// Render-targets
-	ID3DRenderTargetView* pRT[4];
+	// Render-targets: G-buffer slots 0-3, slot 4 = material of the realistic shader set (rt_Material)
+	ID3DRenderTargetView* pRT[XR_RT_SLOTS];
 	ID3DDepthStencilView* pZB;
+public:
+	// textures of the pass being set (set_Element): read by constant binders that depend on the material
+	const STextureList* pass_textures = nullptr;
+private:
 
 	// Vertices/Indices/etc
 #if defined(USE_DX10) || defined(USE_DX11)
@@ -422,6 +429,11 @@ public:
 		if (C) constants.seta(C, e, x, y, z, w);
 	}
 #if defined(USE_DX10) || defined(USE_DX11)
+	// T-0092: float4 array rows [first, first + rows) in one copy per destination (range validated by the caller)
+	ICF void set_ca_rows(R_constant* C, u32 first, const Fvector4* data, u32 rows)
+	{
+		if (C) constants.seta_rows(C, first, data, rows);
+	}
 	ICF void set_c(R_constant* C, float A) { if (C) constants.set(C, A); }
 	ICF void set_c(R_constant* C, int A) { if (C) constants.set(C, A); }
 	ICF void set_c_bytes(R_constant* C, const void* data, u32 bytes) { if (C) constants.set_bytes(C, data, bytes); }
@@ -468,6 +480,9 @@ public:
 #ifdef USE_DX11
 	// Indexed draw of `instances` copies (SV_InstanceID 0..instances-1), PC primitives each.
 	ICF void Render_Instanced(D3DPRIMITIVETYPE T, u32 baseV, u32 countV, u32 startI, u32 PC, u32 instances);
+	// Indexed instanced draw whose D3D11_DRAW_INDEXED_INSTANCED_INDIRECT_ARGS (5 uints) are at `offset` in `args`
+	// (written on the GPU). The vertex/primitive statistics are not counted (the CPU does not know the count).
+	ICF void Render_IndexedIndirect(D3DPRIMITIVETYPE T, ID3D11Buffer* args, UINT offset);
 	ICF void Compute(UINT ThreadGroupCountX, UINT ThreadGroupCountY, UINT ThreadGroupCountZ);
 	ICF void ComputeIndirect(ID3D11Buffer* args, UINT offset);
 #endif

@@ -609,9 +609,11 @@ void CRenderTarget::phase_bus(u32 stage)
 	const bool svp = Device.m_SecondViewport.IsSVPFrame();
 	CRT* scene = bus_scene_target(stage);
 
-	ID3DRenderTargetView* saved_rt[4];
-	for (u32 i = 0; i < 4; ++i)
+	ID3DRenderTargetView* saved_rt[XR_RT_SLOTS];
+	for (u32 i = 0; i < XR_RT_SLOTS; ++i)
 		saved_rt[i] = RCache.get_RT(i);
+	// bus passes write at most 4 outputs: the material slot stays unbound while they run
+	RCache.set_RT(nullptr, 4);
 	ID3DDepthStencilView* saved_zb = RCache.get_ZB();
 	D3D_VIEWPORT saved_vp[1];
 	UINT viewports = 1;
@@ -626,6 +628,10 @@ void CRenderTarget::phase_bus(u32 stage)
 		if (r.reads_image)
 		{
 			CRT* scratch = stage == ShaderBus::stage_scene ? &*bus_scene_copy : &*rt_Generic_0;
+			// XR_PIP_SCALE: a scaled scope pass mirrors only the targets that existed when its set was built; a
+			// scratch made later keeps the main size, and a copy between sizes is invalid: skip the pass there
+			if (scratch->dwWidth != scene->dwWidth || scratch->dwHeight != scene->dwHeight)
+				continue;
 			RCache.set_RT(nullptr);
 			RCache.unbind_texture(&*scratch->pTexture);
 			HW.pContext->CopyResource(scratch->pSurface, scene->pSurface);
@@ -662,6 +668,8 @@ void CRenderTarget::phase_bus(u32 stage)
 				continue;
 			if (r.spec.runs & 1)
 			{
+				if (!own || own->dwWidth != pong->dwWidth || own->dwHeight != pong->dwHeight)
+					continue; // XR_PIP_SCALE: one mirrored for the scope pass, the other not (see above)
 				RCache.set_RT(nullptr);
 				RCache.unbind_texture(&*pong->pTexture);
 				HW.pContext->CopyResource(pong->pSurface, own->pSurface);
@@ -731,7 +739,7 @@ void CRenderTarget::phase_bus(u32 stage)
 		}
 	}
 
-	for (u32 i = 0; i < 4; ++i)
+	for (u32 i = 0; i < XR_RT_SLOTS; ++i)
 		RCache.set_RT(saved_rt[i], i);
 	RCache.set_ZB(saved_zb);
 	HW.pContext->RSSetViewports(viewports, saved_vp);

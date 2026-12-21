@@ -78,6 +78,14 @@ void CBlender_blur::Compile(CBlender_Compile& C)
 }
 
 
+// ssfx_ssr.ps and ssfx_ssr_gloss.ps declare s_motion_vectors / s_prev_pos as Texture2D even under
+// USE_MSAA. With MSAA the engine targets are multisampled, so bind the single-sample resolves made
+// by CRenderTarget::phase_ssfx_ssr. g_ssr_msaa_resolve is the CRenderTarget constructor's decision
+// (it also allocated the copies), so the bindings never name a target that was not created.
+extern bool g_ssr_msaa_resolve;
+static LPCSTR ssr_motion_vectors_rt() { return g_ssr_msaa_resolve ? r2_RT_ssfx_motion_vectors_r : r2_RT_ssfx_motion_vectors; }
+static LPCSTR ssr_prev_pos_rt() { return g_ssr_msaa_resolve ? r2_RT_ssfx_prevPos_r : r2_RT_ssfx_prevPos; }
+
 CBlender_ssfx_ssr::CBlender_ssfx_ssr() { description.CLS = 0; }
 
 CBlender_ssfx_ssr::~CBlender_ssfx_ssr()
@@ -96,8 +104,8 @@ void CBlender_ssfx_ssr::Compile(CBlender_Compile& C)
 		C.r_dx10Texture("s_position", r2_RT_P);
 		C.r_dx10Texture("ssr_image", r2_RT_ssfx_ssr); // Prev Frame
 		C.r_dx10Texture("s_rimage", "$user$generic_temp");
-		C.r_dx10Texture("s_motion_vectors", r2_RT_ssfx_motion_vectors);
-		C.r_dx10Texture("s_prev_pos", r2_RT_ssfx_prevPos);
+		C.r_dx10Texture("s_motion_vectors", ssr_motion_vectors_rt());
+		C.r_dx10Texture("s_prev_pos", ssr_prev_pos_rt());
 		C.r_dx10Texture("s_gloss_data", r2_RT_ssfx_temp3);
 
 		C.r_dx10Texture("blue_noise", "fx\\blue_noise");
@@ -158,7 +166,7 @@ void CBlender_ssfx_ssr::Compile(CBlender_Compile& C)
 
 		C.r_dx10Texture("s_position", r2_RT_P);
 		C.r_dx10Texture("s_diffuse", r2_RT_albedo);
-		C.r_dx10Texture("s_motion_vectors", r2_RT_ssfx_motion_vectors);
+		C.r_dx10Texture("s_motion_vectors", ssr_motion_vectors_rt());
 
 		C.r_dx10Texture("env_s0", r2_T_envs0);
 		C.r_dx10Texture("env_s1", r2_T_envs1);
@@ -264,6 +272,8 @@ void CBlender_ssfx_ao::Compile(CBlender_Compile& C)
 		C.r_dx10Texture("ssfx_ao", r2_RT_ssfx_ao);
 
 		C.r_dx10Texture("s_prev_pos", r2_RT_ssfx_prevPos);
+		// albedo for multi-bounce AO in the realistic set (ignored by shaders that do not declare it)
+		C.r_dx10Texture("s_diffuse", r2_RT_albedo);
 
 		C.r_dx10Texture("jitter0", JITTER(0));
 

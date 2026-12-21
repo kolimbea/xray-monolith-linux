@@ -18,10 +18,19 @@ foreach(f ${XRCORE_SRC})
 endforeach()
 
 set(LINUX_DIR ${XR_SRC}/Common/linux)
-add_library(xrCore SHARED ${XRCORE_SRC}
+# the "realistic" shader set built into the engine (xrCore/ShaderSet.cpp)
+set(SHADER_SET_DIR ${XR_SRC}/shaders_realistic)
+file(GLOB_RECURSE SHADER_SET_FILES CONFIGURE_DEPENDS ${SHADER_SET_DIR}/*)
+set(SHADER_SET_CPP ${CMAKE_CURRENT_BINARY_DIR}/shader_set_embedded.cpp)
+add_custom_command(OUTPUT ${SHADER_SET_CPP}
+    COMMAND ${CMAKE_COMMAND} -DSRC_DIR=${SHADER_SET_DIR} -DOUT=${SHADER_SET_CPP} -P ${CMAKE_SOURCE_DIR}/cmake/embed_shaders.cmake
+    DEPENDS ${SHADER_SET_FILES} ${CMAKE_SOURCE_DIR}/cmake/embed_shaders.cmake
+    COMMENT "Embedding the realistic shader set")
+
+add_library(xrCore SHARED ${XRCORE_SRC} ${SHADER_SET_CPP}
     ${LINUX_DIR}/io_compat.cpp ${LINUX_DIR}/path_resolve.cpp ${LINUX_DIR}/win32_file.cpp ${LINUX_DIR}/win32_system.cpp
     ${LINUX_DIR}/win32_text.cpp ${LINUX_DIR}/xrDebug_linux.cpp)
-target_compile_definitions(xrCore PRIVATE XRCORE_EXPORTS PURE_ALLOC)
+target_compile_definitions(xrCore PRIVATE XRCORE_EXPORTS PURE_ALLOC XR_SHADER_SET_EMBEDDED)
 target_include_directories(xrCore PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(xrCore PUBLIC xr_common SDL3::SDL3 TBB::tbb Iconv::Iconv PRIVATE pthread)
 

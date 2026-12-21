@@ -10,8 +10,14 @@
 #include <filesystem>
 #include <chrono>
 #include <atomic>
+#include <condition_variable>
+#include <cstring>
 #include <map>
 #include <mutex>
+#include <thread>
+#include <unordered_map>
+#include <pthread.h>
+#include <sys/resource.h>
 
 namespace xrvk
 {
@@ -21,6 +27,24 @@ namespace xrvk
     {
         std::mutex lock;
         std::map<std::array<uint64_t, size_t(Stage::Count)>, std::unique_ptr<Program>> programs;
+
+        // Prelink (see prelink below). The live modules by content hash, so a combination recorded by an
+        // earlier run (module ids are per-run counters) can be found again. Lock order: lock, modules_lock.
+        struct Registered
+        {
+            uint64_t id;
+            std::weak_ptr<const ShaderModule> module;
+        };
+        std::mutex modules_lock;
+        std::unordered_map<uint64_t, Registered> by_hash; // the newest module of each content
+        std::unordered_map<uint64_t, uint64_t> hash_of;   // module id -> content hash, for every live module
+
+        std::mutex worker_lock; // never held while taking another lock
+        std::condition_variable wake;
+        uint64_t registered = 0;   // modules registered so far: a change asks for a scan
+        bool list_changed = false; // a new combination was recorded: the list file wants a write
+        std::atomic<bool> stop{false};
+        std::thread worker;
     };
 
     Device::Device() : programs(std::make_unique<ProgramCache>())
@@ -29,6 +53,16 @@ namespace xrvk
 
     Device::~Device()
     {
+        // the worker links into this device's cache: it stops (after its current link) before the cache dies
+        if (programs->worker.joinable())
+        {
+            {
+                std::lock_guard<std::mutex> g(programs->worker_lock);
+                programs->stop = true;
+            }
+            programs->wake.notify_all();
+            programs->worker.join();
+        }
         if (dxgi)
             dxgi->Release();
         if (Core *c = core(); c && !programs->programs.empty())
@@ -196,7 +230,7 @@ namespace xrvk
             return dir;
         }
 
-        std::string binary_cache_path(const std::vector<VkShaderCreateInfoEXT> &infos)
+        std::string binary_cache_path(const std::vector<VkShaderCreateInfoEXT> &infos, const std::vector<VkDescriptorSetLayoutBinding> &bindings)
         {
             const std::string dir = binary_cache_dir();
             if (dir.empty())
@@ -211,6 +245,14 @@ namespace xrvk
             mix(&c->shader_binary_version, sizeof(c->shader_binary_version));
             // the binaries are made against the program's set layout, which differs between the two descriptor paths
             mix(&c->descriptor_sets, sizeof(c->descriptor_sets));
+            // and so do the binding types (constant buffers are dynamic in sets mode up to a device limit)
+            for (const VkDescriptorSetLayoutBinding &b : bindings)
+            {
+                mix(&b.binding, sizeof(b.binding));
+                mix(&b.descriptorType, sizeof(b.descriptorType));
+                mix(&b.descriptorCount, sizeof(b.descriptorCount));
+                mix(&b.stageFlags, sizeof(b.stageFlags));
+            }
             for (const VkShaderCreateInfoEXT &i : infos)
             {
                 mix(&i.stage, sizeof(i.stage));
@@ -288,8 +330,13 @@ namespace xrvk
             std::filesystem::rename(tmp, path, ec);
         }
 
+        // where the last create_program on this thread got its binaries, for the slow-link log: a slow link
+        // from the disk cache points at the driver, a compiled one at a cold or rejected cache
+        thread_local bool g_program_from_cache = false;
+
         std::unique_ptr<Program> create_program(const std::shared_ptr<const ShaderModule> (&stages)[size_t(Stage::Count)])
         {
+            g_program_from_cache = false;
             Core *c = core();
             auto p = std::make_unique<Program>();
             uint32_t descriptors = 0;
@@ -312,6 +359,22 @@ namespace xrvk
                     p->slots.push_back(slot);
                     descriptors += r.count;
                 }
+            }
+            // descriptor sets: constant buffers become dynamic up to the device limit, in binding order
+            p->dynamic_index.assign(p->bindings.size(), -1);
+            if (c->descriptor_sets)
+            {
+                std::vector<size_t> order(p->bindings.size());
+                for (size_t i = 0; i < order.size(); ++i)
+                    order[i] = i;
+                std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return p->bindings[a].binding < p->bindings[b].binding; });
+                for (size_t i : order)
+                    if (p->bindings[i].descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && p->bindings[i].descriptorCount == 1 &&
+                        p->dynamic_count < c->max_dynamic_uniform_buffers)
+                    {
+                        p->bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+                        p->dynamic_index[i] = int32_t(p->dynamic_count++);
+                    }
             }
             if (!c->descriptor_sets && descriptors > c->max_push_descriptors)
             {
@@ -371,9 +434,10 @@ namespace xrvk
             if (infos.size() > 1)
                 infos.back().flags |= VK_SHADER_CREATE_LINK_STAGE_BIT_EXT;
             std::vector<VkShaderEXT> out(infos.size());
-            const std::string cached = binary_cache_path(infos);
+            const std::string cached = binary_cache_path(infos, p->bindings);
             if (create_from_cache(c, cached, infos, out))
             {
+                g_program_from_cache = true;
                 for (size_t k = 0; k < which.size(); ++k)
                     p->shaders[which[k]] = out[k];
                 return p;
@@ -396,10 +460,322 @@ namespace xrvk
             return p;
         }
 
+        // Prelink. With a cold disk cache (first install, new SPIR-V, new driver) the programs of a level are
+        // compiled on their first draw right after the load: up to 200 ms each, seconds of hitches. Every
+        // linked combination is recorded by the content of its stages in a list next to the binary cache;
+        // once the modules of a listed combination exist again, a worker links it during the loading screen.
+        // The draw thread is unchanged: a program the worker has not finished is linked there as before.
+        // XR_VK_NO_PRELINK=1 turns it off (no list, no worker).
+        using StageHashes = std::array<uint64_t, size_t(Stage::Count)>; // content hash per stage, 0: unbound
+
+        bool prelink_enabled()
+        {
+            static const bool on = !getenv("XR_VK_NO_PRELINK") && !binary_cache_dir().empty();
+            return on;
+        }
+
+        // stable across runs, unlike module ids; the input SPIR-V, which the reflection is made from as well
+        uint64_t content_hash(Stage stage, const void *data, size_t size)
+        {
+            uint64_t h = 0x243f6a8885a308d3ull ^ (uint64_t(stage) << 56) ^ size;
+            const auto *b = static_cast<const uint8_t *>(data);
+            size_t i = 0;
+            for (; i + 8 <= size; i += 8) // a word at a time: thousands of shaders are hashed during a load
+            {
+                uint64_t w;
+                memcpy(&w, b + i, 8);
+                h ^= w * 0x9e3779b97f4a7c15ull;
+                h = ((h << 31) | (h >> 33)) * 0xbf58476d1ce4e5b9ull;
+            }
+            for (; i < size; ++i)
+                h = (h ^ b[i]) * 1099511628211ull;
+            h ^= h >> 30;
+            h *= 0xbf58476d1ce4e5b9ull;
+            h ^= h >> 27;
+            h *= 0x94d049bb133111ebull;
+            return (h ^ (h >> 31)) | 1; // never 0, the unbound stage
+        }
+
+        struct StageHashesHash
+        {
+            size_t operator()(const StageHashes &k) const
+            {
+                uint64_t h = 0;
+                for (uint64_t v : k)
+                    h = (h ^ v) * 0x9e3779b97f4a7c15ull;
+                return size_t(h ^ (h >> 32));
+            }
+        };
+
+        // The combinations of every run, one list per user (shared by the devices of this process). File:
+        // magic, count, count StageHashes; the oldest-used entries go beyond kMaxListed (stale SPIR-V).
+        constexpr char kListMagic[8] = {'X', 'R', 'V', 'K', 'P', 'L', '0', '1'};
+        constexpr size_t kMaxListed = 16384;
+
+        struct LinkList
+        {
+            std::mutex lock; // taken inside ProgramCache::lock; nothing is taken inside it
+            std::string path;
+            std::unordered_map<StageHashes, uint64_t, StageHashesHash> used; // -> last use (a clock tick)
+            uint64_t clock = 0;
+            bool loaded = false, dirty = false;
+        };
+
+        LinkList &link_list()
+        {
+            // never freed: a worker of a device leaked at exit may still use it during static destruction
+            static LinkList *l = [] {
+                auto *x = new LinkList();
+                x->path = binary_cache_dir() + "/programs.list";
+                return x;
+            }();
+            return *l;
+        }
+
+        void load_link_list(LinkList &l) // under l.lock; a short or foreign file is ignored (and rewritten)
+        {
+            l.loaded = true;
+            std::ifstream f(l.path, std::ios::binary);
+            char magic[sizeof(kListMagic)];
+            uint64_t n = 0;
+            if (!f || !f.read(magic, sizeof(magic)) || memcmp(magic, kListMagic, sizeof(magic)) ||
+                !f.read(reinterpret_cast<char *>(&n), sizeof(n)) || n > kMaxListed)
+                return;
+            std::vector<StageHashes> v(static_cast<size_t>(n));
+            if (n && !f.read(reinterpret_cast<char *>(v.data()), std::streamsize(n * sizeof(StageHashes))))
+                return;
+            if (f.peek() != std::ifstream::traits_type::eof())
+                return;
+            for (const StageHashes &k : v)
+                if (k != StageHashes{})
+                    l.used.emplace(k, ++l.clock); // file order is use order
+        }
+
+        // true when the combination is new to the list
+        bool record_link(const StageHashes &k)
+        {
+            LinkList &l = link_list();
+            std::lock_guard<std::mutex> g(l.lock);
+            if (!l.loaded)
+                load_link_list(l);
+            auto [it, added] = l.used.emplace(k, 0);
+            it->second = ++l.clock;
+            l.dirty |= added;
+            return added;
+        }
+
+        std::vector<StageHashes> link_list_snapshot()
+        {
+            LinkList &l = link_list();
+            std::lock_guard<std::mutex> g(l.lock);
+            if (!l.loaded)
+                load_link_list(l);
+            std::vector<StageHashes> v;
+            v.reserve(l.used.size());
+            for (const auto &e : l.used)
+                v.push_back(e.first);
+            return v;
+        }
+
+        // written whole under a temporary name like store_in_cache; on the worker, never on the draw thread
+        void flush_link_list()
+        {
+            LinkList &l = link_list();
+            std::vector<std::pair<uint64_t, StageHashes>> v;
+            {
+                std::lock_guard<std::mutex> g(l.lock);
+                if (!l.dirty)
+                    return;
+                l.dirty = false;
+                v.reserve(l.used.size());
+                for (const auto &e : l.used)
+                    v.push_back({e.second, e.first});
+            }
+            std::sort(v.begin(), v.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+            if (v.size() > kMaxListed)
+            {
+                const size_t drop = v.size() - kMaxListed;
+                std::lock_guard<std::mutex> g(l.lock);
+                for (size_t i = 0; i < drop; ++i)
+                    if (auto it = l.used.find(v[i].second); it != l.used.end() && it->second == v[i].first)
+                        l.used.erase(it);
+                v.erase(v.begin(), v.begin() + std::ptrdiff_t(drop));
+            }
+            std::string data(kListMagic, sizeof(kListMagic));
+            const uint64_t n = v.size();
+            data.append(reinterpret_cast<const char *>(&n), sizeof(n));
+            for (const auto &e : v)
+                data.append(reinterpret_cast<const char *>(e.second.data()), sizeof(StageHashes));
+            static std::atomic<uint64_t> serial{0}; // two devices' workers may write at once
+            const std::string tmp = l.path + "." + std::to_string(uint64_t(getpid())) + "." + std::to_string(serial++);
+            {
+                std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+                if (!f.write(data.data(), std::streamsize(data.size())))
+                {
+                    std::error_code ec;
+                    std::filesystem::remove(tmp, ec);
+                    return;
+                }
+            }
+            std::error_code ec;
+            std::filesystem::rename(tmp, l.path, ec);
+        }
+
+        void wake_worker(ProgramCache &pc, bool registered, bool list_changed)
+        {
+            {
+                std::lock_guard<std::mutex> g(pc.worker_lock);
+                pc.registered += registered;
+                pc.list_changed |= list_changed;
+            }
+            pc.wake.notify_one();
+        }
+
+        // Links every listed combination whose stage modules are all alive and that the cache lacks.
+        void prelink(Device *dev)
+        {
+            ProgramCache &pc = *dev->programs;
+            if (!core())
+                return;
+            const std::vector<StageHashes> list = link_list_snapshot();
+            std::vector<std::pair<StageHashes, std::array<uint64_t, size_t(Stage::Count)>>> todo;
+            {
+                std::lock_guard<std::mutex> g(pc.modules_lock);
+                for (const StageHashes &h : list)
+                {
+                    std::array<uint64_t, size_t(Stage::Count)> key{};
+                    bool ok = true;
+                    for (size_t s = 0; s < key.size() && ok; ++s)
+                    {
+                        if (!h[s])
+                            continue;
+                        auto it = pc.by_hash.find(h[s]);
+                        ok = it != pc.by_hash.end() && !it->second.module.expired();
+                        if (ok)
+                            key[s] = it->second.id;
+                    }
+                    if (ok)
+                        todo.push_back({h, key});
+                }
+            }
+            const auto t0 = std::chrono::steady_clock::now();
+            size_t linked = 0, from_cache = 0;
+            for (const auto &[h, key] : todo)
+            {
+                if (pc.stop)
+                    break;
+                {
+                    std::lock_guard<std::mutex> g(pc.lock);
+                    if (pc.programs.count(key))
+                        continue;
+                }
+                std::shared_ptr<const ShaderModule> stages[size_t(Stage::Count)];
+                bool ok = true;
+                {
+                    std::lock_guard<std::mutex> g(pc.modules_lock);
+                    for (size_t s = 0; s < key.size() && ok; ++s)
+                    {
+                        if (!key[s])
+                            continue;
+                        auto it = pc.by_hash.find(h[s]);
+                        ok = it != pc.by_hash.end() && it->second.id == key[s] && (stages[s] = it->second.module.lock()) &&
+                             stages[s]->info.stage == Stage(s);
+                    }
+                }
+                if (!ok)
+                    continue;
+                // no lock held: the draw thread may link the same program meanwhile, the second one is dropped
+                std::unique_ptr<Program> p = create_program(stages);
+                if (!p)
+                    continue; // left to the draw thread, which caches (and has logged) the failure as before
+                const bool cached = g_program_from_cache;
+                bool inserted = false;
+                {
+                    std::lock_guard<std::mutex> g(pc.lock);
+                    if (!pc.programs.count(key))
+                    {
+                        // forget_shader_module unregisters before it takes `lock` to drop programs: a module
+                        // still registered here gets this program dropped too, one that is not would leave
+                        // a program under a dead id
+                        std::lock_guard<std::mutex> m(pc.modules_lock);
+                        inserted = std::all_of(key.begin(), key.end(), [&](uint64_t id) { return !id || pc.hash_of.count(id); });
+                        if (inserted)
+                            pc.programs.emplace(key, std::move(p));
+                    }
+                }
+                // a dropped program was never recorded into a command buffer: destroyed at once, outside the lock
+                p.reset();
+                if (inserted)
+                {
+                    ++linked;
+                    from_cache += cached;
+                    record_link(h);
+                }
+            }
+            if (linked)
+                log("* vk: prelinked %zu programs in %.0f ms on a worker (%zu from the disk cache)", linked,
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), from_cache);
+        }
+
+        void prelink_worker(Device *dev)
+        {
+            ProgramCache &pc = *dev->programs;
+            setpriority(PRIO_PROCESS, 0, 10); // Linux: this thread only; it must not take time from the game
+            pthread_setname_np(pthread_self(), "xrvk-prelink");
+            uint64_t scanned = 0;
+            std::unique_lock<std::mutex> lk(pc.worker_lock);
+            while (!pc.stop)
+            {
+                pc.wake.wait(lk, [&] { return pc.stop || pc.registered != scanned || pc.list_changed; });
+                // new links come in bursts: one list write a second after one, the list is in no hurry
+                if (pc.registered == scanned)
+                    pc.wake.wait_for(lk, std::chrono::seconds(1), [&] { return pc.stop || pc.registered != scanned; });
+                // the CreateXShader calls of a level load: one scan once they pause (or every 0.5 s of a long load)
+                const auto cap = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+                for (uint64_t r = pc.registered; r != scanned && !pc.stop && std::chrono::steady_clock::now() < cap; r = pc.registered)
+                    if (!pc.wake.wait_for(lk, std::chrono::milliseconds(30), [&] { return pc.stop || pc.registered != r; }))
+                        break;
+                if (pc.stop)
+                    break;
+                const bool scan = pc.registered != scanned;
+                scanned = pc.registered;
+                pc.list_changed = false;
+                lk.unlock();
+                if (scan)
+                    prelink(dev);
+                flush_link_list();
+                lk.lock();
+            }
+            lk.unlock();
+            flush_link_list();
+        }
+
+        void register_module(ID3D11Device *device, uint64_t hash, const std::shared_ptr<const ShaderModule> &m)
+        {
+            auto *dev = static_cast<Device *>(device);
+            if (!dev || !dev->programs)
+                return;
+            ProgramCache &pc = *dev->programs;
+            {
+                std::lock_guard<std::mutex> g(pc.modules_lock);
+                pc.by_hash[hash] = {m->id, m};
+                pc.hash_of[m->id] = hash;
+            }
+            {
+                std::lock_guard<std::mutex> g(pc.worker_lock);
+                if (!pc.worker.joinable() && !pc.stop)
+                    pc.worker = std::thread(prelink_worker, dev);
+            }
+            wake_worker(pc, true, false);
+        }
+
+        // one counter for every shader type: a static inside the template below would give each stage its own
+        // sequence, and forget_shader_module / the state tracer match module ids without looking at the stage
+        std::atomic<uint64_t> next_shader_module_id{1};
+
         template <class T>
         HRESULT create_shader(ID3D11Device *dev, Stage stage, const void *code, SIZE_T size, T **out)
         {
-            static std::atomic<uint64_t> next_id{1};
             if (!out)
                 return S_FALSE; // D3D11: validate only
             *out = nullptr;
@@ -419,7 +795,9 @@ namespace xrvk
                 return E_INVALIDARG;
             }
             m->code = strip_reflection_info(code, size);
-            m->id = next_id++;
+            m->id = next_shader_module_id++;
+            if (prelink_enabled())
+                register_module(dev, content_hash(stage, code, size), m);
             auto *s = new Shader<T>();
             s->xrvk_device = dev;
             s->module = std::move(m);
@@ -433,6 +811,18 @@ namespace xrvk
         auto *dev = static_cast<Device *>(device);
         if (!dev || !dev->programs || !module_id)
             return;
+        if (prelink_enabled())
+        {
+            // before the programs go: the worker never inserts a program of an unregistered module
+            ProgramCache &pc = *dev->programs;
+            std::lock_guard<std::mutex> g(pc.modules_lock);
+            if (auto h = pc.hash_of.find(module_id); h != pc.hash_of.end())
+            {
+                if (auto it = pc.by_hash.find(h->second); it != pc.by_hash.end() && it->second.id == module_id)
+                    pc.by_hash.erase(it);
+                pc.hash_of.erase(h);
+            }
+        }
         // the programs leave the cache now (no context binds a released shader); their Vulkan objects and
         // memory go once the GPU finished the recorded frames, after which every context's state_cb has
         // changed, so a stale bound_program pointer is never compared with a new program at its address
@@ -468,13 +858,34 @@ namespace xrvk
         auto it = programs->programs.find(key);
         if (it == programs->programs.end())
         {
-            // linking runs on the draw thread the first time a stage combination is drawn: a slow one is a hitch
+            // linking runs on the draw thread the first time a stage combination is drawn unless the prelink
+            // worker was first: a slow one is a hitch
             const auto t0 = std::chrono::steady_clock::now();
             it = programs->programs.emplace(key, create_program(stages)).first; // a failure is cached as null
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             static std::atomic<int> slow{0};
             if (ms > 2.0 && slow++ < 200)
-                log("* vk: program %zu linked on first draw in %.1f ms", programs->programs.size(), ms);
+                log("* vk: program %zu linked on first draw in %.1f ms (%s)", programs->programs.size(), ms,
+                    g_program_from_cache ? "disk cache" : "compiled");
+            if (it->second && prelink_enabled())
+            {
+                // recorded for the next run's prelink, by content; the file is written by the worker
+                StageHashes h{};
+                bool known = true;
+                {
+                    std::lock_guard<std::mutex> m(programs->modules_lock);
+                    for (size_t s = 0; s < key.size() && known; ++s)
+                        if (key[s])
+                        {
+                            auto hit = programs->hash_of.find(key[s]);
+                            known = hit != programs->hash_of.end();
+                            if (known)
+                                h[s] = hit->second;
+                        }
+                }
+                if (known && record_link(h))
+                    wake_worker(*programs, false, true);
+            }
         }
         return it->second.get();
     }

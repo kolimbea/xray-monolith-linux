@@ -159,6 +159,90 @@ public:
 };
 }
 
+#ifdef USE_DX11
+// r__pip_static_clip (diagnostic only): while r__scope_scissor scissors the scope pass, counts the static opaque
+// G-buffer draws whose bounds project wholly outside that scissor, i.e. the draws a CPU-side rejection could save.
+// It never skips one: a draw's box bounds what it rasterizes only if its vertex shader places vertices at
+// m_WVP * position, and a shader name proves nothing about that (mods replace deffer_base_*.vs under the stock
+// names). Skipping needs a verified implementation (e.g. a digest of the loaded vertex shader recorded where it is
+// created) that this layer does not have. r4_R_render.cpp arms the count around the scope pass's priority-0 static
+// submission only, after it has checked that the scissor is active and every bound target is the scissored size.
+namespace
+{
+struct pip_static_clip_state
+{
+	const CDSGraphManager* graph = nullptr; // armed for this graph's priority-0 static queue only
+	Fmatrix xform; // the view-projection the static draws use (their world transform is identity)
+	float x0 = 0.f, x1 = 0.f, y0 = 0.f, y1 = 0.f; // clip-space x/y box holding every pixel centre of the scissor
+	u32 draws = 0, eligible = 0, outside = 0;
+} s_pip_static_clip;
+
+// The vertex shaders uber_deffer names for level geometry (deffer_base[_lmh]_{flat,bump}[_d]); stock, they place a
+// vertex at m_WVP * position. Only a name: the loaded implementation is not verified (see above).
+bool pip_static_clip_vs_stock_name(const SVS* vs)
+{
+	if (!vs || !vs->cName.c_str())
+		return false;
+	static const char* const names[] = {"deffer_base_flat", "deffer_base_flat_d", "deffer_base_bump", "deffer_base_bump_d",
+		"deffer_base_lmh_flat", "deffer_base_lmh_flat_d", "deffer_base_lmh_bump", "deffer_base_lmh_bump_d"};
+	for (const char* name : names)
+		if (!xr_strcmp(vs->cName.c_str(), name))
+			return true;
+	return false;
+}
+
+// Counts a static draw. Eligible: plain static mesh, stock-named vertex shader, no geometry or tessellation stage,
+// the scope projection, a valid box. Outside: also all eight box corners past the near plane (the convex box then
+// projects inside the hull of its projected corners) with that hull's bounds clear of the widened scissor box.
+void pip_static_clip_count(const RenderPacket& packet, bool vs_stock_name)
+{
+	pip_static_clip_state& s = s_pip_static_clip;
+	++s.draws;
+	const dxRender_Visual* V = packet.item.pVisual;
+	if (!vs_stock_name || packet.item.fov != 0.f || packet.pGS || packet.pHS || packet.pDS ||
+		(V->Type != MT_NORMAL && V->Type != MT_PROGRESSIVE))
+		return;
+	const Fbox& box = V->vis.box;
+	if (!(box.min.x <= box.max.x && box.min.y <= box.max.y && box.min.z <= box.max.z))
+		return;
+	++s.eligible;
+	const Fmatrix& M = s.xform;
+	float x0 = flt_max, x1 = -flt_max, y0 = flt_max, y1 = -flt_max;
+	for (int i = 0; i < 8; ++i)
+	{
+		Fvector c;
+		box.getpoint(i, c);
+		const float w = c.x * M._14 + c.y * M._24 + c.z * M._34 + M._44;
+		const float z = c.x * M._13 + c.y * M._23 + c.z * M._33 + M._43;
+		if (!(w > 1e-4f) || !(z >= 0.f)) // behind the eye or through the near plane (NaN fails here too)
+			return;
+		const float x = (c.x * M._11 + c.y * M._21 + c.z * M._31 + M._41) / w;
+		const float y = (c.x * M._12 + c.y * M._22 + c.z * M._32 + M._42) / w;
+		x0 = std::min(x0, x), x1 = std::max(x1, x), y0 = std::min(y0, y), y1 = std::max(y1, y);
+	}
+	if (x1 < s.x0 || x0 > s.x1 || y1 < s.y0 || y0 > s.y1)
+		++s.outside;
+}
+} // namespace
+
+// r4_R_render.cpp: ndc = (x0, x1, y0, y1), the scissor in clip-space x/y already widened by its margin
+void pip_static_clip_arm(const CDSGraphManager* graph, const Fmatrix& xform, const Fvector4& ndc)
+{
+	pip_static_clip_state& s = s_pip_static_clip;
+	s.graph = graph;
+	s.xform = xform;
+	s.x0 = ndc.x, s.x1 = ndc.y, s.y0 = ndc.z, s.y1 = ndc.w;
+	s.draws = s.eligible = s.outside = 0;
+}
+
+void pip_static_clip_disarm(u32& draws, u32& eligible, u32& outside)
+{
+	pip_static_clip_state& s = s_pip_static_clip;
+	s.graph = nullptr;
+	draws = s.draws, eligible = s.eligible, outside = s.outside;
+}
+#endif
+
 template<typename T, bool Reverse, bool BusMask>
 void CDSGraphManager::r_dsgraph_render_graph_sorted(R_dsgraph::mapDSGraphItems<T, Reverse>& graph, bool _clear)
 {
@@ -200,9 +284,12 @@ void CDSGraphManager::r_dsgraph_render_graph_sorted(R_dsgraph::mapDSGraphItems<T
 #endif
 }
 
-template<bool BusMask>
+template<bool BusMask, CDSGraphManager::StaticSubset Subset>
 void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _priority, bool _clear, bool static_geometry)
 {
+	constexpr bool filtered = Subset != StaticSubset::All;
+	static_assert(!filtered || !BusMask);
+	VERIFY(!filtered || (static_geometry && !_clear));
 	RCache.set_xform_world(Fidentity);
 #ifdef USE_DX11
 	RCache.set_xform_world_prev(Fidentity);
@@ -217,7 +304,9 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
 			continue;
 
 		// 1. Sort by generated sort key to replicate previous fixed map behaviour
-		if constexpr (!BusMask)
+		// The full draw on the capture frame sorted the retained light queues. Re-sorting
+		// between subsets could reorder packets with equal keys.
+		if constexpr (!BusMask && !filtered)
 		{
 			PROF_EVENT("r_dsgraph_sort", PROF_CAT(Rendering));
 			if (queue.size() < 4096)
@@ -246,9 +335,18 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
 		STextureList* pTextures = nullptr;
 
         u64 high = 0;
+#ifdef USE_DX11
+		// r__pip_static_clip: armed for this graph's priority-0 static queue during the scope pass only (counts)
+		const bool clip_test = !BusMask && static_geometry && _priority == 0 && s_pip_static_clip.graph == this;
+		bool clip_vs_stock_name = false;
+#endif
 
         for (auto& packet : queue)
         {
+            if constexpr (filtered)
+                if (packet.item.smap_plain != (Subset == StaticSubset::PlainDepth))
+                    continue;
+
 #if defined(USE_DX10) || defined(USE_DX11)
             u32 value = 0;
             if constexpr (BusMask)
@@ -259,8 +357,13 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
             }
 #endif
 
+            // A queue may start after a skipped state change (a filtered subset, or any earlier
+            // pass that left a GS/HS/DS bound). Bind even null optional stages on every queue's
+            // first draw so it cannot inherit them (T-0098: the dynamic queue after a filtered
+            // static subset). RCache skips unchanged stages, so this costs compares only.
+            const bool first = !pState;
             auto& currentKey = packet.sortKey;
-            if (currentKey.high != high)
+            if (first || currentKey.high != high)
             {
                 high = currentKey.high;
 
@@ -271,7 +374,7 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
                 }
 
 #if defined(USE_DX10) || defined(USE_DX11)
-                if (packet.pGS != pGS)
+                if (first || packet.pGS != pGS)
                 {
                     pGS = packet.pGS;
                     RCache.set_GS(pGS);
@@ -279,12 +382,12 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
 #endif
 
 #ifdef USE_DX11
-                if (packet.pHS != pHS)
+                if (first || packet.pHS != pHS)
                 {
                     pHS = packet.pHS;
                     RCache.set_HS(pHS);
                 }
-                if (packet.pDS != pDS)
+                if (first || packet.pDS != pDS)
                 {
                     pDS = packet.pDS;
                     RCache.set_DS(pDS);
@@ -297,11 +400,15 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
             {
                 pVS = packet.pVS;
                 RCache.set_VS(pVS);
+#ifdef USE_DX11
+                if (clip_test)
+                    clip_vs_stock_name = pip_static_clip_vs_stock_name(pVS);
+#endif
             }
 
             if constexpr (!BusMask)
             {
-                if (packet.pPS != pPS)
+                if (first || packet.pPS != pPS)
                 {
                     pPS = packet.pPS;
                     RCache.set_PS(pPS);
@@ -322,6 +429,10 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
             }
 
 			auto& item = packet.item;
+#ifdef USE_DX11
+			if (clip_test)
+				pip_static_clip_count(packet, clip_vs_stock_name); // diagnostic: the draw is always submitted
+#endif
 			// Opaque custom-FOV geometry keeps all of its original material passes.
 			CCustomFOVInitializer projection(item.fov, true);
 			if (!static_geometry)
@@ -345,6 +456,15 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
 			item.pVisual->Render(LOD);
 		}
 
+#ifdef USE_DX11
+		// The next (dynamic) queue assumes these optional stages start unbound.
+		if constexpr (filtered)
+		{
+			if (pGS) RCache.set_GS(nullptr);
+			if (pHS) RCache.set_HS(nullptr);
+			if (pDS) RCache.set_DS(nullptr);
+		}
+#endif
 		if (_clear)
 			queue.clear();
 	}
@@ -384,7 +504,7 @@ void CDSGraphManager::r_dsgraph_bus_keep_xforms()
 void CDSGraphManager::r_dsgraph_render_bus_mask()
 {
 	PROF_EVENT("r_dsgraph_render_bus_mask", PROF_CAT(Rendering));
-	ID3DRenderTargetView* saved[4];
+	ID3DRenderTargetView* saved[XR_RT_SLOTS];
 	const bool ids = RImplementation.Target->rt_bus_object_id;
 	const u32 layer = bus_layer_bits;
 	bus_mask_bind(saved);
@@ -595,7 +715,7 @@ void CDSGraphManager::r_dsgraph_render_bus_forward()
 	const bool hidden = !bus_hidden.empty() && !bus_hidden_rects.empty() && T->rt_bus_hidden_depth;
 	if (meshes || hidden || particles)
 	{
-		ID3DRenderTargetView* saved[4];
+		ID3DRenderTargetView* saved[XR_RT_SLOTS];
 		bus_mask_bind(saved);
 		ID3DDepthStencilView* zb = RCache.get_ZB();
 		if (meshes || hidden)
@@ -795,7 +915,7 @@ void CDSGraphManager::r_dsgraph_render_hud_mask(R_dsgraph::mapDSGraphItems<float
 	r_dsgraph_render_graph_sorted(list, false);
 
 	PROF_EVENT("r_dsgraph_render_hud_mask", PROF_CAT(Rendering));
-	ID3DRenderTargetView* rt[4];
+	ID3DRenderTargetView* rt[XR_RT_SLOTS];
 	bus_mask_bind(rt);
 	r_dsgraph_render_graph_sorted<float, false, true>(list, true);
 	bus_mask_unbind(rt);
@@ -855,10 +975,79 @@ void CDSGraphManager::r_dsgraph_capture_hud()
 #if defined(USE_DX11)
 //////////////////////////////////////////////////////////////////////////
 // strict-sorted render
+// r__scope_scissor: the screen box (x right, y up, -0.5..0.5) of the 3DSS lenses that sample the frame, noted
+// while the main view draws them; the next scope pass only renders around it. Invalid when a lens can't be placed.
+Fbox2 g_scope_lens_box;
+u32 g_scope_lens_box_frame = 0;
+
+template <class Items>
+static bool scope_item_reads_frame(const Items& item)
+{
+	if (!item.pSE)
+		return false;
+	for (const auto& pass : item.pSE->passes)
+		if (pass->T)
+			for (const auto& texture : *pass->T)
+				if (texture.second && (texture.second->cName == "$user$generic_temp" || texture.second->cName == "$user$scene_final"))
+					return true;
+	return false;
+}
+
+template <class Graph>
+static bool scope_lens_box(Graph& graph, Fbox2& box)
+{
+	for (auto& item : graph)
+	{
+		if (!scope_item_reads_frame(item))
+			continue;
+		CCustomFOVInitializer projection(item.fov);
+		Fmatrix vp, wvp;
+		vp.mul(RCache.xforms.get_P(), RCache.xforms.get_V());
+		wvp.mul(vp, *item.pMatrix);
+		// a skinned part's own box is its bind pose; the model's box follows the bones and holds the lens and the
+		// scope body (3DSS transparent sights sample the frame there too)
+		const CSkeletonX* skinned = dynamic_cast<const CSkeletonX*>(item.pVisual);
+		const dxRender_Visual* model = skinned && skinned->GetParent() ? dynamic_cast<const dxRender_Visual*>(skinned->GetParent()) : nullptr;
+		const Fbox& b = model ? model->vis.box : item.pVisual->vis.box;
+		for (int i = 0; i < 8; ++i)
+		{
+			Fvector corner;
+			b.getpoint(i, corner);
+			Fvector4 p;
+			wvp.transform(p, corner);
+			if (p.w <= 0.05f) // the stock behind the eye: the weapon comes in from the bottom of the screen
+			{
+				box.modify(Fvector2().set(box.min.x <= box.max.x ? box.min.x : 0.f, -0.5f));
+				continue;
+			}
+			box.modify(Fvector2().set(0.5f * p.x, 0.5f * p.y)); // transform() divides by w
+		}
+		static u32 s_box_log = 0;
+		if (getenv("XR_SCOPE_DEBUG") && ++s_box_log % 120 == 1)
+			Msg("* [SVP] lens item fov %.1f box %.3f,%.3f,%.3f - %.3f,%.3f,%.3f at %.3f,%.3f,%.3f -> screen %.3f,%.3f - %.3f,%.3f",
+				item.fov, b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z, item.pMatrix->c.x, item.pMatrix->c.y,
+				item.pMatrix->c.z, box.min.x, box.min.y, box.max.x, box.max.y);
+	}
+	return true;
+}
+
 void CDSGraphManager::r_dsgraph_render_ScopeSorted()  //  Redotix99: for 3D Shader Based Scopes 	
 {
 	// Change projection
 	CHudInitializer initializer(true);
+	if (!Device.m_SecondViewport.IsSVPFrame())
+	{
+		Fbox2 box;
+		box.invalidate();
+		bool ok = scope_lens_box(RGraph.mapScopeHUDSorted, box);
+		for (const auto& item : RGraph.mapScopeCamAttachedSorted) // placed in another projection: not handled
+			ok = ok && !scope_item_reads_frame(item);
+		if (ok && box.min.x <= box.max.x)
+		{
+			g_scope_lens_box = box;
+			g_scope_lens_box_frame = Device.dwFrame;
+		}
+	}
 
 	// Rendering
 	RImplementation.rmNear();
@@ -1136,6 +1325,76 @@ static float scope_lens_minify(Graph& graph, svp_lens_info& lens)
 	}
 	return minify;
 }
+
+// XR_PIP_SCISSOR_2D (r4_R_render.cpp): the part of the scope view the 2D lenses (the HUD meshes sampling it) showed
+// in the main view, x right, y down, 0..1 of its width and height. GAMMA's lens shaders sample the view at the mesh
+// texture coordinates, x squeezed about the centre by the screen aspect (scope_lens_minify), so the lens's screen
+// box does not bound what it shows: the box holds the texture coordinates mapped that way and, for a lens sampling
+// the view at its own place on screen instead, the screen box of the whole model too. Published only when two
+// consecutive main views bounded the same lenses (same meshes and shaders); it then holds both views' boxes and
+// their step carried on once more. Any lens that can't be bounded (no vertex copy, texture coordinates outside
+// 0..1, which wrap, a corner behind the eye, a scope-view sampler in another list) publishes nothing.
+Fbox2 g_scope_lens2d_view;
+u32 g_scope_lens2d_frame = 0;
+
+static bool pip_scissor_2d_env()
+{
+	static const bool on = [] {
+		const char* v = getenv("XR_PIP_SCISSOR_2D");
+		return !(v && v[0] == '0'); // default on (user decision 2026-12-20), =0 turns it off
+	}();
+	return on;
+}
+
+template <class Graph>
+static bool scope_lens2d_none(const Graph& graph)
+{
+	for (const auto& item : graph)
+		if (item.pSE && samples_scope_view(item.pSE))
+			return false;
+	return true;
+}
+
+template <class Graph>
+static bool scope_lens2d_box(const Graph& graph, Fbox2& view, u64& sig)
+{
+	view.invalidate();
+	sig = 1469598103934665603ull;
+	const float aspect = float(Device.dwWidth) / float(Device.dwHeight);
+	for (const auto& item : graph)
+	{
+		if (!item.pSE || !samples_scope_view(item.pSE))
+			continue;
+		auto* skinned = dynamic_cast<CSkeletonX*>(item.pVisual);
+		Fbox2 uv;
+		if (!skinned || !skinned->GetUVBounds(uv) || uv.min.x < -0.001f || uv.min.y < -0.001f || uv.max.x > 1.001f ||
+			uv.max.y > 1.001f)
+			return false;
+		view.modify(Fvector2().set(0.5f + (uv.min.x - 0.5f) / aspect, uv.min.y));
+		view.modify(Fvector2().set(0.5f + (uv.max.x - 0.5f) / aspect, uv.max.y));
+		CCustomFOVInitializer projection(item.fov);
+		Fmatrix vp, wvp;
+		vp.mul(RCache.xforms.get_P(), RCache.xforms.get_V());
+		wvp.mul(vp, *item.pMatrix);
+		// a skinned part's own box is its bind pose; the model's box follows the bones (scope_lens_box)
+		const dxRender_Visual* model = skinned->GetParent() ? dynamic_cast<const dxRender_Visual*>(skinned->GetParent()) : nullptr;
+		const Fbox& b = model ? model->vis.box : item.pVisual->vis.box;
+		for (int i = 0; i < 8; ++i)
+		{
+			Fvector corner;
+			b.getpoint(i, corner);
+			Fvector4 p;
+			wvp.transform(p, corner); // divides by w
+			if (p.w <= EPS_S)
+				return false;
+			view.modify(Fvector2().set(0.5f + 0.5f * p.x, 0.5f - 0.5f * p.y));
+		}
+		for (const u64 v : {u64(uintptr_t(item.pVisual)), u64(uintptr_t(item.pSE))})
+			sig = (sig ^ v) * 1099511628211ull;
+	}
+	return view.min.x <= view.max.x;
+}
+
 #endif
 
 void CDSGraphManager::r_dsgraph_render_sorted_hud()
@@ -1156,6 +1415,39 @@ void CDSGraphManager::r_dsgraph_render_sorted_hud()
 	{
 		g_svp_lens.minify = scope_lens_minify(RGraph.mapHUDSorted.Sorted, g_svp_lens);
 		g_svp_lens.frame = Device.dwFrame;
+	}
+	if (pip_scissor_2d_env() && !Device.m_SecondViewport.inPass)
+	{
+		static Fbox2 s_prev;
+		static u64 s_prev_sig = 0;
+		static u32 s_calls = 0, s_prev_call = 0;
+		++s_calls;
+		g_scope_lens2d_frame = 0; // withdrawn unless this view publishes it again
+		Fbox2 view;
+		u64 sig = 0;
+		const auto& G = RGraph;
+		const bool ok = scope_lens2d_none(G.mapHUDSorted.Emissive) && scope_lens2d_none(G.mapHUDSorted.Distort) &&
+			scope_lens2d_none(G.mapCamAttachedSorted.Sorted) && scope_lens2d_none(G.mapCamAttachedSorted.Emissive) &&
+			scope_lens2d_none(G.mapScopeHUDSorted) && scope_lens2d_none(G.mapScopeCamAttachedSorted) &&
+			scope_lens2d_none(G.mapHUDNativeUi) && scope_lens2d_none(G.mapDlssHudEffects) &&
+			scope_lens2d_none(G.mapDlssEffects) && scope_lens2d_none(G.mapCustomFOVSorted.Sorted) &&
+			scope_lens2d_box(G.mapHUDSorted.Sorted, view, sig);
+		if (ok)
+		{
+			if (s_prev_call + 1 == s_calls && sig == s_prev_sig)
+			{
+				Fbox2 out;
+				out.min.x = std::min({view.min.x, s_prev.min.x, 2.f * view.min.x - s_prev.min.x});
+				out.min.y = std::min({view.min.y, s_prev.min.y, 2.f * view.min.y - s_prev.min.y});
+				out.max.x = std::max({view.max.x, s_prev.max.x, 2.f * view.max.x - s_prev.max.x});
+				out.max.y = std::max({view.max.y, s_prev.max.y, 2.f * view.max.y - s_prev.max.y});
+				g_scope_lens2d_view = out;
+				g_scope_lens2d_frame = Device.dwFrame;
+			}
+			s_prev = view;
+			s_prev_sig = sig;
+			s_prev_call = s_calls;
+		}
 	}
 #endif
 
@@ -1387,13 +1679,17 @@ void CDSGraphManager::r_dsgraph_capture_lights()
 		CSector* sector = (CSector*)spatial->spatial.sector;
 		if (0 == sector) continue;
 
-		if (!RImplementation.HOM.visible(spatial->spatial.sphere)) continue;
-
 		if ((spatial->spatial.type & STYPE_LIGHTSOURCE))
 		{
 			// lightsource
 			if (light* L = (light*)(spatial->dcast_Light()))
 			{
+				// Keep HUD lights and nearby anomaly lights out of the coarse sphere test.
+				Fsphere& sphere = spatial->spatial.sphere;
+				const bool skip_light_hom = L->flags.bHudMode
+					|| sphere.P.distance_to_sqr(Device.vCameraPosition) < _sqr(sphere.R + 4.f);
+				if (!skip_light_hom && !RImplementation.HOM.visible(sphere)) continue;
+
 #if	RENDER==R_R1
 				RImplementation.L_DB->add_light(L);
 #else
@@ -1500,8 +1796,11 @@ void CDSGraphManager::r_dsgraph_capture_dynamic(CObject* O)
 				CSector* sector = (CSector*)spatial->spatial.sector;
 				if (0 == sector) continue;
 
+				// Ground-level anomalies can fail the coarse sphere test even when visible.
+				const bool skip_particle_hom = (spatial->spatial.type & STYPE_PARTICLE)
+					&& spatial->spatial.sphere.P.distance_to_sqr(Device.vCameraPosition) < 60.f * 60.f;
 				// an object holding a layer bit, or holding an item with one, stays in the frame when occlusion hides it
-				if (i_mask[CDSGraphManager::fl_normal] && !RImplementation.HOM.visible(spatial->spatial.sphere)
+				if (i_mask[CDSGraphManager::fl_normal] && !skip_particle_hom && !RImplementation.HOM.visible(spatial->spatial.sphere)
 					&& !(CDSGraphManager::bus_layer_bits && bus_layer_holder(spatial.get())))
 					continue;
 
@@ -1681,6 +1980,10 @@ void CDSGraphManager::r_dsgraph_render_ui()
 }
 
 template void CDSGraphManager::r_dsgraph_render_graph<false>(RenderQueueArray&, u32, bool, bool);
+#if defined(USE_VK)
+template void CDSGraphManager::r_dsgraph_render_graph<false, CDSGraphManager::StaticSubset::PlainDepth>(RenderQueueArray&, u32, bool, bool);
+template void CDSGraphManager::r_dsgraph_render_graph<false, CDSGraphManager::StaticSubset::Other>(RenderQueueArray&, u32, bool, bool);
+#endif
 #if defined(USE_DX10) || defined(USE_DX11)
 template void CDSGraphManager::r_dsgraph_render_graph<true>(RenderQueueArray&, u32, bool, bool);
 #endif

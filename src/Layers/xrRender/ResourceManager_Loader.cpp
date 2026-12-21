@@ -1,13 +1,26 @@
 #include "stdafx.h"
+#if defined(USE_DX11)
+#include "../xrRenderPC_R4/r4_gpu_grass_cull.h"
+#include "../xrRenderPC_R4/r4_texture_streamer.h"
+#endif
 #pragma hdrstop
 
 #include "ResourceManager.h"
 #include "blenders/Blender.h"
 
 
+void textures_release_loaded(bool all); // dx10ResourceManager_Resources.cpp
+extern xr_task_group textures_load_tasks;
+
 void CResourceManager::OnDeviceDestroy(BOOL)
 {
 	if (RDEVICE.b_is_Ready) return;
+	textures_load_tasks.wait(); // textures go below: no load may still run on one
+#if defined(USE_DX11)
+	CGpuGrassCuller::Instance().Destroy(); // its D3D objects go with the device
+	CTextureStreamer::Instance().DrainAndShutdown(); // worker stopped, deferred releases done, before textures go
+#endif
+	textures_release_loaded(true);
 	ReleasePinnedShaders();
 	m_textures_description.UnLoad();
 

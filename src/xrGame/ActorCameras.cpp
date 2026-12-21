@@ -483,9 +483,6 @@ float firstPersonDeathHeadScale = 3.f;
 // 0 = unknown, the renderer then estimates it from the magnification. GAMMA's configs carry no optics data: the
 // real scopes behind its sections (published specs), matched in the scope's and the weapon's section names.
 extern float g_scope_objective_mm; // defined by the renderer (xrRender_console.cpp), which reads it
-extern Fvector g_scope_aim_dir;
-bool weapon_scope_pip_3dss(const CWeapon* w); // Weapon.cpp
-extern u32 g_scope_aim_frame;
 extern u32 g_scope_3dss_lens_frame;
 static float scope_objective_mm(CWeapon* weapon)
 {
@@ -530,6 +527,10 @@ static float scope_objective_mm(CWeapon* weapon)
 // crouching, much more while walking or out of breath.
 // Applied to the weapon model (player_hud), not the camera.
 int g_scope_breath = 0;
+int g_scope_recoil_rigid = 1; // default on (user decision 2026-12-21): burst A/B barrel vs eye 8.6 -> 0.0 mrad
+extern int g_scope_recoil_trace;
+u32 g_scope_kick_frame = u32(-1);
+Fvector g_scope_kick;
 // strengths for the launcher's sliders, 1 = as tuned: breathing, muscle tremor, pulse, the weapon's inertia (its lag
 // time), how long the breath can be held; 0 turns that part off
 float g_scope_sway_breath = 1.f, g_scope_sway_tremor = 1.f, g_scope_sway_pulse = 1.f, g_scope_inertia = 1.f,
@@ -557,12 +558,6 @@ static Fvector2 scope_hold_sway(CActor* actor, float dt)
 	if (resumed)
 		s_weight = 0.f;
 	g_scope_objective_mm = weapon && weapon->IsZoomed() ? scope_objective_mm(weapon) : 0.f;
-	if (weapon && weapon->IsZoomed() && (weapon->IsSecondVPZoomPresent() || weapon_scope_pip_3dss(weapon)))
-	{
-		// where the shot goes: the barrel's axis with g_aimpos_zoom on, the screen centre otherwise
-		g_scope_aim_dir = weapon->GetPick().defs.dir;
-		g_scope_aim_frame = Device.dwFrame;
-	}
 	// 3DSS scopes built into a weapon have no scope addon status: a second viewport lens marks them
 	// any aimed weapon: iron sights, red dots and scopes alike
 	const bool aimed = g_scope_breath && weapon && weapon->IsZoomed();
@@ -585,8 +580,12 @@ static Fvector2 scope_hold_sway(CActor* actor, float dt)
 	{
 		const float tau = g_scope_inertia * (0.025f + 0.008f * clampr(weapon ? weapon->Weight() : 3.f, 0.5f, 12.f));
 		const float keep = expf(-dt / tau);
-		s_lag_h = (s_lag_h + angle_difference_signed(yaw, s_yaw)) * keep;
-		s_lag_p = (s_lag_p + angle_difference_signed(pitch, s_pitch)) * keep;
+		// the shot's camera kick is not a turn of the head: the rifle moves with it (stock), else the reticle dipped
+		// and came back on every shot. on_weapon_shot_update applied this delta earlier in cam_Update, and the shot
+		// effector recomputes it only later (Cameras().UpdateFromCamera), so it is exactly this frame's kick
+		const Fvector recoil = actor->weapon_recoil_last_delta(); // x: pitch, y: yaw added to the camera
+		s_lag_h = (s_lag_h + angle_difference_signed(yaw, s_yaw) - recoil.y) * keep;
+		s_lag_p = (s_lag_p + angle_difference_signed(pitch, s_pitch) - recoil.x) * keep;
 		const float lag = _sqrt(s_lag_h * s_lag_h + s_lag_p * s_lag_p), most = 0.06f;
 		if (lag > most)
 			s_lag_h *= most / lag, s_lag_p *= most / lag;
@@ -929,6 +928,13 @@ void CActor::update_camera(CCameraShotEffector* effector)
 
 	if (pACam->bClampYaw) clamp(pACam->yaw, pACam->lim_yaw[0], pACam->lim_yaw[1]);
 	if (pACam->bClampPitch) clamp(pACam->pitch, pACam->lim_pitch[0], pACam->lim_pitch[1]);
+
+	// ProcessCam will overwrite this delta, and the final return removes the effector.
+	if ((g_scope_recoil_rigid || g_scope_recoil_trace) && this == g_actor)
+	{
+		effector->GetLastDelta(g_scope_kick);
+		g_scope_kick_frame = Core.dwFrame;
+	}
 
 	if (effector && !effector->IsActive())
 	{

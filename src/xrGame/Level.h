@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+
 #include "xrEngine/IGame_Level.h"
 #include "xrEngine/IGame_Persistent.h"
 #include "xrNetServer/NET_Client.h"
@@ -269,7 +271,8 @@ public:
 	static void ProcessPrefetchEvents(void* args);
 	void SortSpawnEventsQueue();
 private:
-	bool closeSignal = false;
+	// written by the main thread, polled by the prefetch thread while it loads models
+	std::atomic<bool> closeSignal{false};
 	int GetSpawnEventPriority(const NET_Event& e) const;
 	bool PostponedSpawnFind(u16 id, const NET_Event& E) const;
 	bool PostponedSpawnFind(u16 id, NET_Packet& P) const;

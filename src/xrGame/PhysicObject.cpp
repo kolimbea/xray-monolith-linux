@@ -234,14 +234,9 @@ void CPhysicObject::RunStartupAnim(CSE_Abstract* D)
 		if (PKinematicsAnimated)
 		{
 			CSE_Visual* visual = smart_cast<CSE_Visual*>(D);
-			R_ASSERT(visual);
-			R_ASSERT2(*visual->startup_animation, "no startup animation");
-#ifdef DEBUG
-			VERIFY2((!!PKinematicsAnimated->LL_MotionID( visual->startup_animation.c_str() ) .valid() ),
-			        ( make_string(" animation %s not faund ",visual->startup_animation.c_str() ) +
-				        dbg_object_base_dump_string( this )).c_str());
-#endif
-			m_anim_blend = m_anim_script_callback.play_cycle(PKinematicsAnimated, visual->startup_animation);
+			m_anim_blend = visual ? m_anim_script_callback.play_cycle(PKinematicsAnimated, visual->startup_animation) : nullptr;
+			if (!m_anim_blend)
+				LogMissingAnimation(*cNameVisual(), visual ? *visual->startup_animation : nullptr);
 		}
 		smart_cast<IKinematics*>(Visual())->CalculateBones_Invalidate();
 		smart_cast<IKinematics*>(Visual())->CalculateBones(TRUE);

@@ -54,11 +54,17 @@ void light::vis_prepare()
     //if (ps_ssfx_volumetric.x > 0 && flags.bShadow) skiptest = true; // Temp Fix
 #endif
 
-    vis.distance = Device.vCameraPosition.distance_to(SpatialComponent->spatial.sphere.P);
+    const Fsphere& sphere = SpatialComponent->spatial.sphere;
+    vis.distance = Device.vCameraPosition.distance_to(sphere.P);
+#if RENDER == R_R4
+    // A stale query must not hide a light around the camera. Omni lights cover every direction.
+    const bool omni = flags.type == IRender_Light::POINT || flags.type == IRender_Light::REFLECTED;
+    if (vis.distance < sphere.R * (omni ? 1.5f : 1.15f))
+        skiptest = true;
+#endif
 
-    if (skiptest || vis.distance <= (SpatialComponent->spatial.sphere.R * 1.01f + safe_area + (SpatialComponent->spatial.sphere.R * 0.1f))) // small error
+    if (skiptest || vis.distance <= (sphere.R * 1.01f + safe_area + sphere.R * 0.1f))
     {
-        // small error
         vis.visible = true;
         vis.pending = false;
         vis.frame2test = frame + ::Random.randI(delay_small_min, delay_small_max);

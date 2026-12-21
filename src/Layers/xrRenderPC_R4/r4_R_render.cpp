@@ -1,7 +1,23 @@
 #include "stdafx.h"
+#include "r4_gpu_grass_cull.h"
+#include "r4_texture_streamer.h"
 
 void ssfx_terrain_heights_build();
 #include "vkCore.h"
+#include "../../xrCore/xr_overlay_stats.h"
+#include <optional>
+
+// r_cpu_stats: CPU zones of the scene passes on the render thread, split between the main and the scope view (the
+// scope pass runs the same RenderScene). The pip zone index is the main one plus (r_pip_scene - r_scene).
+#ifdef __linux__
+static ::xr_cpu::zone scene_zone(::xr_cpu::zone z)
+{
+	return ::xr_cpu::zone(z + (Device.m_SecondViewport.inPass ? ::xr_cpu::r_pip_scene - ::xr_cpu::r_scene : 0));
+}
+#define XR_CPU_SCENE_SCOPE(z) ::xr_cpu::scope cpu_scene_##z(scene_zone(::xr_cpu::z))
+#else
+#define XR_CPU_SCENE_SCOPE(z)
+#endif
 #ifdef __linux__
 #include "../../Common/linux/matrix_inverse.h"
 #endif
@@ -85,6 +101,8 @@ extern u32 g_r;
 
 void CRender::Render()
 {
+	// r__gpu_pass_stats: takes the switch over and closes "outside_scene" of the previous frame
+	xrvk::gpu_pass_frame();
 	// r__true_pip: the scope view renders inside this frame (RenderScopePass), with or without an upscaler
 	Device.m_SecondViewport.singleFrame = ps_r__true_pip != 0;
 	PIX_EVENT_C(CRender_Render, dx10_marker_frame);
@@ -94,6 +112,25 @@ void CRender::Render()
 	GMBase.RGraph.mapDlssEffects.clear();
 	GMBase.RGraph.mapDlssHudEffects.clear();
 	GMBase.RGraph.hasNativeHudAttachments = false;
+	// 3D scope packets are drained only by the pass that draws them (render_Reticle / phase_dlss_scope); a frame
+	// that skips it (thermal / other scope mode, upscaler path change) left them for a later frame, whose scope pass
+	// then drew packets of destroyed objects (tester crash v0.2.7: SIGSEGV in r_dsgraph_render_ScopeSorted after
+	// "scope flir -> none"). Start every frame with empty scope queues.
+	GMBase.RGraph.mapScopeHUD.clear();
+	GMBase.RGraph.mapScopeCamAttached.clear();
+	GMBase.RGraph.mapScopeHUDSorted.clear();
+	GMBase.RGraph.mapScopeCamAttachedSorted.clear();
+	// XR_TEX_STREAM: commit finished mip promotions / demotions once per main frame, before anything binds textures
+	if (CTextureStreamer::Enabled() && !Device.m_SecondViewport.inPass)
+	{
+		static Fvector s_last_cam = {0.f, 0.f, 0.f};
+		static bool s_have_cam = false;
+		if (s_have_cam && s_last_cam.distance_to_sqr(Device.vCameraPosition) > 100.f * 100.f)
+			CTextureStreamer::Instance().NotifyCameraTeleport(Device.dwFrame);
+		s_last_cam = Device.vCameraPosition;
+		s_have_cam = true;
+		CTextureStreamer::Instance().Update(Device.dwFrame);
+	}
 	CDSGraphManager::bus_live_bits = ShaderBus::mask_live_bits(&CDSGraphManager::bus_layer_bits, &CDSGraphManager::bus_hidden_bits, &CDSGraphManager::bus_forward_bits);
 	// tagged world items keep their queue 0 packets for the mask pass after the scene
 	GMBase.bus_mask_on = CDSGraphManager::bus_live_bits && Target->rt_bus_mask && !Device.m_SecondViewport.IsSVPFrame();
@@ -159,12 +196,23 @@ void CRender::Render()
 	if (Device.m_SecondViewport.singleFrame && Device.m_SecondViewport.IsSVPActive() && !twin_test)
 		scope_shown = RenderScopePass() && ps_r__svp_show;
 	if (!scope_shown)
+	{
+		// a hidden scope frame of the stock mode (r__true_pip 0) is grouped like the true PiP scope pass
+		const bool stock_scope_frame = !Device.m_SecondViewport.singleFrame && Device.m_SecondViewport.IsSVPFrame();
+		if (stock_scope_frame)
+			xrvk::gpu_pass_begin("pip");
 		RenderScene();
+		if (stock_scope_frame)
+			xrvk::gpu_pass_end();
+	}
 
 	if (svp_rts.Swapped())
 		svp_rts.Swap();
 	else if (!twin_test && !Device.m_SecondViewport.singleFrame && svp_rts.Built())
 		svp_rts.Destroy(); // kept while r__true_pip is on: built once on the first aim
+	// r__gpu_pass_stats: what the GPU runs from here to the next frame's Render (post after the upscale, the HUD and
+	// UI scopes of xrGame, then whatever the next frame draws before its scene); gpu_pass_frame() closes it
+	xrvk::gpu_pass_begin("outside_scene");
 
 #if XRCORE_PROFILER == PROFILER_OPTICK
 	// Counts since the last tag, the stats screen zeroes these counters
@@ -177,9 +225,167 @@ void CRender::Render()
 }
 #include "../xrRender/CHudInitializer.h"
 
+// r__pip_static_clip (diagnostic; r__dsgraph_render.cpp counts the draws and never skips one)
+extern int ps_r__pip_static_clip;
+void pip_static_clip_arm(const CDSGraphManager* graph, const Fmatrix& xform, const Fvector4& ndc);
+void pip_static_clip_disarm(u32& draws, u32& eligible, u32& outside);
+
+namespace
+{
+// size of mip 0 of a single-layer 2D target, the only views whose extent is the texture's
+bool pip_static_clip_texture_size(ID3D11View* view, u32& w, u32& h)
+{
+	ID3D11Resource* res = nullptr;
+	view->GetResource(&res);
+	if (!res)
+		return false;
+	D3D11_TEXTURE2D_DESC desc{};
+	static_cast<ID3D11Texture2D*>(res)->GetDesc(&desc); // as u_setrt reads the depth target's size
+	_RELEASE(res);
+	w = desc.Width, h = desc.Height;
+	return desc.ArraySize <= 1;
+}
+
+bool pip_static_clip_target_size(ID3D11RenderTargetView* rt, u32 w, u32 h)
+{
+	D3D11_RENDER_TARGET_VIEW_DESC d{};
+	rt->GetDesc(&d);
+	if (!(d.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DMS ||
+		(d.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2D && d.Texture2D.MipSlice == 0)))
+		return false;
+	u32 tw, th;
+	return pip_static_clip_texture_size(rt, tw, th) && tw == w && th == h;
+}
+
+bool pip_static_clip_depth_size(ID3D11DepthStencilView* zb, u32 w, u32 h)
+{
+	D3D11_DEPTH_STENCIL_VIEW_DESC d{};
+	zb->GetDesc(&d);
+	if (!(d.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2DMS ||
+		(d.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2D && d.Texture2D.MipSlice == 0)))
+		return false;
+	u32 tw, th;
+	return pip_static_clip_texture_size(zb, tw, th) && tw == w && th == h;
+}
+
+// r__pip_static_clip: totals over 600 consecutive scope passes counted with the switch on. A scope pass with it off
+// discards the incomplete window, so a logged window never spans a change of the switch.
+struct
+{
+	u32 passes = 0, clipped = 0, armed = 0, draws = 0, eligible = 0, outside = 0;
+} s_pip_static_clip_stats;
+} // namespace
+
+// The scope pass's static opaque G-buffer submission (after phase_scene_begin): when its draws are scissored to the
+// lens box (r__scope_scissor), r__dsgraph_render.cpp counts those wholly outside it (all are still drawn). The
+// rendering-scope scissor of vkContext applies only to a render area of exactly clip_size, and the render area is
+// the smallest bound attachment, so every bound target must be that size; the box test needs the scope pass's own
+// view-projection and the viewport the draws map through. Anything else is not tested.
+static bool pip_static_clip_begin(const CDSGraphManager* graph)
+{
+	if (!Device.m_SecondViewport.inPass)
+		return false;
+	auto& st = s_pip_static_clip_stats;
+	if (!ps_r__pip_static_clip)
+	{
+		st = {}; // switched off: the next window starts from zero
+		return false;
+	}
+	++st.passes;
+	const xrvk::Core* vk = xrvk::core();
+	if (!(vk->clip_gen & 1))
+		return false;
+	++st.clipped;
+	const u32 w = vk->clip_size.width, h = vk->clip_size.height;
+	const VkRect2D k = vk->clip_rect;
+	if (!w || !h || !k.extent.width || !k.extent.height)
+		return false;
+	// the targets the next draw binds (RCache applies them lazily); at least one, none of another size
+	bool any = false;
+	for (u32 i = 0; i < XR_RT_SLOTS; ++i)
+		if (ID3DRenderTargetView* rt = RCache.get_RT(i))
+		{
+			if (!pip_static_clip_target_size(rt, w, h))
+				return false;
+			any = true;
+		}
+	if (ID3DDepthStencilView* zb = RCache.get_ZB())
+	{
+		if (!pip_static_clip_depth_size(zb, w, h))
+			return false;
+		any = true;
+	}
+	if (!any)
+		return false;
+	// the scope pass's projection (a perspective one) and view, as RCache hands them to the static draws
+	const Fmatrix& P = RCache.xforms.m_p;
+	const Fmatrix& VP = RCache.xforms.m_vp;
+	if (P._34 != 1.f || P._44 != 0.f || P._14 != 0.f || P._24 != 0.f)
+		return false;
+	const float* a = &VP._11;
+	const float* b = &Device.mFullTransform._11;
+	for (int i = 0; i < 16; ++i)
+		if (!(_abs(a[i] - b[i]) <= 1e-4f * (1.f + _abs(b[i]))))
+			return false;
+	// the viewport vkContext maps clip space through (none set: the whole render area)
+	D3D11_VIEWPORT vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
+	UINT n = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+	HW.pContext->RSGetViewports(&n, vp);
+	const D3D11_VIEWPORT v = n ? vp[0] : D3D11_VIEWPORT{0.f, 0.f, float(w), float(h), 0.f, 1.f};
+	if (!(v.Width > 0.f && v.Height > 0.f))
+		return false;
+	// every pixel centre the scissor passes lies in [left + 0.5, right - 0.5]; 4 pixels more on each side hold
+	// sub-pixel jitter that shaders add in clip space (ssfx_jitter, upscaler jitter), sample positions and rounding
+	const float m = 4.f;
+	const float l = float(k.offset.x) - m, r = float(k.offset.x + int32_t(k.extent.width)) + m;
+	const float t = float(k.offset.y) - m, bt = float(k.offset.y + int32_t(k.extent.height)) + m;
+	// D3D11 viewport, y down: px = X + (x + 1) W / 2, py = Y + (1 - y) H / 2 (vkContext flips Vulkan's y to match)
+	const Fvector4 ndc = {(l - v.TopLeftX) / v.Width * 2.f - 1.f, (r - v.TopLeftX) / v.Width * 2.f - 1.f,
+		1.f - (bt - v.TopLeftY) / v.Height * 2.f, 1.f - (t - v.TopLeftY) / v.Height * 2.f};
+	pip_static_clip_arm(graph, VP, ndc);
+	++st.armed;
+	return true;
+}
+
+static void pip_static_clip_end(bool armed)
+{
+	auto& st = s_pip_static_clip_stats;
+	if (armed)
+	{
+		u32 draws, eligible, outside;
+		pip_static_clip_disarm(draws, eligible, outside);
+		st.draws += draws, st.eligible += eligible, st.outside += outside;
+	}
+	if (!ps_r__pip_static_clip)
+	{
+		st = {}; // switched off between begin and end: drop the window
+		return;
+	}
+	if (st.passes < 600)
+		return;
+	// candidates only: no draw is skipped (skipped is always 0 until vertex shader bounds can be verified)
+	Msg("* [SVP] static clip (count only): %u scope passes, scissor on %u (%.1f%%), tested %u; static draws %u, "
+		"eligible %u, outside candidates %u (%.1f%% of draws, %.1f per tested pass), skipped 0",
+		st.passes, st.clipped, 100.f * st.clipped / st.passes, st.armed, st.draws, st.eligible, st.outside,
+		st.draws ? 100.f * st.outside / st.draws : 0.f, st.armed ? float(st.outside) / st.armed : 0.f);
+	st = {};
+}
+
+extern int g_scope_recoil_trace;
+
 // The scene of one view: gbuffer, shadows, lights, combine and post-process into the base target.
 void CRender::RenderScene()
 {
+	XR_CPU_SCENE_SCOPE(r_scene);
+	if (g_scope_recoil_trace)
+	{
+		const auto jitter = dlss::RasterJitter();
+		const int taa = !dlss::Configured() && o.ssfx_taa && ps_ssfx_taa.x > 0 ? int(Device.dwFrame % 4) : -1;
+		const auto& dir = Device.vCameraDirection;
+		Msg("* [scope_recoil] view logical=%u render=%u svp=%d pip=%d fov=%.3f axis=%.7f,%.7f,%.7f up_jitter_px=%.6f,%.6f taa_phase=%d",
+			Core.dwFrame, Device.dwFrame, Device.m_SecondViewport.IsSVPFrame(), Device.m_SecondViewport.singleFrame,
+			Device.fFOV, dir.x, dir.y, dir.z, jitter.x, jitter.y, taa);
+	}
 	// Configure
 	RImplementation.o.distortion = FALSE; // disable distorion
 	Fcolor sun_color = ((light*)Lights.sun_adapted._get())->color;
@@ -189,8 +395,13 @@ void CRender::RenderScene()
 
 	// HOM
 	ViewBase.CreateFromMatrix(Device.mFullTransform, FRUSTUM_P_LRTB + FRUSTUM_P_FAR);
+#ifdef __linux__
+	std::optional<::xr_cpu::scope> cpu_vis(std::in_place, scene_zone(::xr_cpu::r_vis)); // HOM, traversal, captures
+#endif
     HOM.MT_RENDER();
 
+	// r__gpu_pass_stats: terrain heights, target clears, sky motion vectors (ends before the G-buffer)
+	xrvk::gpu_pass_begin("prepare");
 	ssfx_terrain_heights_build();
 	Target->phase_scene_prepare();
 
@@ -216,6 +427,9 @@ void CRender::RenderScene()
     GMBase.traverse(RImplementation.pLastSector, ViewBase, Device.vCameraPosition, Device.mFullTransform);
     GMBase.r_dsgraph_capture_static();
     GMBase.r_dsgraph_capture_dynamic();
+#ifdef __linux__
+    cpu_vis.reset();
+#endif
 
     if (RImplementation.o.ssfx_motionvectors)
     {
@@ -239,12 +453,17 @@ void CRender::RenderScene()
 		Target->u_setrt(RenderScreenWidth(), RenderScreenHeight(), NULL, NULL, NULL, !RImplementation.o.dx10_msaa ? dlss::SceneDepth() : Target->rt_MSAADepth->pZRT);
 	}
 
+	xrvk::gpu_pass_end(); // prepare
 	//******* Main render :: PART-0	-- first
+	xrvk::gpu_pass_begin("gbuffer");
 	{
+		XR_CPU_SCENE_SCOPE(r_gbuffer);
 		PIX_EVENT_C(DEFER_PART0_SPLIT, dx10_marker_gbuffer);
 		// level, SPLIT
 		Target->phase_scene_begin();
+		const bool static_clip = pip_static_clip_begin(&GMBase); // r__pip_static_clip, scope pass only
 		GMBase.r_dsgraph_render_static(0);
+		pip_static_clip_end(static_clip);
 		if (GMBase.bus_mask_runs())
 			GMBase.r_dsgraph_bus_keep_xforms();
 		GMBase.r_dsgraph_render_dynamic(0, !GMBase.bus_mask_runs());
@@ -260,11 +479,13 @@ void CRender::RenderScene()
 		HW.pContext->CopyResource(RImplementation.Target->rt_tempzb->pSurface, zbuffer_res);
 		zbuffer_res->Release();
 	}
+	xrvk::gpu_pass_end(); // gbuffer
 
 	if (RImplementation.o.dx10_msaa)
 		RCache.set_ZB(RImplementation.Target->rt_MSAADepth->pZRT);
 
 	{
+		xrvk::GpuPassScope gpu_pass("light_occlusion_queries");
 		PIX_EVENT(DEFER_TEST_LIGHT_VIS);
 		//******* Occlusion testing of volume-limited light-sources
 		Target->phase_occq();
@@ -275,6 +496,8 @@ void CRender::RenderScene()
 
 	//******* Main render :: PART-1 (second)
 	{
+		xrvk::GpuPassScope gpu_pass("gbuffer_hud_lods_grass");
+		XR_CPU_SCENE_SCOPE(r_gbuffer);
 		PIX_EVENT_C(DEFER_PART1_SPLIT, dx10_marker_gbuffer);
 		// level
 		Target->phase_scene_begin();
@@ -291,12 +514,18 @@ void CRender::RenderScene()
 		GMBase.r_dsgraph_render_lods(true,true);
 		if (Details) Details->Render();
 		Target->phase_scene_end();
+		// XR_GRASS_GPU_CULL: Hi-Z pyramid of this frame's G-buffer depth for the next frame's grass cull (only built
+		// while a main-view cull consumes it), and the culler's periodic log
+		if (!Device.m_SecondViewport.inPass && CGpuGrassCuller::Mode())
+			CGpuGrassCuller::Instance().FrameEnd(Target->rt_Position->pTexture->get_SRView(), Target->rt_Position->dwWidth,
+				Target->rt_Position->dwHeight, o.dx10_msaa);
 		if (GMBase.bus_mask_runs()) GMBase.r_dsgraph_render_bus_mask();
 	}
 
 	// Wall marks
 	if (Wallmarks)
 	{
+		xrvk::GpuPassScope gpu_pass("wallmarks");
 		PIX_EVENT(DEFER_WALLMARKS);
 		Target->phase_wallmarks();
 
@@ -306,12 +535,14 @@ void CRender::RenderScene()
 	// full screen pass to mark msaa-edge pixels in highest stencil bit
 	if (RImplementation.o.dx10_msaa)
 	{
+		xrvk::GpuPassScope gpu_pass("msaa_edges");
 		PIX_EVENT(MARK_MSAA_EDGES);
 		Target->mark_msaa_edges();
 	}
 
 	if (o.ssfx_special_pos)
 	{
+		xrvk::GpuPassScope gpu_pass("ssfx_special_pos");
 		PIX_EVENT(phase_ssfx_special_pos);
 		Target->phase_ssfx_special_pos();
 	}
@@ -319,6 +550,7 @@ void CRender::RenderScene()
 	//	TODO: DX10: Implement DX10 rain.
 	if (ps_r2_ls_flags.test(R3FLAG_DYN_WET_SURF))
 	{
+		xrvk::GpuPassScope gpu_pass("rain");
 		PIX_EVENT(DEFER_RAIN);
 		render_rain();
 	}
@@ -340,6 +572,7 @@ void CRender::RenderScene()
 
 		if (RImplementation.o.ssfx_sss && !Device.m_SecondViewport.IsSVPFrame())
 		{
+			xrvk::GpuPassScope gpu_pass("ssfx_sss");
 			static bool sss_rendered, sss_extended_rendered;
 
 			// SSS Shadows
@@ -381,6 +614,9 @@ void CRender::RenderScene()
 	// Directional light - fucking sun
 	if (bSUN) //bSUN && Device.dwFrame & 1 --Delayed sun update. Worth to check it in future
 	{
+		// R_sun.cpp splits it into sun/smap and sun/accum per cascade
+		xrvk::GpuPassScope gpu_pass("sun");
+		XR_CPU_SCENE_SCOPE(r_sun);
 		PIX_EVENT_C(DEFER_SUN, dx10_marker_lights);
 		RImplementation.stats.l_visible ++;
 		render_sun_cascades();
@@ -391,6 +627,7 @@ void CRender::RenderScene()
 	phase = PHASE_NORMAL;
 
 	{
+		xrvk::GpuPassScope gpu_pass("emissive");
 		PIX_EVENT_C(DEFER_SELF_ILLUM, dx10_marker_lights);
 		Target->phase_accumulator();
 		// Render emissive geometry, stencil - write 0x0 at pixel pos
@@ -409,8 +646,11 @@ void CRender::RenderScene()
 		GMBase.r_dsgraph_render_emissive(RImplementation.o.ssfx_bloom ? false : true);
 	}
 
-	if (RImplementation.o.ssfx_bloom)
+	// XR_PIP_SCALE: rt_ssfx_bloom_emissive is shared with the main view at its size, not mirrored: a scaled scope
+	// pass would bind it with its smaller depth. Nothing reads it there (the scope view skips phase_ssfx_bloom).
+	if (RImplementation.o.ssfx_bloom && !dlss::SecondViewScaled())
 	{
+		xrvk::GpuPassScope gpu_pass("emissive");
 		PIX_EVENT(DEFER_EMISSIVE_BLOOM);
 		// Render Emissive on `rt_ssfx_bloom_emissive`
 		FLOAT ColorRGBA[4] = { 0,0,0,0 };
@@ -424,6 +664,9 @@ void CRender::RenderScene()
 
 	// Lighting, non dependant on OCCQ
 	{
+		// lights_render.cpp splits it into lights/smap, lights/accum and lights/accum/volumetric
+		xrvk::GpuPassScope gpu_pass("lights");
+		XR_CPU_SCENE_SCOPE(r_lights);
 		PIX_EVENT_C(DEFER_LIGHT_NO_OCCQ, dx10_marker_lights);
 		Target->phase_accumulator();
 		render_lights(LP_normal);
@@ -431,6 +674,8 @@ void CRender::RenderScene()
 
 	// Lighting, dependant on OCCQ
 	{
+		xrvk::GpuPassScope gpu_pass("lights");
+		XR_CPU_SCENE_SCOPE(r_lights);
 		PIX_EVENT_C(DEFER_LIGHT_OCCQ, dx10_marker_lights);
 		render_lights(LP_pending);
 	}
@@ -438,6 +683,7 @@ void CRender::RenderScene()
 	{
 		if (RImplementation.o.ssfx_volumetric)
 		{
+			xrvk::GpuPassScope gpu_pass("ssfx_volumetric_blur");
 			PIX_EVENT(phase_ssfx_volumetric_blur);
 			Target->phase_ssfx_volumetric_blur();
 		}
@@ -447,6 +693,9 @@ void CRender::RenderScene()
 
 	// Postprocess
 	{
+		// r4_rendertarget_phase_combine.cpp splits it (ao, ssr, water, forward, volumetric, bloom, sunshafts, post...)
+		xrvk::GpuPassScope gpu_pass("combine");
+		XR_CPU_SCENE_SCOPE(r_combine);
 		PIX_EVENT_C(DEFER_LIGHT_COMBINE, dx10_marker_lights);
 		render_sun_cascades_wait();
 		Target->phase_combine();
@@ -466,6 +715,7 @@ extern int ps_r__true_pip_vrs;
 
 #include "vkScopeOptics.h"
 #include "../../xrEngine/Environment.h"
+#include "../xrRender/ab_select.h"
 extern int ps_r__scope_light, ps_r__scope_dof, ps_r__scope_eye, ps_r__scope_parallax, ps_r__scope_glare;
 extern float ps_r__scope_objective;
 extern float ps_r__scope_eye_k, ps_r__scope_dof_k, ps_r__scope_glare_k;
@@ -816,6 +1066,28 @@ void scope_optics_release()
 	}
 }
 
+// XR_SCOPE_DEBUG (T-0025, coarse shading against the lens detail): what the last scope pass was drawn with. Every
+// 60th pass is printed; the lens phases of the main view that reads a printed pass print their own record with the
+// pass's number and frame, so each lens record has the rate, sizes, minification and scissor it was made with.
+struct scope_pass_record
+{
+	u32 seq = 0; // scope passes drawn, the first is 1
+	u32 frame = 0; // Device.dwFrame the pass drew on (the main view after it takes frame + 1)
+	u32 rate = 1, w = 0, h = 0;
+	float minify = 0.f; // g_svp_lens.minify when current (lens pixels at the screen size), 0 = unknown
+	float minify_render = 0.f; // the same at the render size: what scope_shading_rate compares
+	bool lens_3dss = false, clipped = false;
+	VkRect2D clip{};
+	bool printed = false;
+};
+static scope_pass_record s_scope_pass;
+
+static bool scope_debug()
+{
+	static const bool debug = getenv("XR_SCOPE_DEBUG") != nullptr;
+	return debug;
+}
+
 // Fragment shading rate for the scope pass: the lens shows the view minified, so a shaded block of 2x2 (4x4)
 // pixels still maps to about one lens pixel. GAMMA's lenses magnify their sharp centre about twice the average
 // (wpn_val_tac_pka, average 3.5: 4x4 was visibly blocky there, 2x2 matched 1x1; wpn_scar_siber_m2_custom, about 3:
@@ -863,6 +1135,102 @@ bool scope_pip_3dss_inputs(ID3DBaseTexture* twins[3])
 	return true;
 }
 
+bool scope_3dss_lens_reads_frame(); // rendertarget_phase_nightvision.cpp
+
+// XR_SCOPE_DEBUG: which colour input a main-view 3DSS lens phase selected (slot 0 phase_3DSSReticle, 1
+// phase_dlss_scope), and whether a lens drawn there samples the frame at all. scope_3dss_lens_reads_frame is asked
+// here, whatever r__scope_pip_3dss is, only for the log: reflex sights and scopes without a frame-sampling lens get
+// the input bound but never read it ("not sampled").
+// The scope pass's twin selected: printed once for each printed pass (scope_pass_record), with that pass's state.
+// The main view's own frame selected (stock input): every 60th call of the phase, with the last pass's number.
+void scope_lens_input_note(u32 slot, const char* phase, bool scope_twin)
+{
+	if (!scope_debug() || slot > 1 || Device.m_SecondViewport.IsSVPFrame())
+		return;
+	static u32 s_printed_seq[2] = {}, s_stock_calls[2] = {};
+	const scope_pass_record& p = s_scope_pass;
+	if (scope_twin)
+	{
+		if (!p.printed || s_printed_seq[slot] == p.seq)
+			return;
+		s_printed_seq[slot] = p.seq;
+		Msg("* [SVP] %s frame %u: input scope pass #%u (frame %u), %s: rate %ux%u, render %ux%u, screen %ux%u, lens minify "
+			"%.2f (render-size %.2f), %s lens, scissor %s %d,%d %ux%u",
+			phase, Device.dwFrame, p.seq, p.frame, scope_3dss_lens_reads_frame() ? "sampled by a lens" : "not sampled", p.rate,
+			p.rate, p.w, p.h, Device.dwWidth, Device.dwHeight, p.minify, p.minify_render, p.lens_3dss ? "3DSS" : "2D",
+			p.clipped ? "on" : "off", p.clip.offset.x, p.clip.offset.y, p.clip.extent.width, p.clip.extent.height);
+		return;
+	}
+	if (++s_stock_calls[slot] % 60 != 1)
+		return;
+	Msg("* [SVP] %s frame %u: input main view's own frame (stock 3DSS), %s, screen %ux%u; last scope pass #%u (frame %u)",
+		phase, Device.dwFrame, scope_3dss_lens_reads_frame() ? "sampled by a lens" : "not sampled", Device.dwWidth,
+		Device.dwHeight, p.seq, p.frame);
+}
+
+extern int ps_r__scope_scissor;
+extern int ps_r__scope_native;
+extern Fbox2 g_scope_lens_box; // r__dsgraph_render.cpp
+extern u32 g_scope_lens_box_frame;
+
+// r__scope_scissor: a 3DSS lens samples the scope frame only at about its own place on screen (scope_tc =
+// (screen_tc - 0.5) / IMAGE_SIZE + 0.5, IMAGE_SIZE 0.8..1.3, plus a small parallax shift), so the scope pass
+// renders the box around the lens the main view drew last frame, widened for that scaling, blurs and motion.
+// Draws into targets of the pass size are scissored to it (shadow maps and smaller targets are not).
+static bool scope_clip_rect(u32 w, u32 h, VkRect2D& rect)
+{
+	if (!ps_r__scope_scissor || Device.dwFrame - g_scope_lens_box_frame > 2 || xrvk::ab_old_path("scope_scissor"))
+		return false;
+	Fbox2 box = g_scope_lens_box, wide;
+	wide.invalidate();
+	for (const float s : {0.75f, 1.f, 1.25f})
+		wide.modify(Fvector2().set(box.min.x * s, box.min.y * s)), wide.modify(Fvector2().set(box.max.x * s, box.max.y * s));
+	const float margin = 0.08f, aspect = float(w) / float(h);
+	wide.grow(Fvector2().set(margin / aspect, margin));
+	const float l = std::max(0.f, 0.5f + wide.min.x), r = std::min(1.f, 0.5f + wide.max.x);
+	const float t = std::max(0.f, 0.5f - wide.max.y), b = std::min(1.f, 0.5f - wide.min.y);
+	if (r <= l || b <= t || (r - l) * (b - t) > 0.7f) // off screen, or too big to gain
+		return false;
+	rect.offset = {int32_t(l * w), int32_t(t * h)};
+	rect.extent = {u32(ceilf(r * w)) - u32(rect.offset.x), u32(ceilf(b * h)) - u32(rect.offset.y)};
+	return true;
+}
+
+extern Fbox2 g_scope_lens2d_view; // r__dsgraph_render.cpp
+extern u32 g_scope_lens2d_frame;
+
+// XR_PIP_SCISSOR_2D=1 (default off): the scope pass of a 2D lens (one sampling $user$viewport2) renders only the
+// part of the scope view the lens showed in the last main view (g_scope_lens2d_view: its mesh texture coordinates
+// as the lens maps them, with its screen box, held over two consecutive views with the same lenses and their motion
+// carried on once more), widened by the 3DSS path's margin for blurs and parallax shifts. Nothing is published, and
+// nothing clipped, on the first view after aiming, after the lenses change, when a lens can't be bounded or a
+// scope-view sampler sits in a list not looked at; nor when the box covers more than 90 % of the view.
+static bool pip_scissor_2d_env()
+{
+	static const bool on = [] {
+		const char* v = getenv("XR_PIP_SCISSOR_2D");
+		return !(v && v[0] == '0'); // default on (user decision 2026-12-20), =0 turns it off
+	}();
+	return on;
+}
+
+static bool scope_clip_rect_2d(u32 w, u32 h, VkRect2D& rect, float& area)
+{
+	if (!ps_r__scope_scissor || Device.dwFrame - g_scope_lens2d_frame > 2 || xrvk::ab_old_path("scope_scissor"))
+		return false;
+	Fbox2 v = g_scope_lens2d_view;
+	const float margin = 0.08f, aspect = float(w) / float(h);
+	v.grow(Fvector2().set(margin / aspect, margin));
+	const float l = std::max(0.f, v.min.x), r = std::min(1.f, v.max.x);
+	const float t = std::max(0.f, v.min.y), b = std::min(1.f, v.max.y);
+	if (r <= l || b <= t || (r - l) * (b - t) > 0.9f) // nothing sure to bound, or too big to gain
+		return false;
+	area = (r - l) * (b - t);
+	rect.offset = {int32_t(l * w), int32_t(t * h)};
+	rect.extent = {u32(ceilf(r * w)) - u32(rect.offset.x), u32(ceilf(b * h)) - u32(rect.offset.y)};
+	return rect.extent.width && rect.extent.height;
+}
+
 bool CRender::RenderScopePass()
 {
 	auto* constants = g_pGamePersistent ? g_pGamePersistent->m_pGShaderConstants : nullptr;
@@ -872,13 +1240,29 @@ bool CRender::RenderScopePass()
 		g_scope_pass_failed_frame = Device.dwFrame;
 		return false;
 	}
-	const u32 w = dlss::RenderWidth(), h = dlss::RenderHeight();
-	if (!svp_rts.Matches(Target, w, h, 1.f) && !svp_rts.Build(Target, w, h, 1.f))
+	const u32 main_w = dlss::RenderWidth(), main_h = dlss::RenderHeight();
+	const bool pass_3dss = Device.dwFrame - g_scope_pip_3dss_frame <= 2; // a 3DSS lens read the last scope pass
+	// XR_PIP_SCALE: the scope view at a reduced size, same aspect. Not for 3D shader scopes: their lens phase
+	// (phase_3DSSReticle, phase_dlss_scope) and the zbuffer copy for it bind the scope twins (frame, positions,
+	// heat, rt_tempzb) beside main-size targets and Load them by screen pixel; not with MSAA (untested resolves)
+	// r__scope_native: with an upscaler the main view renders at the scene size (1280x720 for 1080p quality) and
+	// is reconstructed; the scope view is not, so the lens showed a magnified scene-size picture (soft, aliased).
+	// At the display size it is as sharp as without an upscaler. The lens samples the scope frame by UV
+	// (phase_dlss_scope); positions and heat stay the main view's display-size copies.
+	const bool native = ps_r__scope_native && !RImplementation.o.dx10_msaa && main_w < Device.dwWidth &&
+		main_h < Device.dwHeight && !xrvk::ab_old_path("scope_native");
+	const float scale = native ? std::min(float(Device.dwWidth) / main_w, float(Device.dwHeight) / main_h) :
+		scope_3D_fake_enabled || pass_3dss || RImplementation.o.dx10_msaa ||
+		xrvk::ab_old_path("pip_scale") ? 1.f : dlss::PipScale(); // XR_VK_AB: variant B windows only
+	if (!svp_rts.Matches(Target, main_w, main_h, scale) && !svp_rts.Build(Target, main_w, main_h, scale))
 	{
 		// the game then gives the main view its stock zoom back (weapon_scope_pip_3dss)
 		g_scope_pass_failed_frame = Device.dwFrame;
 		return false;
 	}
+	// the scope pass's render size: the scaled twins' size, or the main view's (bit for bit the stock path)
+	const bool scaled = scale != 1.f && svp_rts.Depth();
+	const u32 w = scaled ? svp_rts.Width() : main_w, h = scaled ? svp_rts.Height() : main_h;
 
 	auto& vp = Device.m_SecondViewport;
 	const Fmatrix project = Device.mProject, full = Device.mFullTransform, inv_full = Device.mInvFullTransform;
@@ -903,26 +1287,13 @@ bool CRender::RenderScopePass()
 	// turns and kicks on its own; the view follows the direction the shot takes (the barrel with g_aimpos_zoom on)
 	const Fmatrix view = Device.mView, inv_view = Device.mInvView;
 	const Fvector cam_dir = Device.vCameraDirection, cam_top = Device.vCameraTop, cam_right = Device.vCameraRight;
-	if (ps_r__scope_axis && Device.dwFrame - g_scope_aim_frame <= 2 && g_scope_aim_dir.square_magnitude() > 0.5f &&
+	if (ps_r__scope_axis && g_scope_aim_frame == Device.dwFrame && g_scope_aim_dir.square_magnitude() > 0.5f &&
 		g_scope_aim_dir.dotproduct(cam_dir) > 0.94f) // within 20 degrees: anything else is a stale or odd pick
 	{
+		// rigidly along the barrel: a scope is fixed to the weapon, so its picture moves with the hands at once
+		// (a smoothed axis trailed sways, bob and turns by ~0.1 s: the picture looked detached from the weapon)
 		Fvector dir = g_scope_aim_dir, top, right;
 		dir.normalize();
-		// the hold's sway and the weapon's inertia pass; the HUD recoil animation's kick (a few degrees within
-		// ~0.1 s, on top of the camera's own recoil) is mostly filtered out
-		static float s_yaw = 0.f, s_pitch = 0.f, s_time = 0.f;
-		const float now = Device.fTimeGlobal, dt = now - s_time;
-		s_time = now;
-		const float yaw = dir.dotproduct(cam_right), pitch = dir.dotproduct(cam_top);
-		if (dt <= 0.f || dt > 0.25f)
-			s_yaw = yaw, s_pitch = pitch;
-		else
-		{
-			const float a = 1.f - expf(-dt / 0.12f);
-			s_yaw += (yaw - s_yaw) * a;
-			s_pitch += (pitch - s_pitch) * a;
-		}
-		dir.mad(cam_dir, cam_right, s_yaw).mad(cam_top, s_pitch).normalize();
 		right.crossproduct(cam_top, dir).normalize();
 		top.crossproduct(dir, right);
 		Device.vCameraDirection = dir;
@@ -955,7 +1326,10 @@ bool CRender::RenderScopePass()
 	RCache.set_xform_view(Device.mView);
 	RCache.set_xform_project(Device.mProject);
 	vp.inPass = true;
-	dlss::BeginSecondView();
+	if (scaled)
+		dlss::BeginSecondView(w, h, svp_rts.Depth());
+	else
+		dlss::BeginSecondView();
 	constants->hud_params.w = 1.f;
 	svp_rts.Swap();
 
@@ -968,7 +1342,62 @@ bool CRender::RenderScopePass()
 		Msg("* [SVP] scope pass shading rate %ux%u (lens minify %.2f)", shading_rate, shading_rate, g_svp_lens.minify);
 	}
 	vk->shading_rate = shading_rate;
+	VkRect2D clip;
+	bool clipped = pass_3dss && scope_clip_rect(w, h, clip);
+	if (!pass_3dss && pip_scissor_2d_env())
 	{
+		static u32 s_frames = 0, s_clipped = 0;
+		static double s_area = 0.0;
+		float area = 1.f;
+		clipped = scope_clip_rect_2d(w, h, clip, area);
+		++s_frames;
+		if (clipped)
+			++s_clipped, s_area += area;
+		if (s_frames >= 600)
+		{
+			Msg("* [SVP] pip scissor 2d: frames %u, clipped %u, mean area %.1f %%", s_frames, s_clipped,
+				s_clipped ? 100.0 * s_area / s_clipped : 100.0);
+			s_frames = s_clipped = 0;
+			s_area = 0.0;
+		}
+	}
+	{
+		scope_pass_record& p = s_scope_pass;
+		const bool known = g_svp_lens.minify > 0.f && Device.dwFrame - g_svp_lens.frame <= 4 && Device.dwHeight;
+		++p.seq;
+		p.frame = Device.dwFrame;
+		p.rate = shading_rate;
+		p.w = w;
+		p.h = h;
+		p.minify = known ? g_svp_lens.minify : 0.f;
+		p.minify_render = known ? g_svp_lens.minify * float(h) / float(Device.dwHeight) : 0.f;
+		p.lens_3dss = pass_3dss;
+		p.clipped = clipped;
+		p.clip = clipped ? clip : VkRect2D{{0, 0}, {w, h}};
+		p.printed = scope_debug() && p.seq % 60 == 1;
+		if (p.printed)
+			Msg("* [SVP] scope pass #%u frame %u: rate %ux%u (vrs %d, r__true_pip_vrs %d), render %ux%u, screen %ux%u, lens "
+				"minify %.2f (render-size %.2f), %s lens, scissor %s %d,%d %ux%u",
+				p.seq, p.frame, p.rate, p.rate, int(vk->vrs), ps_r__true_pip_vrs, w, h, Device.dwWidth, Device.dwHeight,
+				p.minify, p.minify_render, pass_3dss ? "3DSS" : "2D", clipped ? "on" : "off", p.clip.offset.x,
+				p.clip.offset.y, p.clip.extent.width, p.clip.extent.height);
+	}
+	if (clipped)
+	{
+		vk->clip_size = {w, h};
+		vk->clip_rect = clip;
+		vk->clip_gen += (vk->clip_gen & 1) ? 2 : 1;
+		static u32 s_clip_log = 0;
+		if (getenv("XR_SCOPE_DEBUG") && ++s_clip_log % 60 == 1)
+			Msg("* [SVP] scope scissor %d,%d %ux%u of %ux%u", clip.offset.x, clip.offset.y, clip.extent.width,
+				clip.extent.height, w, h);
+	}
+	{
+		// r__gpu_pass_stats: the scope view's passes are reported as "pip/<pass>", their total as group "pip"
+		xrvk::GpuPassScope gpu_pass("pip");
+#ifdef __linux__
+		::xr_cpu::scope cpu_pip(::xr_cpu::r_pip); // the scope pass around its RenderScene (target copy, optics)
+#endif
 		PIX_EVENT(SVP_SCENE);
 		RenderScene();
 		RenderToTarget(rtSVP);
@@ -983,6 +1412,8 @@ bool CRender::RenderScopePass()
 	}
 
 	vk->shading_rate = 1;
+	if (vk->clip_gen & 1)
+		++vk->clip_gen;
 	svp_rts.Swap();
 	constants->hud_params.w = hud_w;
 	dlss::EndSecondView();
@@ -1160,12 +1591,67 @@ void CRender::RenderToTarget(RRT target)
 #else
 	HW.m_pSwapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (LPVOID*)&pBuffer);
 #endif
-	HW.pContext->CopyResource((*RT)->pSurface, pBuffer);
+	// XR_PIP_SCALE: a scaled scope pass still ends at display size (phase_pp draws the scaled scene over the whole
+	// back buffer, sampling it by UV: that is the linear upscale), so rt_secondVP and the back buffer stay equal in
+	// size and the lens shaders sample a display-size image as before. A copy between different sizes is invalid:
+	// never issue one
+	D3D_TEXTURE2D_DESC dst_desc, src_desc;
+	(*RT)->pSurface->GetDesc(&dst_desc);
+	pBuffer->GetDesc(&src_desc);
+	if (dst_desc.Width == src_desc.Width && dst_desc.Height == src_desc.Height)
+		HW.pContext->CopyResource((*RT)->pSurface, pBuffer);
+	else
+	{
+		static u32 s_logged = 0;
+		if (!s_logged++)
+			Msg("! RenderToTarget: target %ux%u and back buffer %ux%u differ, copy skipped", dst_desc.Width,
+				dst_desc.Height, src_desc.Width, src_desc.Height);
+	}
 	pBuffer->Release();
 }
 
+// r__gpu_pass_stats: the RENDER_SCOPE passes of xrGame and xrEngine (ui_hud, ui_pda_3d, console...) are passes too.
+// Their names are wide literals; each gets one narrow copy for the rest of the run (there are a few dozen).
+static const char* gpu_pass_scope_name(LPCWSTR name)
+{
+	struct Entry
+	{
+		LPCWSTR wide;
+		char narrow[32];
+	};
+	static Entry s_names[48];
+	static u32 s_count = 0;
+	for (u32 i = 0; i < s_count; ++i)
+		if (s_names[i].wide == name)
+			return s_names[i].narrow;
+	if (!name || s_count == sizeof(s_names) / sizeof(s_names[0]))
+		return "render_scope";
+	Entry& e = s_names[s_count++];
+	e.wide = name;
+	u32 n = 0;
+	for (; name[n] && n + 1 < sizeof(e.narrow); ++n)
+		e.narrow[n] = name[n] < 128 ? char(name[n]) : '?';
+	e.narrow[n] = 0;
+	return e.narrow;
+}
+
+// RENDER_SCOPE nests (it is a scoped object), so one bit per depth says whether that scope opened a pass
+static u32 s_scope_pass_bits = 0, s_scope_depth = 0;
+
 u32 CRender::ScopeBegin(LPCWSTR name)
 {
+	if (s_scope_depth < 32)
+	{
+		const bool pass = xrvk::gpu_pass_detail::active;
+		if (pass)
+		{
+			xrvk::gpu_pass_begin(gpu_pass_scope_name(name));
+			s_scope_pass_bits |= 1u << s_scope_depth;
+		}
+		else
+			s_scope_pass_bits &= ~(1u << s_scope_depth);
+	}
+	++s_scope_depth;
 	return ps_r__gpu_timeline ? gpu_timeline::scope_begin(name) : gpu_timeline::no_scope;
 }
 
@@ -1173,4 +1659,9 @@ void CRender::ScopeEnd(u32 scope)
 {
 	if (scope != gpu_timeline::no_scope)
 		gpu_timeline::scope_end(scope);
+	if (!s_scope_depth)
+		return;
+	--s_scope_depth;
+	if (s_scope_depth < 32 && (s_scope_pass_bits >> s_scope_depth & 1u))
+		xrvk::gpu_pass_end();
 }

@@ -11,6 +11,7 @@
 #include "monster_event_manager.h"
 #include "control_jump.h"
 #include "../../sound_player.h"
+#include "../../animation_script_callback.h"
 
 // DEBUG purpose only
 char* dbg_action_name_table[] = {
@@ -137,13 +138,14 @@ float CControlAnimationBase::get_animation_length(EMotionAnim anim, u32 index) c
 {
 	MotionID motion;
 	float length;
-	bool res = get_animation_info(anim, index, motion, length);
-	R_ASSERT(res);
+	get_animation_info(anim, index, motion, length);
 	return length;
 }
 
 bool CControlAnimationBase::get_animation_info(EMotionAnim anim, u32 index, MotionID& motion, float& length) const
 {
+	length = 0.1f;
+	motion.invalidate();
 	SAnimItem* anim_it = m_anim_storage[anim];
 	if (!anim_it)
 	{
@@ -155,15 +157,18 @@ bool CControlAnimationBase::get_animation_info(EMotionAnim anim, u32 index, Moti
 	STRCONCAT(animation_name_buffer, anim_it->target_name, itoa(index, index_string_buffer, 10));
 
 	IKinematicsAnimated* animated = smart_cast<IKinematicsAnimated*>(m_object->Visual());
-	if (!animated)
+	if (animated)
 	{
-		return false;
+		motion = animated->ID_Cycle_Safe(animation_name_buffer);
+		const float duration = motion.valid() ? animated->get_animation_length(motion) : 0.f;
+		if (duration > 0.f)
+		{
+			length = duration;
+			return true;
+		}
 	}
-
-	motion = animated->ID_Cycle_Safe(animation_name_buffer);
-
-	length = animated->get_animation_length(motion);
-	return true;
+	LogMissingAnimation(*m_object->cNameVisual(), animation_name_buffer);
+	return false;
 }
 
 float CControlAnimationBase::get_animation_hit_time(EMotionAnim anim, u32 index) const
@@ -172,7 +177,6 @@ float CControlAnimationBase::get_animation_hit_time(EMotionAnim anim, u32 index)
 	float animation_time;
 	MotionID motion;
 	bool res = get_animation_info(anim, index, motion, animation_time);
-	VERIFY(res);
 	if (!res)
 	{
 		return error_default_return_value;
@@ -241,13 +245,8 @@ void CControlAnimationBase::select_animation(bool anim_end)
 
 	// установить анимацию	
 	string128 s1, s2;
-	MotionID cur_anim = smart_cast<IKinematicsAnimated*>(m_object->Visual())->ID_Cycle_Safe(
+	ctrl_data->global.set_motion(smart_cast<IKinematicsAnimated*>(m_object->Visual()),
 		strconcat(sizeof(s2), s2, *anim_it->target_name, itoa(index, s1, 10)));
-	if (!cur_anim.valid())
-		FATAL(s2);
-
-	// Setup Com
-	ctrl_data->global.set_motion(cur_anim);
 	ctrl_data->global.actual = false;
 	ctrl_data->set_speed(m_cur_anim.speed._get_target());
 
@@ -405,7 +404,7 @@ float CControlAnimationBase::GetAnimSpeed(EMotionAnim anim)
 
 	CMotionDef* def = get_motion_def(anim_it, 0);
 
-	return (def->Dequantize(def->speed));
+	return def ? def->Dequantize(def->speed) : 1.f;
 }
 
 
@@ -597,9 +596,11 @@ CMotionDef* CControlAnimationBase::get_motion_def(SAnimItem* it, u32 index)
 {
 	string128 s1, s2;
 	IKinematicsAnimated* skeleton_animated = smart_cast<IKinematicsAnimated*>(m_object->Visual());
-	const MotionID& motion_id = skeleton_animated->ID_Cycle_Safe(
-		strconcat(sizeof(s2), s2, *it->target_name, itoa(index, s1, 10)));
-	return (skeleton_animated->LL_GetMotionDef(motion_id));
+	strconcat(sizeof(s2), s2, *it->target_name, itoa(index, s1, 10));
+	const MotionID motion_id = skeleton_animated ? skeleton_animated->ID_Cycle_Safe(s2) : MotionID();
+	CMotionDef* def = motion_id.valid() ? skeleton_animated->LL_GetMotionDef(motion_id) : nullptr;
+	if (!def) LogMissingAnimation(*m_object->cNameVisual(), s2);
+	return def;
 }
 
 void CControlAnimationBase::AddAnimTranslation(const MotionID& motion, LPCSTR str)

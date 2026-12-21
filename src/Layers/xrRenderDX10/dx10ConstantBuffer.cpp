@@ -3,6 +3,47 @@
 
 #include "dx10BufferUtils.h"
 #include "../xrRender/dxRenderDeviceRender.h"
+#if defined(USE_VK)
+#include "../xrRenderVK/vkCore.h"
+#include "../xrRender/ab_select.h"
+#endif
+
+// T-0082 constant buffer dedup (see dx10ConstantBuffer.h). All of it runs on the render thread: every write goes
+// through the single global RCache (R_constants::GetCBuffer), so the counters are plain integers.
+bool dx10ConstantBuffer::s_dedup = false;
+u32 dx10ConstantBuffer::s_dedup_frame = u32(-1);
+u32 dx10ConstantBuffer::s_writes = 0;
+u32 dx10ConstantBuffer::s_skipped = 0;
+u32 dx10ConstantBuffer::s_uploads = 0;
+u32 dx10ConstantBuffer::s_would = 0;
+
+void dx10ConstantBuffer::DedupFrame()
+{
+	s_dedup_frame = Device.dwFrame;
+	static const bool env = [] {
+		const char* v = getenv("XR_CB_DEDUP");
+		return v && *v && *v != '0';
+	}();
+	if (!env)
+		return;
+	bool on = true;
+#if defined(USE_VK)
+	if (xrvk::ab_old_path("cb_dedup"))
+		on = false;
+#endif
+	s_dedup = on;
+	if (!on)
+		return;
+	// counted frames are the ones with dedup on (only variant B windows under XR_VK_AB)
+	static u32 frames = 0;
+	if (++frames < 3000)
+		return;
+	const double n = frames;
+	Msg("* cb dedup: %u frames, uploads %.0f/frame (was %.0f), writes %.0f/frame, skipped %.1f%%", frames,
+	    s_uploads / n, s_would / n, s_writes / n, s_writes ? 100.0 * s_skipped / s_writes : 0.0);
+	frames = 0;
+	s_writes = s_skipped = s_uploads = s_would = 0;
+}
 
 dx10ConstantBuffer::~dx10ConstantBuffer()
 {
@@ -83,6 +124,13 @@ bool dx10ConstantBuffer::Similar(dx10ConstantBuffer& _in)
 
 void dx10ConstantBuffer::Flush()
 {
+    if (m_bTouched) // set only while dedup is on: one branch more than before when it is off
+    {
+        m_bTouched = false;
+        ++s_would; // written since the last Flush: an upload without dedup
+        if (m_bChanged)
+            ++s_uploads;
+    }
     if (m_bChanged)
     {
         void    *pData;

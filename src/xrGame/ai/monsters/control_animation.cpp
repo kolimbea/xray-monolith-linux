@@ -2,6 +2,7 @@
 #include "control_animation.h"
 #include "basemonster/base_monster.h"
 #include "control_manager.h"
+#include "../../animation_script_callback.h"
 #include "profiler.h"
 
 //#ifdef _DEBUG
@@ -10,15 +11,22 @@
 
 void SAnimationPart::set_motion(MotionID const& m)
 {
-	VERIFY(m.valid());
 	motion = m;
+	if (*missing_name) missing_name = shared_str();
+}
+
+void SAnimationPart::set_motion(IKinematicsAnimated* skeleton, LPCSTR name)
+{
+	set_motion(skeleton && name && *name ? skeleton->ID_Cycle_Safe(name) : MotionID());
+	// All failed lookups have the same ID. Keep the requested name for the diagnostic.
+	if (!motion.valid() && name) missing_name = name;
 }
 
 void CControlAnimation::reinit()
 {
 	inherited::reinit();
 
-	m_skeleton_animated = smart_cast<IKinematicsAnimated*>(m_object->Visual());
+	m_skeleton_animated = m_object ? smart_cast<IKinematicsAnimated*>(m_object->Visual()) : nullptr;
 
 	m_anim_events.clear();
 
@@ -44,7 +52,7 @@ void CControlAnimation::update_frame()
 	// move to schedule update
 	START_PROFILE("BaseMonster/Animation/Update Tracks", PROF_CAT(Animation))
 		;
-		m_skeleton_animated->UpdateTracks();
+		if (m_skeleton_animated) m_skeleton_animated->UpdateTracks();
 	STOP_PROFILE;
 
 	START_PROFILE("BaseMonster/Animation/Check callbacks", PROF_CAT(Animation))
@@ -110,11 +118,44 @@ void CControlAnimation::play()
 	}
 }
 
+void CControlAnimation::report_missing_motion(MotionID id, LPCSTR name)
+{
+	if (!name && m_skeleton_animated && id.valid() && id.slot < m_skeleton_animated->LL_MotionsSlotCount())
+	{
+		for (const auto& entry : *m_skeleton_animated->LL_MotionsSlot(id.slot).motion_map())
+			if (entry.second == id.idx)
+			{
+				name = *entry.first;
+				break;
+			}
+	}
+	string64 fallback;
+	if (!name)
+	{
+		xr_sprintf(fallback, "slot %u, index %u", unsigned(id.slot), unsigned(id.idx));
+		name = fallback;
+	}
+	LogMissingAnimation(m_object ? *m_object->cNameVisual() : nullptr, name);
+}
+
+void CControlAnimation::skip_part(SAnimationPart& part)
+{
+	report_missing_motion(part.get_motion(), part.missing_motion_name());
+	part.blend = nullptr;
+	part.actual = true;
+	if (&part == &m_data.global) m_global_animation_end = true;
+	else if (&part == &m_data.legs) m_legs_animation_end = true;
+	else if (&part == &m_data.torso) m_torso_animation_end = true;
+}
+
 void CControlAnimation::play_part(SAnimationPart& part, PlayCallback callback)
 {
-	VERIFY(part.get_motion().valid());
+	const MotionID motion = part.get_motion();
+	CMotionDef* def = m_skeleton_animated && motion.valid() ? m_skeleton_animated->LL_GetMotionDef(motion) : nullptr;
+	if (!def)
+		return skip_part(part);
 
-	u16 bone_or_part = m_skeleton_animated->LL_GetMotionDef(part.get_motion())->bone_or_part;
+	u16 bone_or_part = def->bone_or_part;
 	if (bone_or_part == u16(-1)) bone_or_part = m_skeleton_animated->LL_PartID("default");
 
 	// initialize synchronization of prev and current animation
@@ -127,6 +168,9 @@ void CControlAnimation::play_part(SAnimationPart& part, PlayCallback callback)
 #endif
 
 	part.blend = m_skeleton_animated->LL_PlayCycle(bone_or_part, part.get_motion(), TRUE, callback, this);
+	// BI_NONE starts all partitions and intentionally returns no single blend.
+	if (!part.blend && (bone_or_part != BI_NONE || !m_skeleton_animated->LL_GetRootMotion(motion)))
+		return skip_part(part);
 
 
 	///////////////////////////////////////////////////////////////////////////////
@@ -232,10 +276,12 @@ void CControlAnimation::check_callbacks()
 
 void CControlAnimation::restart(SAnimationPart& part, PlayCallback callback)
 {
-	VERIFY(part.get_motion().valid());
-	VERIFY(part.blend);
+	const MotionID motion = part.get_motion();
+	CMotionDef* def = m_skeleton_animated && motion.valid() ? m_skeleton_animated->LL_GetMotionDef(motion) : nullptr;
+	if (!def || !part.blend)
+		return skip_part(part);
 
-	u16 bone_or_part = m_skeleton_animated->LL_GetMotionDef(part.get_motion())->bone_or_part;
+	u16 bone_or_part = def->bone_or_part;
 	if (bone_or_part == u16(-1)) bone_or_part = m_skeleton_animated->LL_PartID("default");
 
 	//save 
@@ -245,12 +291,15 @@ void CControlAnimation::restart(SAnimationPart& part, PlayCallback callback)
 	part.blend = m_skeleton_animated->LL_PlayCycle(bone_or_part, part.get_motion(), TRUE, callback, this);
 
 	// restore
-	part.blend->timeCurrent = time_saved;
+	if (part.blend)
+		part.blend->timeCurrent = time_saved;
+	else if (bone_or_part != BI_NONE || !m_skeleton_animated->LL_GetRootMotion(motion))
+		skip_part(part);
 }
 
 void CControlAnimation::restart()
 {
-	m_skeleton_animated = smart_cast<IKinematicsAnimated*>(m_object->Visual());
+	m_skeleton_animated = m_object ? smart_cast<IKinematicsAnimated*>(m_object->Visual()) : nullptr;
 
 	if (m_data.global.blend) restart(m_data.global, global_animation_end_callback);
 	if (m_data.legs.blend) restart(m_data.legs, legs_animation_end_callback);

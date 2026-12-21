@@ -1,5 +1,8 @@
 #include "stdafx.h"
 
+// r4_rendertarget_phase_combine.cpp: keeps the G-buffer albedo for r__realistic_debug (it is reused later)
+void xrn_debug_capture(CRenderTarget& T);
+
 // startup
 void CRenderTarget::phase_scene_prepare()
 {
@@ -17,6 +20,9 @@ void CRenderTarget::phase_scene_prepare()
 		//--DSR-- HeatVision_start
 		HW.pContext->ClearRenderTargetView(rt_Heat->pRT, ColorRGBA);
 		//--DSR-- HeatVision_end
+		// 0 = no material written: the lighting uses its defaults there
+		if (rt_Material)
+			HW.pContext->ClearRenderTargetView(rt_Material->pRT, ColorRGBA);
 
 		if (!RImplementation.o.dx10_msaa)
 			HW.pContext->ClearDepthStencilView(dlss::SceneDepth(), D3D_CLEAR_DEPTH | D3D_CLEAR_STENCIL, 1.0f, 0);
@@ -48,6 +54,8 @@ void CRenderTarget::phase_scene_begin()
 		if (RImplementation.o.albedo_wo) u_setrt(rt_Position, rt_Accumulator, rt_Heat, rt_ssfx_motion_vectors, pZB);
 		else u_setrt(rt_Position, rt_Color, rt_Heat, rt_ssfx_motion_vectors, pZB);		
 		//--DSR-- HeatVision_end
+		if (rt_Material)
+			RCache.set_RT(rt_Material->pRT, 4);
 	}
 
 
@@ -73,8 +81,13 @@ void CRenderTarget::phase_scene_end()
 	disable_aniso();
 
 	RCache.set_RT(NULL, 3); // Always reset the 4th RT ( Motion Vectors )
+	RCache.set_RT(NULL, 4); // and the material target
 
-	if (!RImplementation.o.albedo_wo) return;
+	if (!RImplementation.o.albedo_wo)
+	{
+		xrn_debug_capture(*this);
+		return;
+	}
 
 	// transfer from "rt_Accumulator" into "rt_Color"
 	if (!RImplementation.o.dx10_msaa)
@@ -113,4 +126,5 @@ void CRenderTarget::phase_scene_end()
 	RCache.set_Element(s_accum_mask->E[SE_MASK_ALBEDO]); // masker
 	RCache.set_Geometry(g_combine);
 	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
+	xrn_debug_capture(*this);
 }

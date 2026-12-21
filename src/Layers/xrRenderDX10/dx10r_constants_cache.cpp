@@ -72,6 +72,8 @@ dx10ConstantBuffer& R_constants::GetCBuffer(R_constant* C, BufferType BType)
 
 void R_constants::flush_cache()
 {
+	if (dx10ConstantBuffer::s_dedup_frame != Device.dwFrame)
+		dx10ConstantBuffer::DedupFrame();
 	for (int i = 0; i < CBackend::MaxCBuffers; ++i)
 	{
 		if (RCache.m_aVertexConstants[i])

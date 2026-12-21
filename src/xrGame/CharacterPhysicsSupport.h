@@ -171,6 +171,8 @@ public:
 	CPHSynchronize* PHGetSyncItem(u16 item);
 private:
 	void update_animation_collision();
+	bool stuck_watchdog_blocked() const;
+	bool on_moving_support() const;
 public:
 	//		void							on_active_weapon_shell_activate();
 	bool has_shell_collision_place(const CPhysicsShellHolder* obj) const;

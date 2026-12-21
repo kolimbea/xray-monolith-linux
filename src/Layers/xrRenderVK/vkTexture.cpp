@@ -243,13 +243,16 @@ namespace xrvk
             else if (!(img.bind & D3D11_BIND_UNORDERED_ACCESS) && texture_crowds_targets(c, total))
                 ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
             XRVK_CHECK(vmaCreateImage(c.vma, &ii, &ai, &img.image, &img.alloc, nullptr));
-            img.created = c.recording_value();
             img.mem_kind = img.bind & (D3D11_BIND_RENDER_TARGET | D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_UNORDERED_ACCESS)
                                ? Core::kMemTarget
                                : Core::kMemTexture;
             c.track(img.mem_kind, img.alloc, 1);
 
+            // recording_value() is read under upload_lock: it is then the submission that carries this upload
+            // (Core::submit advances it under the same lock), for the staging release below and for `created`,
+            // which CopyResource compares to put a first copy into the same upload command buffer
             std::lock_guard<std::mutex> g(c.upload_lock);
+            img.created = c.recording_value();
             VkCommandBuffer cb = c.upload_cmd();
             transition(cb, &img, VK_IMAGE_LAYOUT_GENERAL);
             if (init)
