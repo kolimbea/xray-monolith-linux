@@ -1,9 +1,161 @@
-// combine_1_nomsaa.ps: X-Ray Native Realistic ambient (hmodel.h reads our material), tone mapping (xrn_tonemap.h
-// replaces the mods' tonemap() / tonemap_linear(); common.h is included first, so the rename only reaches the call in the mods'
-// combine_1) and fog (our screenspace_fog.h, found before the mod's).
+// combine_1_nomsaa.ps: X-Ray Native Realistic: the frame put together: direct light (accumulator) + ambient light of
+// the weather's sky with occlusion, fog, tone mapping. Every pixel goes through the same light model; what a mod's own
+// shader drew (no material written) is taken as a plain dielectric.
+// The night vision block writes what the installed night vision (night_vision.h, combine_2) expects in its channels.
 #define XRN_COMBINE
 #include "common.h"
+#if __has_include("check_screenspace.h") // not there without Screen Space Shaders
+#include "check_screenspace.h"
+#endif
+#include "lmodel.h"
+#include "night_vision.h"
+#include "xrn_light.h"
+#include "xrn_sky.h"
 #include "xrn_tonemap.h"
-#define tonemap xrn_tonemap
-#define tonemap_linear xrn_tonemap_linear // Atmospherics calls the linear entry
-#include "@mods\r3\combine_1_nomsaa.ps"
+#include "xrn_fog.h"
+#include "xrn_bounce.h"
+#include "xrn_air.h"
+#include "xrn_air_light.h"
+
+Texture2D ssfx_ao;       // .w: ambient occlusion (black with alpha 1 when the pass is off)
+Texture2D<float> s_occ;  // the engine's own SSAO/HDAO when there is no SSFX pass
+
+uniform float4 xrn_bounce_on; // x: 1 the pass ran for this view, y: strength of its occlusion
+Texture2D s_xrn_bounce;       // reflected light at half the size, a = view depth
+Texture2D s_xrn_ao;           // x: ambient occlusion, y: how sure the light probes are
+
+// reflected light at this pixel from the four nearest texels of its own plane; a = 0 where there is none
+float4 xrn_bounce_at(float2 tc, float3 P, float3 N, out float2 ao)
+{
+	ao = float2(1.0f, 0.0f);
+	[branch] if (xrn_bounce_on.x < 0.5f)
+		return 0.0f;
+	float2 p = tc * xrn_bounce_size.xy - 0.5f;
+	float2 f = frac(p), scale = screen_res.xy * xrn_bounce_size.zw;
+	int2 base = int2(floor(p));
+	float tolerance = 1.0f / (0.01f * P.z + 0.02f);
+	float4 sum = 0.0f;
+	float2 ao_sum = 0.0f;
+	[unroll] for (int i = 0; i < 4; ++i)
+	{
+		int2 o = int2(i & 1, i >> 1);
+		int2 q = clamp(base + o, int2(0, 0), int2(xrn_bounce_size.xy) - 1);
+		float4 t = s_xrn_bounce.Load(int3(q, 0));
+		float off = abs(dot(N, xrn_bounce_pos((q + 0.5f) * scale, t.a) - P)) * tolerance;
+		float w = step(0.001f, t.a) * (exp(-off * off) + 1e-3f) * (o.x ? f.x : 1.0f - f.x) * (o.y ? f.y : 1.0f - f.y);
+		sum += float4(t.rgb * w, w);
+		ao_sum += s_xrn_ao.Load(int3(q, 0)).xy * w;
+	}
+	if (sum.a > 1e-6f)
+		ao = ao_sum / sum.a;
+	return sum.a > 1e-6f ? float4(sum.rgb / sum.a, 1.0f) : 0.0f;
+}
+
+uniform float4 xrn_air_on; // x: 1 the passes ran for this view
+
+float2 xrn_air_at(float2 tc, float z, out float3 lamps)
+{
+	float2 p = tc * xrn_air_size.xy - 0.5f;
+	float2 f = frac(p);
+	int2 base = int2(floor(p));
+	float tolerance = 1.0f / (0.05f * z + 0.05f);
+	float3 sum = 0.0f;
+	lamps = 0.0f;
+	[unroll] for (int i = 0; i < 4; ++i)
+	{
+		int2 o = int2(i & 1, i >> 1);
+		int3 at = int3(clamp(base + o, int2(0, 0), int2(xrn_air_size.xy) - 1), 0);
+		float4 t = s_xrn_air.Load(at);
+		float w = (exp(-abs(t.a - z) * tolerance) + 1e-3f) * (o.x ? f.x : 1.0f - f.x) * (o.y ? f.y : 1.0f - f.y);
+		sum += float3(t.rg * w, w);
+		lamps += s_xrn_lamps.Load(at).rgb * w;
+	}
+	lamps /= max(sum.z, 1e-6f);
+	return sum.xy / max(sum.z, 1e-6f);
+}
+
+struct xrn_combine_in
+{
+	float4 tc0 : TEXCOORD0; // w: exposure
+	float2 tcJ : TEXCOORD1;
+	float4 pos2d : SV_Position;
+};
+struct xrn_combine_out
+{
+	float4 low : SV_Target0;
+	float4 high : SV_Target1;
+};
+
+float xrn_occlusion(float2 tc)
+{
+#if defined(SSFX_AO)
+	return ssfx_ao.SampleLevel(smp_rtlinear, tc, 0).w;
+#elif defined(SSAO_QUALITY) && defined(HDAO)
+	return s_occ.SampleLevel(smp_nofilter, tc, 0);
+#else
+	return 1.0f;
+#endif
+}
+
+xrn_combine_out main(xrn_combine_in I)
+{
+	gbuffer_data gbd = gbuffer_load_data(I.tc0.xy, I.pos2d.xy);
+	xrn_surface_light s = xrn_surface(I.tc0.xy, I.pos2d.xy);
+	float4 L = s_accumulator.Load(int3(I.pos2d.xy, 0));
+	float2 near_ao;
+	float4 bounce = xrn_bounce_at(I.tc0.xy, s.P, s.N, near_ao);
+	float ao;
+	[branch] if (xrn_bounce_on.x > 0.5f) // leaves are thin and let the light of the sky through
+		ao = lerp(1.0f, near_ao.x, xrn_bounce_on.y * (s.transmit > 0.0f ? 0.35f : 1.0f));
+	else
+		ao = xrn_occlusion(I.tc0.xy);
+
+	L.rgb += SRGBToLinear(saturate(gbd.C)) * max(-L.a, 0.0f); // shines by itself (accum_emissive.ps)
+	float3 color = L.rgb + xrn_ambient(s, gbd.hemi, ao, bounce, near_ao.y);
+	// in very little light the eye's rods take over: they see no colour and are most sensitive to blue-green
+	// (Purkinje effect; J. Ferwerda et al., "A model of visual adaptation for realistic image synthesis", 1996)
+	float lum = dot(color, LUMINANCE_VECTOR);
+	// how bright the sky overhead is tells night from an overcast day (the moon is the "sun" of the night weathers)
+	float sky_lum = dot(SRGBToLinear(xrn_sky(float3(0.0f, 1.0f, 0.0f), XRN_ENV_MIPS) * env_color.rgb), LUMINANCE_VECTOR);
+	float night = xrn_is_night(sky_lum) * xrn_night_outdoors(gbd.hemi);
+	float rods = (1.0f - smoothstep(0.002f, 0.02f, lum)) * night; // what a torch or a fire lights keeps its colour
+	color = lerp(color, lum * float3(0.86f, 0.99f, 1.22f), rods * 0.85f);
+	color = LinearTosRGB(max(color, 0.0f));
+
+	float world_y = mul(m_inv_V, float4(gbd.P, 1.0f)).y;
+	float fog = xrn_height_fog(gbd.P, world_y, color, smoothstep(0.05f, 0.2f, gbd.hemi), 1.0f - xrn_air_on.x);
+	[branch] if (xrn_air_on.x > 0.5f)
+	{
+		float3 lamps;
+		float2 air = xrn_air_at(I.tc0.xy, gbd.P.z, lamps);
+		float3 lit = xrn_air_mist_light() * air.y + xrn_air_sun_light() * air.x + lamps;
+		color = LinearTosRGB(SRGBToLinear(color) * (1.0f - air.y) + lit);
+		fog = max(fog, air.y);
+	}
+	// eyes never adapt so far that moonlight looks like day; the air before things is dimmed with them
+	color = LinearTosRGB(SRGBToLinear(color) * lerp(1.0f, XRN_NIGHT_EYE, night));
+
+	xrn_combine_out o;
+	float gen = floor(shader_param_8.x);
+	float tubes = frac(shader_param_8.x) * 10.0f;
+	[branch] if (gen > 0.0f && compute_lens_mask(aspect_ratio_correction(I.tc0.xy), tubes) == 1.0f)
+	{
+		const float3 luma = float3(0.299f, 0.587f, 0.114f);
+		float gain = floor(shader_param_8.y) / 10.0f;
+		float exposure = floor(shader_param_8.w);
+		// the tubes' automatic gain: moonlit ground and a dark cellar both end in the range of the screen
+		float3 seen = SRGBToLinear(color);
+		float y = max(dot(seen, LUMINANCE_VECTOR), 1e-6f);
+		seen *= 0.0006f * pow(y / 0.01f, 0.6f) / y;
+		xrn_tonemap(o.low, o.high, LinearTosRGB(seen), exposure);
+		float lit = pow(dot(LinearTosRGB(L.rgb), luma), 2.0f) * 1.3f;
+		float surface = dot(gbd.C, luma);
+		float vignette = calc_vignette(tubes, I.tc0.xy, floor(shader_param_8.z) / 100.0f + 0.02f);
+		o.low.rgb = saturate(float3(dot(o.low.rgb, luma) * 4.0f, lit, surface) * gain) * vignette;
+		o.high.rgb = saturate(float3(dot(o.high.rgb, luma) * 4.0f, lit, surface) * gain) * vignette;
+	}
+	else
+		xrn_tonemap(o.low, o.high, color, I.tc0.w);
+	o.low.a = o.high.a = saturate(fog * fog); // the sky behind shows through distant fog
+	return o;
+}

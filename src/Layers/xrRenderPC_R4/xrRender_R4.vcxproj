@@ -869,6 +869,10 @@
     <ClCompile Include="r4_gpu_grass_cull.cpp" />
     <ClCompile Include="r4_texture_streamer.cpp" />
     <ClCompile Include="r4_rendertarget_phase_rain.cpp" />
+    <ClCompile Include="r4_rendertarget_xrn_passes.cpp" />
+    <ClCompile Include="r4_rendertarget_xrn_probes.cpp" />
+    <ClCompile Include="r4_rendertarget_xrn_sky.cpp" />
+    <ClCompile Include="r4_rendertarget_xrn_steps.cpp" />
     <ClCompile Include="r4_rendertarget_phase_scene.cpp" />
     <ClCompile Include="r4_rendertarget_phase_smap_D.cpp" />
     <ClCompile Include="r4_rendertarget_phase_smap_S.cpp" />

@@ -187,12 +187,13 @@ public:
 class ENGINE_API CPartition
 {
 	xr_vector<CPartDef*> P;
+	xr_vector<CPartDef*> replaced; // by load(): other threads may still read them, so they go with the partition
 public:
 	IC CPartDef* operator[](u16 id) { return P.size() > id ? P.at(id) : nullptr; }
 	IC const CPartDef* part(u16 id) const { return P.size() > id ? P.at(id) : nullptr; }
 	CPartDef* create()
 	{
-		if (P.size() > MAX_PARTS) return nullptr;
+		if (P.size() >= MAX_PARTS) return nullptr;
 		P.emplace_back(xr_new<CPartDef>());
 		return P.back();
 	}
@@ -211,6 +212,8 @@ public:
 	{
 		for (auto& PartDef : P)
 			xr_delete(PartDef);
+		for (auto& PartDef : replaced)
+			xr_delete(PartDef);
 	}
 };
 
@@ -221,7 +224,7 @@ struct ENGINE_API motions_value
 	accel_map m_cycle; // motion data itself (shared)
 	accel_map m_fx; // motion data itself (shared)
 	CPartition m_partition; // partition
-	u32 m_dwReference;
+	xr_atomic_u32 m_dwReference;
 	BoneMotionMap m_motions;
 	MotionDefVec m_mdefs;
 
@@ -247,6 +250,7 @@ class ENGINE_API motions_container
 {
 	DEFINE_MAP(shared_str, motions_value*, SharedMotionsMap, SharedMotionsMapIt);
 	SharedMotionsMap container;
+	xrCriticalSection lock; // models load on the main thread and on the level's prefetch thread
 public:
 	motions_container();
 	~motions_container();
@@ -268,7 +272,7 @@ protected:
 	{
 		if (0 == p_) return;
 		p_->m_dwReference--;
-		if (0 == p_->m_dwReference) p_ = 0;
+		p_ = 0; // motions_container::clean() frees it
 	}
 
 public:

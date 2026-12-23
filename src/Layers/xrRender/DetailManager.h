@@ -71,33 +71,92 @@ public:
 
 	void details_clear();
 
+	// A rotation in 8 bytes: a unit quaternion, off by at most 0.1 mm at the tip of a blade 1 m tall
+	struct PackedTurn
+	{
+		s16 q[4];
+
+		void set(const Fmatrix& M)
+		{
+			const float w = 1.f + M._11 + M._22 + M._33, x = 1.f + M._11 - M._22 - M._33;
+			const float y = 1.f - M._11 + M._22 - M._33, z = 1.f - M._11 - M._22 + M._33;
+			float v[4]; // x y z w, from the largest of the four: the others would divide by almost nothing
+			if (w >= x && w >= y && w >= z)
+				v[0] = M._23 - M._32, v[1] = M._31 - M._13, v[2] = M._12 - M._21, v[3] = w;
+			else if (x >= y && x >= z)
+				v[0] = x, v[1] = M._12 + M._21, v[2] = M._31 + M._13, v[3] = M._23 - M._32;
+			else if (y >= z)
+				v[0] = M._12 + M._21, v[1] = y, v[2] = M._23 + M._32, v[3] = M._31 - M._13;
+			else
+				v[0] = M._31 + M._13, v[1] = M._23 + M._32, v[2] = z, v[3] = M._12 - M._21;
+			const float k = 32767.f / _sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2] + v[3] * v[3]);
+			for (int i = 0; i < 4; i++)
+				q[i] = s16(iFloor(v[i] * k + 0.5f));
+		}
+
+		// the rows i, j, k of the matrix
+		void get(Fvector& i, Fvector& j, Fvector& k) const
+		{
+			const float x = q[0], y = q[1], z = q[2], w = q[3];
+			const float s = 2.f / (x * x + y * y + z * z + w * w); // takes the rounding of the length out
+			i.set(1.f - s * (y * y + z * z), s * (x * y + z * w), s * (x * z - y * w));
+			j.set(s * (x * y - z * w), 1.f - s * (x * x + z * z), s * (y * z + x * w));
+			k.set(s * (x * z + y * w), s * (y * z - x * w), 1.f - s * (x * x + y * y));
+		}
+	};
+
+	// There are up to two million of them around the player: every 4 bytes are 8 MB
 	struct SlotItem
 	{
 		// один кустик
-		float scale;
-		Fmatrix mRotY;
-		Fmatrix mRotY_calculated;
-		u32 vis_ID; // индекс в visibility списке он же тип [не качается, качается1, качается2]
-		float c_hemi;
-		float c_sun;
-		float distance;
 		Fvector position;
-		Fvector normal;
+		float scale;
 		float alpha;
-		float alpha_target;
+		PackedTurn turn;
+		s16 normal[3]; // of the ground, 32767 is 1
+		u8 vis_ID; // индекс в visibility списке он же тип [не качается, качается1, качается2]
+		u8 c_hemi; // 0..15
+		u8 c_sun; // 0..15
 #if RENDER==R_R1
 		Fvector c_rgb;
 #endif
 	};
 
+#if RENDER!=R_R1
+	static_assert(sizeof(SlotItem) == 40);
+#endif
+
 	DEFINE_VECTOR(SlotItem*, SlotItemVec, SlotItemVecIt);
+
+	// A blade as the passes draw it. They read the blades of a cell in a row: going through the pointers to the items
+	// for every pass was a third of the main thread outdoors.
+	struct Blade
+	{
+		Fvector4 row[3]; // 3x4 matrix with the scale in it
+		Fvector4 light; // sun x3, hemi
+		Fvector4 ex; // normal of the ground, alpha
+		float alpha_target;
+		float angles_scale; // of 'angles'; negative: not known yet
+		Fvector angles; // for the instanced shaders
+		SlotItem* item;
+	};
+
+	typedef xr_vector<Blade> BladeVec;
+
+	struct VisibleCell
+	{
+		BladeVec* blades;
+		Fvector center;
+		float radius;
+		float distance; // squared, from the eye
+	};
 
 	struct SlotPart
 	{
 		// 
 		u32 id; // ID модельки
 		SlotItemVec items; // список кустиков
-		SlotItemVec r_items[3]; // список кустиков for render
+		BladeVec r_items[3]; // список кустиков for render
 	};
 
 	enum SlotType
@@ -148,7 +207,7 @@ public:
 		}
 	};
 
-	typedef xr_vector<xr_vector<SlotItemVec*>> vis_list;
+	typedef xr_vector<xr_vector<VisibleCell>> vis_list;
 	typedef xr_vector<CDetail*> DetailVec; // dynamic; 14-bit id range enforced at Load()
 	typedef DetailVec::iterator DetailIt;
 	typedef poolSS<SlotItem, 4096> PSS;
@@ -205,9 +264,12 @@ public:
 
 	int cache_cx;
 	int cache_cz;
+	u32 cache_pending = 0; // cells that are not unpacked, queued or not
+	int cache_reach = -1; // cells from the eye within which the cells were queued
 
 	PSS poolSI; // pool из которого выделяются SlotItem
 
+	int CellReach() const;
 	void UpdateVisibleM();
 	void UpdateVisibleS();
 public:

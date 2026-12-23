@@ -2,8 +2,8 @@
 // In-run A/B (XR_VK_AB): statistics windows alternate between variant A, where a hooked feature takes its old path,
 // and variant B, where it runs as configured. XR_VK_AB_ONLY=<name>[,<name>...] limits variant A to the named features,
 // so a single feature can be compared while all others run as configured in both windows. Without it every hooked
-// feature takes its old path in A windows, as before. Names: bones_bulk, cb_dedup, grass_cull, light_cache,
-// pip_copies, pip_grass, pip_scale, scope_scissor, sun_cull, vrs.
+// feature takes its old path in A windows, as before. Names: bones_bulk, cb_dedup, grass_cull, grass_near, light_cache,
+// near_first, pip_copies, pip_grass, pip_scale, scope_scissor, sun_cull, vrs.
 #include <cstdlib>
 #include <cstring>
 #if defined(USE_VK)

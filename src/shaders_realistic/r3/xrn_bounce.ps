@@ -1,0 +1,148 @@
+// xrn_bounce.ps: X-Ray Native Realistic: reflected light gathered from the surfaces on the screen (see xrn_bounce.h).
+// Along a line through the pixel every sample covers a part of the half circle over the surface; a part that nearer
+// samples cover already gets nothing more, so walls block the light behind them and thin things (posts, grass) only
+// their own width. Method: O. Therrien, Y. Levesque, G. Gilet, "Screen space indirect lighting with visibility
+// bitmask", 2023; slices as in ssfx_ao.ps (J. Jimenez et al., 2016).
+// The nearest part of the same half circle is the ambient occlusion, so one walk over the screen gives both. What no
+// surface on the screen covers is asked from the light probes (xrn_probes.h).
+#define XRN_COMBINE
+#include "common.h"
+#include "lmodel.h"
+#include "xrn_probes.h"
+#include "xrn_bounce.h"
+#include "xrn_noise.h"
+
+float4x4 m_previous;
+Texture2D s_xrn_light;
+Texture2D s_xrn_surface;
+Texture2D s_xrn_history;
+Texture2D s_xrn_ao_history;
+Texture2D s_motion_vectors;
+
+#define XRN_BOUNCE_RADIUS 10.0f   // metres
+#define XRN_BOUNCE_STEPS 10       // to each side
+#define XRN_BOUNCE_THICKNESS 0.4f // metres: what is seen from the front only is taken to be this thick
+#define XRN_BOUNCE_HISTORY 0.92f
+#define XRN_BOUNCE_BITS 32.0f
+#define XRN_AO_RADIUS 1.0f // metres
+
+float xrn_bounce_acos(float x)
+{
+	float a = abs(x);
+	float r = (-0.156583f * a + 1.5707963f) * sqrt(1.0f - min(a, 1.0f));
+	return x >= 0.0f ? r : 3.14159265f - r;
+}
+
+// share of the half circle that is free, by how much light comes from each part of it (cosine)
+float xrn_free(uint covered)
+{
+	const float w[8] = {0.0381f, 0.1084f, 0.1622f, 0.1913f, 0.1913f, 0.1622f, 0.1084f, 0.0381f};
+	float open = 1.0f;
+	[unroll] for (int i = 0; i < 8; ++i)
+		open -= w[i] * 0.25f * countbits((covered >> (i * 4)) & 15u);
+	return saturate(open);
+}
+
+struct xrn_bounce_result
+{
+	float4 light : SV_Target0; // a: view depth
+	float2 ao : SV_Target1;    // x: ambient occlusion, y: how sure the probes are
+};
+
+xrn_bounce_result main(p_screen I)
+{
+	xrn_bounce_result o;
+	o.light = 0.0f;
+	o.ao = float2(1.0f, 0.0f);
+	float2 tc = I.tc0.xy;
+	float2 pix = floor(tc * screen_res.xy);
+	float4 pos = s_position.Load(int3(pix, 0));
+	float4 motion = s_motion_vectors.Load(int3(pix, 0));
+	pix += 0.5f;
+	[branch] if (pos.z <= 0.001f || motion.z > 0.5f)
+		return o;
+	float3 P = xrn_bounce_pos(pix, pos.z);
+	float3 N = gbuf_unpack_normal(pos.xy);
+	float3 V = normalize(-P);
+
+	float2 noise = xrn_noise2(I.hpos.xy);
+	float turn = noise.x, shift = noise.y;
+	int steps = int(XRN_BOUNCE_STEPS * xrn_frame.y + 0.5f);
+
+	float phi = turn * 3.14159265f;
+	float2 dir = float2(cos(phi), sin(phi));
+	float3 dir3 = normalize(float3(dir * pos_decompression_params.zw, 0.0f));
+	float3 ortho = normalize(dir3 - dot(dir3, V) * V);
+	float3 axis = cross(ortho, V);
+	float3 np = N - axis * dot(N, axis);
+	float np_len = max(length(np), 1e-4f);
+	float n = sign(dot(np, ortho)) * xrn_bounce_acos(saturate(dot(np, V) / np_len));
+
+	float radius = min(XRN_BOUNCE_RADIUS / (P.z * abs(pos_decompression_params.z)), 0.6f * screen_res.y);
+	uint covered = 0u, close = 0u;
+	float close_range = XRN_AO_RADIUS * (0.4f + 0.6f * frac(turn * 5.0f + shift)); // no hard end to it
+	float3 sum = 0.0f;
+	[unroll] for (int side = 0; side < 2; ++side)
+	{
+		float sgn = side == 0 ? -1.0f : 1.0f;
+		[loop] for (int i = 0; i < steps; ++i)
+		{
+			float t = (i + shift) / steps;
+			float2 q = pix + sgn * dir * max(t * t * radius, 4.0f * (i + 1));
+			float2 uv = q * screen_res.zw;
+			if (any(uv <= 0.0f) || any(uv >= 1.0f))
+				break;
+			// near the pixel the small picture is too coarse for the corner of a skirting board
+			float3 g = i < 2 ? s_position.Load(int3(q, 0)).xyz : s_xrn_surface.SampleLevel(smp_nofilter, uv, 0).xyz;
+			if (g.z <= 0.001f || (i < 2 && g.z < P.z * 0.4f)) // sky; the weapon before the eye
+				continue;
+			float3 d = xrn_bounce_pos(q, g.z) - P;
+			float3 front = normalize(d);
+			float3 back = normalize(d - V * XRN_BOUNCE_THICKNESS);
+			float af = sgn * xrn_bounce_acos(dot(front, V));
+			float ab = sgn * xrn_bounce_acos(dot(back, V));
+			float2 h = saturate((float2(min(af, ab), max(af, ab)) - n) / 3.14159265f + 0.5f);
+			uint first = uint(h.x * XRN_BOUNCE_BITS);
+			uint count = uint(round((h.y - h.x) * XRN_BOUNCE_BITS));
+			if (count == 0u || first > 31u)
+				continue;
+			uint mask = (count >= 32u ? 0xffffffffu : ((1u << count) - 1u)) << first;
+			if (dot(d, d) < close_range * close_range)
+				close |= mask;
+			uint fresh = countbits(mask & ~covered);
+			covered |= mask;
+			if (fresh == 0u)
+				continue;
+			// the share of the half circle, by the angle to the surface and the width of the slice there
+			float w = np_len * saturate(cos(af - n)) * abs(sin(af)) * fresh * (3.14159265f / XRN_BOUNCE_BITS);
+			// a surface that turns its back does not light this one
+			w *= smoothstep(-0.05f, 0.2f, -dot(gbuf_unpack_normal(g.xy), front));
+			sum += w * s_xrn_light.SampleLevel(smp_rtlinear, uv, 0).rgb;
+		}
+	}
+
+	float sure = 0.0f;
+	[branch] if (xrn_probe_on.x > 0.5f)
+	{
+		float4 far_light = xrn_probe_diffuse(mul(m_inv_V, float4(P, 1.0f)).xyz, normalize(mul((float3x3)m_inv_V, N)));
+		sum += far_light.rgb * (far_light.a * xrn_free(covered));
+		sure = far_light.a;
+	}
+	float ao = xrn_free(close);
+
+	float2 prev = tc - motion.xy;
+	[branch] if (all(prev > 0.0f) && all(prev < 1.0f))
+	{
+		float4 h = s_xrn_history.SampleLevel(smp_rtlinear, prev, 0);
+		float z = mul(m_previous, float4(P, 1.0f)).w;
+		float keep = XRN_BOUNCE_HISTORY * saturate(1.5f - abs(h.a - z) / max(z, 0.1f) * 30.0f);
+		sum = lerp(xrn_sane(sum), xrn_sane(h.rgb), keep);
+		float2 was = s_xrn_ao_history.SampleLevel(smp_rtlinear, prev, 0).xy;
+		was = xrn_sane(float3(was, 0.0f)).xy;
+		ao = lerp(ao, was.x, keep);
+		sure = lerp(sure, was.y, keep);
+	}
+	o.light = float4(xrn_sane(sum), P.z);
+	o.ao = xrn_sane(float3(ao, sure, 0.0f)).xy;
+	return o;
+}

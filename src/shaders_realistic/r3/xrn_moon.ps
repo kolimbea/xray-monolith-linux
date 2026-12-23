@@ -1,0 +1,42 @@
+// X-Ray Native Realistic: the moon with the phase of the game's date, its face from the installed moon texture
+#include "common.h"
+#include "night_vision.h"
+#include "xrn_night_sky.h"
+
+Texture2D s_moon;
+uniform float4 xrn_moon; // xyz: direction of the sunlight's source at the moon (x right, y up, z to the viewer), w: lit share
+
+struct v2p { float3 at : TEXCOORD0; float3 dir : TEXCOORD1; float4 hpos : SV_Position; };
+struct xrn_out { float4 low : SV_Target0; float4 high : SV_Target1; };
+
+xrn_out main(v2p I)
+{
+	xrn_out o;
+	float2 p = I.at.xy; // in radii of the disc
+	float r = length(p);
+	float disc = saturate((1.0f - r) / max(fwidth(r), 1e-4f) + 0.5f);
+	float3 n = float3(p, sqrt(saturate(1.0f - r * r)));
+	// dusty ground: a full moon is evenly bright up to its edge (Lommel and Seeliger)
+	float mu0 = saturate(dot(n, xrn_moon.xyz));
+	float lit = saturate(2.0f * mu0 / max(mu0 + n.z, 1e-3f));
+	// the disc fills 0.74 of the picture
+	float face = dot(s_moon.SampleLevel(smp_rtlinear, float2(0.4925f + p.x * 0.366f, 0.5f - p.y * 0.366f), 3).rgb, float3(0.3f, 0.59f, 0.11f));
+	float earthshine = 0.035f * (1.0f - xrn_moon.w);
+	float3 dir = normalize(I.dir);
+	float air = xrn_air_mass(dir.y);
+	float3 colour = lerp(float3(1.0f, 0.98f, 0.93f), float3(1.0f, 0.78f, 0.52f), saturate((air - 1.5f) / 8.0f));
+	float gap = xrn_sky_gap(dir);
+	float through = lerp(0.12f, 1.0f, gap) * (1.0f - smoothstep(0.2f, 0.8f, xrn_overcast.x)) * I.at.z;
+	// light scattered by the air, much more by a thin cloud in front
+	float edge = saturate(1.0f - r / 8.0f);
+	float glow = xrn_moon.w * edge * edge * (0.10f / (1.0f + r * r) + (1.0f - gap) * 0.35f * exp(-0.55f * r));
+	float3 light = colour * (disc * (face * 1.15f * lit + earthshine) + glow) * through;
+	[branch] if (floor(shader_param_8.x) > 0.0f &&
+		compute_lens_mask(aspect_ratio_correction(I.hpos.xy * screen_res.zw), frac(shader_param_8.x) * 10.0f) > 0.5f)
+		light = float3(light.g * 2.5f, 0.0f, 0.0f);
+	// the glow of the air is in front of the moon: its dark part is as bright as the sky beside it (xrn_stars.vs leaves out
+	// the stars behind it)
+	o.low = float4(light, 0.0f);
+	o.high = 0.0f;
+	return o;
+}

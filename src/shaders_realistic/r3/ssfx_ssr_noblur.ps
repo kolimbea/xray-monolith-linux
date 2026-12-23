@@ -1,0 +1,4 @@
+// ssfx_ssr_noblur.ps: X-Ray Native Realistic: the reflections as they are
+#include "common.h"
+Texture2D ssr_image;
+float4 main(p_screen I) : SV_Target { return float4(ssr_image.Load(int3(I.hpos.xy, 0)).rgb, 1.0f); }

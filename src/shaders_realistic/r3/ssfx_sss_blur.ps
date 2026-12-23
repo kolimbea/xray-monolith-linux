@@ -1,0 +1,53 @@
+// ssfx_sss_blur.ps: X-Ray Native Realistic: noise of the sun's contact shadows away, down and across, edges kept
+#include "common.h"
+
+uniform float4 blur_setup; // xy: direction, w: 1 the picture holds every other pixel (ssfx_sss.ps)
+uniform float4 xrn_chess;   // y: which half
+Texture2D sss_image;       // ssfx_sss.ps
+
+// depth as ssfx_sss.ps packs it, log2(1 + z) / 12, and how much deeper one is than the other as a share of 1 + z:
+// the logarithm's difference says it without turning either back
+float xrn_blur_depth(float2 rg) { return rg.x + rg.y / 255.0f; }
+float xrn_deeper(float a, float b) { return abs(a - b) * (12.0f * 0.6931472f); }
+
+bool xrn_there(int2 p) { return ((p.x + p.y + int(xrn_chess.y)) & 1) == 0; }
+float4 xrn_sss_at(int2 p) { return sss_image.Load(int3(blur_setup.w > 0.5f ? p.x >> 1 : p.x, p.y, 0)); }
+
+float4 main(p_screen I) : SV_Target
+{
+	int2 p = int2(I.hpos.xy), last = int2(screen_res.xy) - 1;
+	[branch] if (blur_setup.w > 0.5f)
+	{
+		// a pixel that was left out has four neighbours that were not: those of its own depth
+		float z0 = saturate(log2(1.0f + s_position.Load(int3(p, 0)).z) / 12.0f);
+		bool there = xrn_there(p);
+		float4 best = there ? xrn_sss_at(p) : 0.0f;
+		float sum0 = there ? best.b * 2.0f : 0.0f, weight0 = there ? 2.0f : 0.0f;
+		const int2 around[4] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1)};
+		[unroll] for (int k = 0; k < 4; ++k)
+		{
+			int2 q = clamp(p + around[k] * (there ? 2 : 1), int2(0, 0), last);
+			if (!xrn_there(q))
+				continue; // at the rim
+			float4 t = xrn_sss_at(q);
+			float w = 1e-3f + saturate(1.0f - xrn_deeper(xrn_blur_depth(t.rg), z0) / 0.015f) * (there ? 0.4f : 1.0f);
+			sum0 += t.b * w;
+			weight0 += w;
+		}
+		float code = z0 * 255.0f;
+		return float4(floor(code) / 255.0f, frac(code), sum0 / max(weight0, 1e-4f), 1.0f);
+	}
+	float4 c = sss_image.Load(int3(p, 0));
+	float z = xrn_blur_depth(c.rg);
+	float sum = c.b, weight = 1.0f;
+	[unroll] for (int i = -2; i <= 2; ++i)
+	{
+		if (i == 0)
+			continue;
+		float4 t = sss_image.Load(int3(clamp(p + int2(blur_setup.xy) * i, int2(0, 0), last), 0));
+		float w = exp(-0.3f * i * i) * saturate(1.0f - xrn_deeper(xrn_blur_depth(t.rg), z) / 0.01f);
+		sum += t.b * w;
+		weight += w;
+	}
+	return float4(c.rg, sum / weight, 1.0f);
+}

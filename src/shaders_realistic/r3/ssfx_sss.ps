@@ -1,0 +1,49 @@
+// ssfx_sss.ps: X-Ray Native Realistic: contact shadows of the sun and the moon (xrn_contact.h).
+// b: lit. r, g: depth for the blur after it.
+// Every other pixel in the pattern of a chess board, the other half the next frame: two neighbours in a row share one
+// pixel of a target half as wide, ssfx_sss_blur.ps puts them back. So no graphics card walks rays for nothing.
+#include "common.h"
+#include "xrn_contact.h"
+
+uniform float4 ssfx_sss; // the player's settings: x length
+uniform float4 xrn_chess;  // x: 1 half of the pixels, y: which half
+float4x4 m_previous;
+Texture2D sss_image; // last frame's
+Texture2D s_prev_pos;
+
+#ifndef SSFX_SSS_DIR_QUALITY
+#define SSFX_SSS_DIR_QUALITY 12
+#endif
+
+float4 main(p_screen I) : SV_Target
+{
+	float2 pix = I.hpos.xy;
+	[branch] if (xrn_chess.x > 0.5f)
+		pix.x = floor(pix.x) * 2.0f + float((int(pix.y) + int(xrn_chess.y)) & 1) + 0.5f;
+	float4 pos = XRN_LOAD(s_position, pix);
+	[branch] if (pos.z <= 0.001f)
+		return 1.0f;
+	float code = saturate(log2(1.0f + pos.z) / 12.0f) * 255.0f;
+	float2 depth = float2(floor(code) / 255.0f, frac(code));
+	float4 motion = s_motion_vectors.Load(int3(pix, 0));
+	float3 P = xrn_view_pos(pix, pos.z);
+	float3 N = gbuf_unpack_normal(pos.xy);
+	float3 L = -normalize(L_sun_dir_e.xyz);
+
+	bool weapon = motion.z > 0.95f;
+	float reach = weapon ? 0.06f : clamp(0.12f + 0.03f * P.z, 0.12f, 2.0f);
+	float far = saturate((160.0f - P.z) / 40.0f);
+	float lit = 1.0f;
+	[branch] if (far > 0.0f)
+		lit = lerp(1.0f, xrn_contact(P, N, L, reach * ssfx_sss.x, max(int(SSFX_SSS_DIR_QUALITY * xrn_frame.y), 4), xrn_trace_noise(pix), motion.z), far);
+
+	float4 clip = mul(m_previous, float4(P, 1.0f));
+	float2 prev = xrn_uv_before(pix * screen_res.zw, motion.xy, clip);
+	[branch] if (!weapon && all(prev > 0.0f) && all(prev < 1.0f))
+	{
+		float z = clip.w;
+		float was = s_prev_pos.SampleLevel(smp_nofilter, prev, 0).z;
+		lit = lerp(lit, sss_image.SampleLevel(smp_rtlinear, prev, 0).b, 0.8f * step(abs(was - z), 0.02f * z + 0.02f));
+	}
+	return float4(depth, lit, 1.0f);
+}

@@ -620,7 +620,7 @@ u32 terrain_heights_size(LPCSTR tex, u32& h)
 {
 	string_path name;
 	strconcat(sizeof(name), name, tex, "_height");
-	CTexture* t = dxRenderDeviceRender::Instance().Resources->_CreateTexture(name);
+	const ref_texture t = dxRenderDeviceRender::Instance().Resources->_CreateTexture(name);
 	if (!t || t->flags.bLoading || !t->surface_peek())
 		return h = 0;
 	h = t->get_Height();

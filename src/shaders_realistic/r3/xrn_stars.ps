@@ -1,0 +1,18 @@
+#include "common.h"
+#include "night_vision.h"
+
+struct v2p { float3 light : COLOR0; float3 at : TEXCOORD0; float4 hpos : SV_Position; };
+struct xrn_out { float4 low : SV_Target0; float4 high : SV_Target1; };
+
+xrn_out main(v2p I)
+{
+	xrn_out o;
+	float3 light = I.light * exp(-dot(I.at.xy, I.at.xy) * I.at.z);
+	// night vision tubes show many more of them; its composition reads the brightness from the red channel
+	[branch] if (floor(shader_param_8.x) > 0.0f &&
+		compute_lens_mask(aspect_ratio_correction(I.hpos.xy * screen_res.zw), frac(shader_param_8.x) * 10.0f) > 0.5f)
+		light = float3(saturate(light.g * 3.0f), 0.0f, 0.0f);
+	o.low = float4(light, 0.0f);
+	o.high = 0.0f;
+	return o;
+}

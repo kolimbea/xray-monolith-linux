@@ -48,6 +48,9 @@ void CBlender_combine::Compile(CBlender_Compile& C)
 
 		C.r_dx10Texture("ssfx_ao", r2_RT_ssfx_temp);
 		C.r_dx10Texture("ssfx_il", r2_RT_ssfx_temp2);
+		C.r_dx10Texture("s_xrn_bounce", "$user$xrn_bounce"); // realistic set only (else not declared)
+		C.r_dx10Texture("s_xrn_air", "$user$xrn_air");
+		C.r_dx10Texture("s_xrn_ao", "$user$xrn_ao");
 
 		C.r_dx10Texture("s_motion_vectors", r2_RT_ssfx_motion_vectors);
 		C.r_dx10Texture("s_ssfx_sss", r2_RT_ssfx_sss); // Debug
@@ -246,6 +249,9 @@ void CBlender_combine_msaa::Compile(CBlender_Compile& C)
 
 		C.r_dx10Texture("ssfx_ao", r2_RT_ssfx_temp);
 		C.r_dx10Texture("ssfx_il", r2_RT_ssfx_temp2);
+		C.r_dx10Texture("s_xrn_bounce", "$user$xrn_bounce"); // realistic set only (else not declared)
+		C.r_dx10Texture("s_xrn_air", "$user$xrn_air");
+		C.r_dx10Texture("s_xrn_ao", "$user$xrn_ao");
 
 		C.r_dx10Texture("s_motion_vectors", r2_RT_ssfx_motion_vectors);
 		C.r_dx10Texture("s_ssfx_sss", r2_RT_ssfx_sss); // Debug

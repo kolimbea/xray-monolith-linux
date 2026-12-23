@@ -1,0 +1,22 @@
+// ssfx_bloom.ps: X-Ray Native Realistic: the light of the frame at half size (xrn_bloom.h)
+#include "common.h"
+#include "xrn_bloom.h"
+
+Texture2D s_scene;    // the frame at half size, display values
+#ifdef USE_MSAA
+Texture2DMS<float4> s_emissive;
+#else
+Texture2D s_emissive; // what glows by itself: bulbs, screens, anomalies
+#endif
+
+float4 main(p_screen I) : SV_Target
+{
+	float3 light = xrn_bloom_light(s_scene.SampleLevel(smp_rtlinear, I.tc0.xy, 0).rgb);
+#ifdef USE_MSAA
+	float3 glow = s_emissive.Load(int2(I.tc0.xy * screen_res.xy), 0).rgb;
+#else
+	float3 glow = s_emissive.SampleLevel(smp_rtlinear, I.tc0.xy, 0).rgb;
+#endif
+	// a bulb is many times brighter than white, the frame cannot show it
+	return float4(light + SRGBToLinear(saturate(glow)) * 4.0f, 1.0f);
+}

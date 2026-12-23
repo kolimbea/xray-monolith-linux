@@ -9,6 +9,10 @@
 #include "../../xrRenderDX10/D3D12PresentBridge.h"
 #endif
 
+extern u32 g_xrn_msaa; // r4_rendertarget_xrn_passes.cpp
+
+ID3DTexture2D* xrn_reactive_mask(); // r4_rendertarget_xrn_passes.cpp
+
 namespace
 {
 #ifdef XR_DX12_BRIDGE
@@ -199,7 +203,7 @@ void InitializeTargets()
             "Install the matching SSS 23 shader compatibility patch, then restart the game.");
         return;
     }
-    if (RImplementation.o.dx10_msaa)
+    if (RImplementation.o.dx10_msaa || g_xrn_msaa > 1)
     {
         ActivationFailed("MSAA is enabled and cannot be combined with temporal upscaling.",
             "Turn MSAA Off in Video settings and Apply again (or run vid_restart).");
@@ -570,6 +574,7 @@ bool Evaluate(ID3D11Texture2D* color, ID3D11Texture2D* motion)
     frame.color = color;
     frame.depth = sceneDepth.Get();
     frame.motion = motion;
+    frame.reactive = xrn_reactive_mask();
     frame.jitter = rasterJitter;
     frame.deltaMilliseconds = Device.fTimeDelta * 1000.0f;
     frame.frame = Device.dwFrame;

@@ -17,6 +17,7 @@ void CRenderTarget::phase_hdao()
 
 		SPass& P = *(S->passes[0]);
 		RCache.set_States(P.state);
+		RCache.pass_textures = P.T._get();
 		RCache.set_Constants(P.constants);
 		RCache.set_Textures(P.T);
 		RCache.set_CS(P.cs);

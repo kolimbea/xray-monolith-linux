@@ -1,0 +1,15 @@
+// xrn_depth_tiles.ps: X-Ray Native Realistic: the nearest depth in and around each block of 8x8 pixels. A ray farther
+// from its block than that cannot hit anything there and goes on at once (ssfx_ssr.ps). Sky: very far.
+#include "common.h"
+
+Texture2D<float> s_xrn_tiles_fine; // xrn_depth_tiles_fine.ps
+
+float4 main(p_screen I) : SV_Target
+{
+	// 16x16 pixels around the block: 4x4 of the small ones
+	int2 corner = int2(I.hpos.xy) * 2 - 1, last = (int2(screen_res.xy) + 7) / 8 * 2 - 1;
+	float near = 1e6f;
+	[unroll] for (int i = 0; i < 16; ++i)
+		near = min(near, s_xrn_tiles_fine.Load(int3(clamp(corner + int2(i & 3, i >> 2), int2(0, 0), last), 0)));
+	return near;
+}

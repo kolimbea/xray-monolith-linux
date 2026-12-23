@@ -4,6 +4,8 @@
 
 #include "r4_texture_streamer.h"
 #include "../xrRender/SH_Texture.h"
+#include "../xrRender/dxRenderDeviceRender.h"
+#include "../xrRender/ResourceManager.h"
 #include "../xrRenderDX10/StateManager/dx10ShaderResourceStateCache.h"
 #include <algorithm>
 #include <cstdlib>
@@ -15,6 +17,22 @@ int get_texture_load_lod(LPCSTR fn);
 // ============================================================================
 // DDS header (self-contained: no D3DX, the header and the needed mips are read straight from the file)
 // ============================================================================
+#if defined(USE_VK)
+namespace xrvk
+{
+uint64_t vram_slack(); // vkDXGI.cpp
+bool outside_vram(ID3D11Resource* r);
+uint64_t vram_texture_ceiling(uint64_t budget);
+}
+#else
+namespace xrvk
+{
+static uint64_t vram_slack() { return 0; }
+static bool outside_vram(ID3D11Resource*) { return false; }
+static uint64_t vram_texture_ceiling(uint64_t budget) { return budget; }
+}
+#endif
+
 namespace
 {
 	constexpr u32 kDdsMagic = 0x20534444u; // "DDS "
@@ -207,16 +225,37 @@ namespace
 // ============================================================================
 // CTextureStreamer
 // ============================================================================
+// r__tex_stream: 0 off, 1 on, 2 (default) only for cards up to 8 GB; XR_TEX_STREAM=0/1 in the environment wins.
+// It saves memory at the price of textures that sharpen a moment after they come into view. A 4 GB card spilled up to
+// 0.7 GB to system memory without it; a 12 GB card has the room and only got the blur (tester report, v0.2.8).
 bool CTextureStreamer::Enabled()
 {
-	static const bool on = []
+	static const int forced = []
 	{
 		const char* v = getenv("XR_TEX_STREAM");
-		// on by default (user decision 2026-12-21): with the heap budget fix (6c2589297) it held 0 MB outside VRAM in our
-		// GPU-bound run, while the stock path spilled up to 0.7 GB at 1080p on a 4 GB card; XR_TEX_STREAM=0 turns it off
-		return !(v && *v == '0');
+		return v && *v ? int(*v != '0') : -1;
 	}();
-	return on;
+	if (forced >= 0)
+		return forced != 0;
+	if (ps_r__tex_stream != 2)
+		return ps_r__tex_stream != 0;
+
+	static const bool small_card = []
+	{
+		DXGI_ADAPTER_DESC desc{};
+		if (!HW.m_pAdapter || FAILED(HW.m_pAdapter->GetDesc(&desc)))
+			return true;
+		const u64 mb = u64(desc.DedicatedVideoMemory) >> 20;
+		const bool small = mb <= 8704; // 8 GB cards report a little more or less than 8192
+		Msg("* [TexStream] r__tex_stream 2 (auto): %s, the card has %llu MB", small ? "on" : "off", (unsigned long long)mb);
+		return small;
+	}();
+	return small_card;
+}
+
+bool CTextureStreamer::Active()
+{
+	return Enabled() || m_hasEntries.load(std::memory_order_relaxed);
 }
 
 CTextureStreamer& CTextureStreamer::Instance()
@@ -270,6 +309,7 @@ void CTextureStreamer::RemoveEntryLocked(SStreamEntry* e)
 		back->listIdx = e->listIdx;
 		m_entryList.pop_back();
 	}
+	m_hasEntries.store(!m_entryList.empty(), std::memory_order_relaxed);
 	StopRampLocked(e);
 	m_totalTailBytes = (m_totalTailBytes >= e->tailBytes) ? (m_totalTailBytes - e->tailBytes) : 0;
 	m_totalHiBytes = (m_totalHiBytes >= e->hiBytes) ? (m_totalHiBytes - e->hiBytes) : 0;
@@ -639,6 +679,7 @@ bool CTextureStreamer::TryLoadTexture(CTexture* tex, LPCSTR rawName, ID3DBaseTex
 		m_entryList.push_back(entry);
 		m_entries[tex] = entry;
 		m_totalTailBytes += tailBytes;
+		m_hasEntries.store(true, std::memory_order_relaxed);
 	}
 
 	outSurf = tailTex;
@@ -761,7 +802,7 @@ void CTextureStreamer::WorkerLoop()
 
 void CTextureStreamer::NotifyCameraTeleport(u32 curFrame)
 {
-	if (!Enabled())
+	if (!Active())
 		return;
 	m_teleportCleanupUntilFrame = curFrame + 90u;
 	m_lastVramPollFrame = 0;
@@ -790,6 +831,13 @@ void CTextureStreamer::PollVramBudget(u32 curFrame)
 	}
 
 	constexpr u64 kMB = 1024ull * 1024ull;
+	if (!Enabled())
+	{
+		// switched off in the console: textures that were loaded streamed go to full detail as they are drawn and stay
+		m_effectivePoolBudgetBytes = ~0ull / 128ull;
+		m_vramEmergency = false;
+		return;
+	}
 	if (BudgetMB() > 0)
 	{
 		m_effectivePoolBudgetBytes = u64(BudgetMB()) * kMB;
@@ -797,17 +845,33 @@ void CTextureStreamer::PollVramBudget(u32 curFrame)
 	else if (m_vramBudgetBytes > 0)
 	{
 		// what is not streamed (render targets, buffers, classic textures in VRAM) stays as it is: the pool gets the
-		// rest of 84% of the budget, at most 60% of it and the budget minus 1.25 GB. With no rest left it shrinks to
+		// rest of the budget less a reserve (16%, at most 640 MB), at most 60% of it and the budget minus 1.25 GB.
+		// Free space inside VMA's blocks is not "used": freed textures leave it and the next ones fill it (counted as
+		// used, 1-2 GB of it squeezed the pool of a 12 GB card to 88 MB). A quarter of it stays out as fragmentation. With no rest left it shrinks to
 		// the resident low mips (+64 MB): a fixed 512 MB floor kept promoting full mips into a full VRAM, and with
 		// 4 GB cards and HD texture packs they spilled to system memory instead of streaming down.
 		u64 streamedBytes = 0, tailBytes = 0;
 		{
 			std::lock_guard<std::mutex> lock(m_mutex);
-			streamedBytes = m_totalHiBytes + m_totalTailBytes;
 			tailBytes = m_totalTailBytes;
+			// what landed in system memory takes no room on the card
+			streamedBytes = m_totalHiBytes + m_totalTailBytes;
+			for (SStreamEntry* e : m_entryList)
+			{
+				e->outside = e->hiTex && xrvk::outside_vram(e->hiTex);
+				if (e->outside)
+					streamedBytes -= std::min<u64>(streamedBytes, e->hiBytes);
+			}
 		}
-		const u64 nonStreamedBytes = (m_vramUsageBytes > streamedBytes) ? (m_vramUsageBytes - streamedBytes) : 0ull;
-		const u64 safeTotalTarget = (m_vramBudgetBytes * 84ull) / 100ull;
+		const u64 slackBytes = (xrvk::vram_slack() / 4ull) * 3ull;
+		const u64 occupiedBytes = streamedBytes + slackBytes;
+		const u64 nonStreamedBytes = (m_vramUsageBytes > occupiedBytes) ? (m_vramUsageBytes - occupiedBytes) : 0ull;
+		// never more than the placement of textures gives (less one upload in flight), or the rest lands in system memory
+		const u64 ceiling = xrvk::vram_texture_ceiling(m_vramBudgetBytes);
+		const u64 safeTotalTarget = std::min<u64>(m_vramBudgetBytes - std::min<u64>((m_vramBudgetBytes * 10ull) / 100ull, 640ull * kMB),
+			ceiling > 48ull * kMB ? ceiling - 48ull * kMB : 0ull);
+		const u64 taken = m_vramUsageBytes > slackBytes ? m_vramUsageBytes - slackBytes : 0ull;
+		m_roomBytes = safeTotalTarget > taken ? safeTotalTarget - taken : 0ull;
 		const u64 floorBytes = tailBytes + 64ull * kMB;
 		const u64 dynamicCap = (safeTotalTarget > nonStreamedBytes) ? (safeTotalTarget - nonStreamedBytes) : floorBytes;
 		const u64 sixtyPct = (m_vramBudgetBytes * 60ull) / 100ull;
@@ -816,12 +880,13 @@ void CTextureStreamer::PollVramBudget(u32 curFrame)
 		m_effectivePoolBudgetBytes = std::max<u64>(floorBytes, std::min(dynamicCap, std::min(sixtyPct, headroomBudget)));
 	}
 
-	m_vramEmergency = m_vramBudgetBytes > 0 && m_vramUsageBytes > (m_vramBudgetBytes * 88ull) / 100ull;
+	m_vramEmergency = m_vramBudgetBytes > 0 &&
+		m_vramUsageBytes > m_vramBudgetBytes - std::min<u64>((m_vramBudgetBytes * 12ull) / 100ull, 480ull * kMB);
 }
 
 void CTextureStreamer::Update(u32 curFrame)
 {
-	if (!Enabled())
+	if (!Active())
 		return;
 
 	PROF_EVENT("CTextureStreamer::Update", PROF_CAT(Streaming));
@@ -891,7 +956,8 @@ void CTextureStreamer::Update(u32 curFrame)
 			e->inFlight = false;
 
 			// failed, outdated, or the CTexture is being (re)loaded right now: drop it (a later scan asks again)
-			if (!res.ok || !res.newTex || res.targetMip >= e->currentMip || e->tex->flags.bLoading)
+			const bool moved = res.newTex && e->outside && res.targetMip == e->currentMip; // the same detail, now on the card
+			if (!res.ok || !res.newTex || (res.targetMip >= e->currentMip && !moved) || e->tex->flags.bLoading)
 			{
 				_RELEASE(res.newTex);
 				continue;
@@ -913,6 +979,7 @@ void CTextureStreamer::Update(u32 curFrame)
 			e->hiTex = res.newTex;
 			e->hiSrv = srv;
 			e->hiBytes = res.bytes;
+			e->outside = false; // the next look at the budget tells
 			e->currentMip = res.targetMip;
 			e->viewMip = startView;
 			e->lastPromotedFrame = curFrame;
@@ -994,6 +1061,7 @@ void CTextureStreamer::Update(u32 curFrame)
 			const u32 minStaleFrames = m_vramEmergency ? 45u : (teleportTrim ? 24u : (overBudget ? 120u : 1800u));
 			const u32 minPromoAge = teleportTrim ? 30u : 90u;
 
+			u64 room = m_roomBytes;
 			for (SStreamEntry* e : m_entryList)
 			{
 				if (!e->tex || e->tex->flags.bLoading)
@@ -1007,6 +1075,13 @@ void CTextureStreamer::Update(u32 curFrame)
 				{
 					const int score = e->priorityBoost + (24 - int(std::min(age, 24u))) * 32 + int(e->currentMip - e->minAllowedMip) * 16;
 					promoCandidates.push_back({e, score, age});
+				}
+
+				// whole but in system memory: a second reading brings it onto the card once there is room
+				else if (!e->inFlight && e->outside && age <= 24u && room > u64(e->hiBytes) + 32ull * 1024ull * 1024ull)
+				{
+					room -= e->hiBytes;
+					promoCandidates.push_back({e, e->priorityBoost, age});
 				}
 
 				// demotion: promoted, not pinned, not bound for a while
@@ -1095,7 +1170,7 @@ void CTextureStreamer::Update(u32 curFrame)
 							const u32 targetMip = (overBudget && !e->pinned && (e->minAllowedMip + 1u) < e->tailMip)
 								? (e->minAllowedMip + 1u)
 								: e->minAllowedMip;
-							if (targetMip >= e->currentMip)
+							if (targetMip >= e->currentMip && !(e->outside && targetMip == e->currentMip))
 								continue;
 
 							SPromoteRequest req{};
@@ -1161,6 +1236,54 @@ void CTextureStreamer::LogStats()
 		residentMB, double(tailBytes) / kMB, double(hiBytes) / kMB, double(m_effectivePoolBudgetBytes) / kMB,
 		double(m_vramUsageBytes) / kMB, double(m_vramBudgetBytes) / kMB, fullMB > residentMB ? fullMB - residentMB : 0.0,
 		tracked, promoted, ramping, m_totalPromotions, m_totalDemotions, pending, m_vramEmergency ? " [VRAM emergency]" : "");
+	static const bool report = EnvInt("XR_VRAM_REPORT", 0, 0, 1) != 0;
+	if (report)
+		LogTexturesOutsideVram();
+}
+
+// XR_VRAM_REPORT=1: where the textures lie, streamed or not, and how much of it the last frames drew
+void CTextureStreamer::LogTexturesOutsideVram()
+{
+	struct SSum { u64 bytes = 0, drawn = 0; u32 count = 0; };
+	SSum sums[2][2]; // [streamed][outside]
+	struct SItem { LPCSTR name; u64 bytes; bool streamed; };
+	xr_vector<SItem> drawnOutside;
+	std::unordered_map<const CTexture*, std::pair<ID3D11Resource*, u64>> streamed;
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		for (const SStreamEntry* e : m_entryList)
+			streamed[e->tex] = {e->hiTex ? e->hiTex : e->tailTex, e->hiTex ? e->hiBytes : e->tailBytes};
+	}
+	for (const auto& it : DEV->Textures())
+	{
+		CTexture* t = it.second;
+		if (!t || t->flags.bLoadedAsStaging || t->flags.bLoading || strstr(it.first, "$user$"))
+			continue;
+		const auto s = streamed.find(t);
+		const bool isStreamed = s != streamed.end();
+		if (!isStreamed && t->bStreamed)
+			continue; // surface_peek would take it out of streaming
+		ID3D11Resource* surface = isStreamed ? s->second.first : t->surface_peek();
+		if (!surface)
+			continue;
+		const bool out = xrvk::outside_vram(surface);
+		const u64 bytes = isStreamed ? s->second.second : u64(t->flags.MemoryUsage);
+		const bool drawn = t->dwLastUsedFrame && RDEVICE.dwFrame - t->dwLastUsedFrame < 30;
+		SSum& sum = sums[isStreamed][out];
+		sum.bytes += bytes;
+		sum.drawn += drawn ? bytes : 0;
+		++sum.count;
+		if (out && drawn)
+			drawnOutside.push_back({it.first, bytes, isStreamed});
+	}
+	const auto mb = [](u64 b) { return u32(b >> 20); };
+	Msg("* [VRAM report] streamed: on the card %u MB (%u), outside %u MB (%u), of it drawn %u MB | others: on the card %u MB (%u), "
+		"drawn %u MB, outside %u MB (%u), of it drawn %u MB",
+		mb(sums[1][0].bytes), sums[1][0].count, mb(sums[1][1].bytes), sums[1][1].count, mb(sums[1][1].drawn), mb(sums[0][0].bytes),
+		sums[0][0].count, mb(sums[0][0].drawn), mb(sums[0][1].bytes), sums[0][1].count, mb(sums[0][1].drawn));
+	std::sort(drawnOutside.begin(), drawnOutside.end(), [](const SItem& a, const SItem& b) { return a.bytes > b.bytes; });
+	for (size_t i = 0; i < std::min<size_t>(drawnOutside.size(), 12); ++i)
+		Msg("*   %s %s %.1f MB", drawnOutside[i].name, drawnOutside[i].streamed ? "streamed" : "whole", drawnOutside[i].bytes / 1048576.0);
 }
 
 #endif // USE_DX11

@@ -19,6 +19,12 @@
 #include "../../xrEngine/xr_object.h"
 #if RENDER == R_R4
 #include "../xrRenderPC_R4/Dlss/DlssNativeUi.h"
+
+#ifdef USE_DX11
+// xrRenderPC_R4/r4_rendertarget_xrn_passes.cpp
+bool xrn_msaa_on();
+ID3DRenderTargetView* xrn_scene_velocity(CRenderTarget& T);
+#endif
 #endif
 
 using namespace R_dsgraph;
@@ -334,7 +340,6 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
 		ID3DState* pState = nullptr;
 		STextureList* pTextures = nullptr;
 
-        u64 high = 0;
 #ifdef USE_DX11
 		// r__pip_static_clip: armed for this graph's priority-0 static queue during the scope pass only (counts)
 		const bool clip_test = !BusMask && static_geometry && _priority == 0 && s_pip_static_clip.graph == this;
@@ -362,11 +367,7 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
             // first draw so it cannot inherit them (T-0098: the dynamic queue after a filtered
             // static subset). RCache skips unchanged stages, so this costs compares only.
             const bool first = !pState;
-            auto& currentKey = packet.sortKey;
-            if (first || currentKey.high != high)
             {
-                high = currentKey.high;
-
                 if (packet.pState != pState)
                 {
                     pState = packet.pState;
@@ -418,6 +419,8 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
             if (packet.pCS != pCS)
             {
                 pCS = packet.pCS;
+                // material binders read it: the list of an earlier pass may be freed by now
+                RCache.pass_textures = packet.pTextures;
                 RCache.set_Constants(pCS);
             }
 
@@ -601,6 +604,7 @@ static void bus_forward_walk(Packets& packets, Sorted& sorted, Hidden& hidden)
 		RCache.set_DS(packet.pDS);
 #endif
 		RCache.set_VS(packet.pVS);
+		RCache.pass_textures = packet.pTextures;
 		RCache.set_Constants(packet.pCS);
 		RCache.set_Textures(packet.pTextures);
 		bus_forward_draw(item, value);
@@ -883,7 +887,8 @@ void CDSGraphManager::r_dsgraph_render_hud()
 #if defined(USE_DX11) //  Redotix99: for 3D Shader Based Scopes 		
 	if (scope_3D_fake_enabled)
 	{
-		RCache.set_RT(RImplementation.Target->rt_ssfx_temp->pRT, 3); // Render scope_3D to any buffer
+		// Render scope_3D to any buffer; none has as many samples as the scene of the realistic set
+		RCache.set_RT(xrn_msaa_on() ? nullptr : RImplementation.Target->rt_ssfx_temp->pRT, 3);
 
 		initializer.SetHudMode();
 		if (mask) r_dsgraph_render_hud_mask(RGraph.mapScopeHUD);
@@ -895,7 +900,7 @@ void CDSGraphManager::r_dsgraph_render_hud()
 		if (!RImplementation.o.ssfx_motionvectors)
 			RCache.set_RT(NULL, 3);
 		else
-			RCache.set_RT(RImplementation.Target->rt_ssfx_motion_vectors->pRT, 3);
+			RCache.set_RT(xrn_scene_velocity(*RImplementation.Target), 3);
 	}
 	RGraph.mapScopeHUD.clear();
 	RGraph.mapScopeCamAttached.clear();
@@ -1518,7 +1523,13 @@ void CDSGraphManager::r_dsgraph_render_water()
 		VERIFY(V);
 
 #ifdef USE_DX11
-		if (RImplementation.o.ssfx_water)
+		extern bool xrn_water_on(); // xrRenderPC_R4/r4_rendertarget_xrn_passes.cpp
+		extern void xrn_water_shader();
+		extern void xrn_water_constants();
+		const bool own_water = xrn_water_on();
+		if (own_water)
+			xrn_water_shader();
+		else if (RImplementation.o.ssfx_water)
 		{
 			RCache.set_Shader(RImplementation.Target->s_ssfx_water);
 		}
@@ -1532,6 +1543,10 @@ void CDSGraphManager::r_dsgraph_render_water()
 		float WindDir = g_pGamePersistent->Environment().CurrentEnv->wind_direction;
 		float WindVel = g_pGamePersistent->Environment().CurrentEnv->wind_velocity;
 		RCache.set_c("wind_setup", WindDir, WindVel, 0, 0);
+#ifdef USE_DX11
+		if (own_water)
+			xrn_water_constants();
+#endif
 
 		V->Render(calcLOD(N.ssa, V->vis.sphere.R));
 	}

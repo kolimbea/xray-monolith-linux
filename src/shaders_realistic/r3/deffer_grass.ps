@@ -1,0 +1,6 @@
+// deffer_grass.ps: X-Ray Native Realistic (xrn_grass.h). MSAA keeps the installed shader.
+#if defined(USE_MSAA)
+#include "@mods\r3\deffer_grass.ps"
+#else
+#include "xrn_grass.h"
+#endif

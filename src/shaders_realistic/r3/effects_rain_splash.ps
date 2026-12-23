@@ -1,0 +1,23 @@
+// effects_rain_splash.ps: X-Ray Native Realistic: the small crown of water where a drop lands (see effects_rain.ps)
+#include "common.h"
+
+struct xrn_drop
+{
+	float2 uv : TEXCOORD0;
+	float strength : TEXCOORD1;
+	float4 hpos : SV_Position;
+};
+
+Texture2D ssfx_color_buffer; // ssfx_rain.ps
+
+float4 main(xrn_drop I) : SV_Target
+{
+	float4 shape = s_base.Sample(smp_base, I.uv); // normal, coverage
+	float alpha = shape.a * 0.7f * saturate(I.strength);
+	clip(alpha - 0.004f);
+	float2 bend = (shape.xy * 2.0f - 1.0f) * 0.04f;
+	float2 uv = I.hpos.xy * screen_res.zw;
+	float3 light = SRGBToLinear(ssfx_color_buffer.SampleLevel(smp_rtlinear, uv + bend, 0).rgb);
+	light = 0.6f * light + 0.4f * SRGBToLinear(ssfx_color_buffer.SampleLevel(smp_rtlinear, float2(uv.x, uv.y * 0.6f), 0).rgb);
+	return float4(LinearTosRGB(light * 1.25f), alpha);
+}

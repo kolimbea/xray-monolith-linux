@@ -1,0 +1,20 @@
+// ssfx_bloom_downsample.ps: X-Ray Native Realistic: half the size, 13 samples in five overlapping boxes, so small bright
+// things do not flicker when they move (J. Jimenez, "Next generation post processing in Call of Duty", 2014)
+#include "common.h"
+
+uniform float4 blur_setup; // xy: size of the target
+
+float3 xrn_take(float2 uv, float2 s, float x, float y)
+{
+	return min(s_bloom.SampleLevel(smp_rtlinear, uv + s * float2(x, y), 0).rgb, 64.0f);
+}
+
+float4 main(p_screen I) : SV_Target
+{
+	float2 uv = I.tc0.xy, s = 0.5f / blur_setup.xy; // a texel of the source
+	float3 c = xrn_take(uv, s, 0, 0) * 0.125f;
+	c += (xrn_take(uv, s, -1, -1) + xrn_take(uv, s, 1, -1) + xrn_take(uv, s, -1, 1) + xrn_take(uv, s, 1, 1)) * 0.125f;
+	c += (xrn_take(uv, s, 0, -2) + xrn_take(uv, s, -2, 0) + xrn_take(uv, s, 2, 0) + xrn_take(uv, s, 0, 2)) * 0.0625f;
+	c += (xrn_take(uv, s, -2, -2) + xrn_take(uv, s, 2, -2) + xrn_take(uv, s, -2, 2) + xrn_take(uv, s, 2, 2)) * 0.03125f;
+	return float4(c, 1.0f);
+}

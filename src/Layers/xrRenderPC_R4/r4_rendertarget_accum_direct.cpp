@@ -1192,9 +1192,18 @@ void CRenderTarget::accum_direct_lum()
 	}
 }
 
+// r4_rendertarget_xrn_passes.cpp: the realistic set has its own
+bool xrn_air_sun(CRenderTarget& T, const Fmatrix& shadow);
+bool xrn_own_beams(CRenderTarget& T);
+
 void CRenderTarget::accum_direct_volumetric(u32 sub_phase, const u32 Offset, const Fmatrix& mShadow)
 {
 	PIX_EVENT(accum_direct_volumetric);
+
+	if (sub_phase == SE_SUN_FAR)
+		xrn_air_sun(*this, mShadow);
+	if (xrn_own_beams(*this))
+		return;
 
 	if (!(ps_sunshafts_mode == R2SS_VOLUMETRIC || ps_sunshafts_mode == R2SS_COMBINE_SUNSHAFTS))
 		return;

@@ -3,6 +3,7 @@
 void fix_texture_name(LPSTR fn);
 
 #include "dxRenderDeviceRender.h"
+#include "../../xrCore/ShaderSet.h"
 
 void uber_deffer(CBlender_Compile& C, bool hq, LPCSTR _vspec, LPCSTR _pspec, BOOL _aref, LPCSTR _detail_replace,
                  bool DO_NOT_FINISH, bool DO_NOT_WRITE)
@@ -29,6 +30,11 @@ void uber_deffer(CBlender_Compile& C, bool hq, LPCSTR _vspec, LPCSTR _pspec, BOO
 	string256 ps, vs, dt;
 	strconcat(sizeof(vs), vs, "deffer_", _vspec, lmap ? "_lmh" : "");
 	strconcat(sizeof(ps), ps, "deffer_", _pspec, lmap ? "_lmh" : "");
+#ifdef USE_DX11
+	// realistic shader set: trees fade into their far pictures, what else is drawn with these shaders does not
+	if (!lmap && !RImplementation.o.dx10_msaa && ShaderSet::active() && strstr(_vspec, "tree") == _vspec && 0 == xr_strcmp(_pspec, "base"))
+		xr_strcpy(ps, "deffer_trunk");
+#endif
 	xr_strcpy(dt, sizeof(dt), _detail_replace ? _detail_replace : (C.detail_texture ? C.detail_texture : ""));
 
 	// detect detail bump

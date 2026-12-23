@@ -2,6 +2,7 @@
 #include "dxRainRender.h"
 
 #include "../../xrEngine/Rain.h"
+#include "../../xrCore/ShaderSet.h"
 
 //	Warning: duplicated in rain.cpp
 static const int max_desired_items = 2500;
@@ -84,6 +85,11 @@ void dxRainRender::Render(CEffect_Rain& owner)
 		rain_max_particles = ps_ssfx_rain_drops_setup.x;
 		rain_radius = ps_ssfx_rain_drops_setup.y;
 	}
+	// our own shaders: the way of the drop in 1/20 s, as the far rain (xrn_downpour.ps); the settings above are made for
+	// drops of 2 m and more, and those look like threads
+	const bool real_length = RImplementation.o.ssfx_rain && ShaderSet::active();
+#else
+	constexpr bool real_length = false;
 #endif
 
 	u32 desired_items = iFloor(0.01f * (1.f + factor * r_rain_k) * float(rain_max_particles));
@@ -115,7 +121,7 @@ void dxRainRender::Render(CEffect_Rain& owner)
 		// Build line
 		Fvector& pos_head = one.P;
 		Fvector pos_trail;
-		pos_trail.mad(pos_head, one.D, -_drop_len * factor_visual);
+		pos_trail.mad(pos_head, one.D, real_length ? -.05f * one.fSpeed : -_drop_len * factor_visual);
 
 		// Culling
 		Fvector sC, lineD;

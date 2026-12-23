@@ -1,0 +1,66 @@
+// xrn_msaa_resolve.ps: X-Ray Native Realistic: one surface for each pixel out of its samples, the nearest (see xrn_msaa.h)
+#include "common.h"
+#include "xrn_msaa.h"
+
+Texture2DMS<float4> s_ms_position;
+Texture2DMS<float4> s_ms_color;
+Texture2DMS<float4> s_ms_heat;
+Texture2DMS<float4> s_ms_velocity;
+Texture2DMS<float4> s_ms_material;
+Texture2DMS<float> s_ms_depth;
+
+struct xrn_resolved
+{
+	float4 position : SV_Target0;
+	float4 color : SV_Target1;
+	float4 heat : SV_Target2;
+#if XRN_GBUFFER_VELOCITY
+	float4 velocity : SV_Target3;
+#endif
+	float4 material : SV_Target4;
+	float depth : SV_Depth;
+};
+
+xrn_resolved main(p_screen I)
+{
+	int2 p = int2(I.hpos.xy);
+	int count = int(xrn_msaa.x), best = -1;
+	float near = 1e6f;
+	[loop] for (int i = 0; i < count; ++i)
+	{
+		float z = s_ms_position.Load(p, i).z;
+		if (z > 0.001f && z < near)
+		{
+			near = z;
+			best = i;
+		}
+	}
+	if (best < 0)
+		discard; // sky
+
+	// What shines and what lies on walls is drawn once more at the middle of the pixel. The samples lie evenly around it: on
+	// one plane their mean is the depth there, at an edge the farthest lets it through. And a few of the last bits more.
+	float sum = 0.0f, far = 0.0f;
+	int same = 0;
+	[loop] for (int j = 0; j < count; ++j)
+	{
+		float z = s_ms_position.Load(p, j).z;
+		if (abs(z - near) <= 0.01f * near)
+		{
+			float d = s_ms_depth.Load(p, j);
+			sum += d;
+			far = max(far, d);
+			++same;
+		}
+	}
+	xrn_resolved O;
+	O.position = s_ms_position.Load(p, best);
+	O.color = s_ms_color.Load(p, best);
+	O.heat = s_ms_heat.Load(p, best);
+#if XRN_GBUFFER_VELOCITY
+	O.velocity = s_ms_velocity.Load(p, best);
+#endif
+	O.material = s_ms_material.Load(p, best);
+	O.depth = min((same == count ? sum / count : far) + 3e-7f, 0.9999999f);
+	return O;
+}

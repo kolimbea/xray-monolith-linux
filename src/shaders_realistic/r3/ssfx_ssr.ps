@@ -1,0 +1,178 @@
+// ssfx_ssr.ps: X-Ray Native Realistic: what smooth surfaces mirror of the frame. ssfx_ssr_gloss.ps has already found how
+// much of a mirror a pixel is (a) and what it sees where the ray leaves the picture (rgb).
+//  - one ray for each pixel, spread as the tiny slopes of its surface spread light, so wet asphalt gives long soft
+//    streaks and still water a sharp picture: T. Stachowiak, "Stochastic screen-space reflections", 2015; rays from
+//    the slopes the eye can see: E. Heitz, "Sampling the GGX distribution of visible normals", 2018
+//  - blocks of 8x8 pixels the ray passes far in front of are skipped (xrn_depth_tiles.ps), the others are walked two
+//    pixels at a time to the end of the ray, then halving between the last two steps
+#define XRN_COMBINE
+#include "common.h"
+#include "lmodel.h"
+#include "xrn_light.h"
+#include "xrn_sky.h"
+#include "xrn_tonemap.h"
+#include "xrn_rain_air.h"
+#include "xrn_trace.h"
+
+uniform float4 ssr_setup; // x: 1 full size, 2 half
+uniform float4 xrn_tiles;  // x: 1 xrn_depth_tiles.ps ran for this view
+float4x4 m_previous;
+Texture2D s_rimage;     // the frame, display values
+Texture2D ssr_image;    // last frame's result
+Texture2D s_prev_pos;
+Texture2D s_gloss_data;
+Texture2D s_motion_vectors;
+Texture2D s_xrn_tiles;
+
+#ifndef SSFX_SSR_QUALITY
+#define SSFX_SSR_QUALITY 2
+#endif
+#define XRN_SSR_STEPS (48 + 16 * SSFX_SSR_QUALITY)
+#define XRN_SSR_HISTORY 0.88f
+
+// a slope of the surface the eye can see; V: from the surface to the eye, z along the normal
+float3 xrn_visible_slope(float3 V, float alpha, float2 u)
+{
+	float3 h = normalize(float3(alpha * V.xy, V.z));
+	float l = dot(h.xy, h.xy);
+	float3 a = l > 1e-7f ? float3(-h.y, h.x, 0.0f) / sqrt(l) : float3(1.0f, 0.0f, 0.0f);
+	float3 b = cross(h, a);
+	float r = sqrt(u.x), phi = 6.2831853f * u.y;
+	float x = r * cos(phi), y = r * sin(phi), s = 0.5f * (1.0f + h.z);
+	y = lerp(sqrt(1.0f - x * x), y, s);
+	float3 n = x * a + y * b + sqrt(max(1.0f - x * x - y * y, 0.0f)) * h;
+	return normalize(float3(alpha * n.xy, max(n.z, 1e-4f)));
+}
+
+bool xrn_behind(xrn_ray r, float t)
+{
+	float z = XRN_LOAD(s_position, xrn_ray_pixel(r, t)).z;
+	return z > 0.001f && z < xrn_ray_depth(r, t);
+}
+
+float4 main(p_screen I) : SV_Target
+{
+	float size = clamp(ssr_setup.x, 1.0f, 2.0f);
+	float2 pix = floor(I.hpos.xy) * size + 0.5f;
+	float4 mirror = s_gloss_data.Load(int3(pix, 0));
+	[branch] if (mirror.a < 0.004f)
+		return float4(mirror.rgb, 1.0f);
+
+	float4 pos = XRN_LOAD(s_position, pix);
+	float4 motion = s_motion_vectors.Load(int3(pix, 0));
+	bool weapon = motion.z > 0.95f;
+	float3 P = xrn_view_pos(pix, pos.z);
+	float3 N = gbuf_unpack_normal(pos.xy);
+	float3 view = normalize(P);
+	float2 noise = xrn_noise2(I.hpos.xy);
+
+	float rough = saturate(1.0f - XRN_LOAD(s_diffuse, pix).a);
+	float3 R = reflect(view, N);
+	[branch] if (rough > 0.06f)
+	{
+		float3 T = normalize(abs(N.z) < 0.99f ? cross(N, float3(0.0f, 0.0f, 1.0f)) : cross(N, float3(0.0f, 1.0f, 0.0f)));
+		float3 B = cross(N, T);
+		float3 V = float3(dot(-view, T), dot(-view, B), max(dot(-view, N), 0.02f));
+		// the rarest slopes left out: a few far rays would only sparkle
+		float3 h = xrn_visible_slope(normalize(V), rough * rough, float2(noise.x * 0.8f, noise.y));
+		float3 slope = normalize(h.x * T + h.y * B + h.z * N);
+		float3 way = reflect(view, slope);
+		R = dot(way, N) > 0.0f ? way : R;
+	}
+
+	// a puddle at the feet mirrors the wood 60 m away as well; in the dull sheen of wet ground nobody finds it
+	bool still = rough < 0.06f;
+	float3 color = mirror.rgb;
+	float far = 90.0f / max(mul((float3x3)m_inv_V, R).y, 0.25f); // how far the ray goes through the rain
+	bool met = false;
+	xrn_ray r;
+	// off the surface by what the depth buffer cannot tell apart
+	[branch] if (xrn_ray_begin(P + N * (0.004f * P.z + 0.005f), R, still ? 200.0f : clamp(P.z * 4.0f, 8.0f, 200.0f), r))
+	{
+		float fine = 2.0f * size / r.len, coarse = 8.0f / r.len;
+		int budget = int(XRN_SSR_STEPS * xrn_frame.y * (still ? 1.0f : 0.67f));
+		float t = fine * (0.3f + 0.7f * frac(noise.x + noise.y)), before = 0.0f;
+		bool leapt = false;
+		[loop] for (int i = 0; i < budget && t < 1.0f; ++i)
+		{
+			[branch] if (xrn_tiles.x > 0.5f)
+			{
+				float farthest = max(xrn_ray_depth(r, t), xrn_ray_depth(r, min(t + coarse, 1.0f)));
+				[branch] if (s_xrn_tiles.Load(int3(int2(xrn_ray_pixel(r, t)) >> 3, 0)).r > farthest)
+				{
+					before = t;
+					t += coarse * 0.95f;
+					leapt = true;
+					continue;
+				}
+				// a leap goes farther than the margin of the block it began in: back to where that ends, thin things stand there
+				[flatten] if (leapt)
+					t -= coarse * 0.45f;
+				leapt = false;
+			}
+			[branch] if (xrn_behind(r, t))
+			{
+				float lo = before, hi = t;
+				[unroll] for (int j = 0; j < 4; ++j)
+				{
+					float mid = 0.5f * (lo + hi);
+					if (xrn_behind(r, mid))
+						hi = mid;
+					else
+						lo = mid;
+				}
+				float2 q = xrn_ray_pixel(r, hi);
+				float zq = XRN_LOAD(s_position, q).z, depth = xrn_ray_depth(r, hi);
+				// the ray went behind something near, not into it: look further on
+				bool inside = zq > 0.001f && depth - zq < 0.15f + 0.03f * depth;
+				// the weapon floats before the world and has a depth of its own
+				bool other = !weapon && s_motion_vectors.Load(int3(q, 0)).z > 0.95f;
+				[branch] if (inside && !other)
+				{
+					float2 rim = min(q, screen_res.xy - q) * screen_res.zw;
+					float sure = smoothstep(0.0f, 0.1f, min(rim.x, rim.y));
+					// what is seen from behind shows nothing of the side the ray hits
+					sure *= smoothstep(0.1f, -0.1f, dot(gbuf_unpack_normal(XRN_LOAD(s_position, q).xy), R));
+					color = lerp(color, s_rimage.Load(int3(q, 0)).rgb, sure);
+					far = lerp(far, length(xrn_view_pos(q, zq) - P), sure);
+					met = true;
+					break;
+				}
+			}
+			before = t;
+			t += fine * (1.0f + 0.12f * i); // coarser farther on: the ray must get through a crown of leaves before its steps end
+		}
+	}
+
+	// the sky itself where the picture has it: clouds, haze and all
+	[branch] if (!met && !weapon && R.z > 0.05f)
+	{
+		float2 q = xrn_view_pixel(R);
+		[branch] if (all(q >= 0.0f) && all(q < screen_res.xy) && XRN_LOAD(s_position, q).z <= 0.001f)
+		{
+			float2 rim = min(q, screen_res.xy - q) * screen_res.zw;
+			color = lerp(color, s_rimage.Load(int3(q, 0)).rgb, smoothstep(0.0f, 0.12f, min(rim.x, rim.y)));
+		}
+	}
+	// The grey of the rain is drawn after the reflections (xrn_downpour.ps) and lies before the water only: what stands
+	// in a mirror is seen through the rain between the two as well.
+	[branch] if (xrn_downpour.x * xrn_downpour.w > 0.01f && !weapon)
+	{
+		float3 low, drop;
+		xrn_rain_light(low, drop);
+		color = lerp(low, color, exp(-xrn_rain_grey(xrn_downpour.x) * xrn_downpour.w * min(far, 350.0f)));
+	}
+
+	float4 clip = mul(m_previous, float4(P, 1.0f));
+	float2 prev = xrn_uv_before(pix * screen_res.zw, motion.xy, clip);
+	[branch] if (!weapon && all(prev > 0.0f) && all(prev < 1.0f))
+	{
+		float z = clip.w;
+		float was = s_prev_pos.SampleLevel(smp_nofilter, prev, 0).z;
+		float keep = lerp(0.6f, XRN_SSR_HISTORY, saturate(rough * 6.0f)) * step(abs(was - z), 0.03f * z + 0.02f);
+		// rings run over the water faster than old frames fade: they would smear into a dull film
+		keep *= rough < 0.06f ? 1.0f - 0.7f * saturate(xrn_downpour.x * xrn_downpour.w * 3.0f) : 1.0f;
+		color = lerp(color, ssr_image.SampleLevel(smp_rtlinear, min(prev / size, 1.0f / size - screen_res.zw), 0).rgb, keep);
+	}
+	return float4(color, 1.0f);
+}

@@ -7,6 +7,7 @@
 
 uniform float4 ao_setup;       // x: resolution divider, y: intensity, w: radius (mod settings)
 uniform float4 ssfx_ao_setup2; // x: max distance
+float4x4 m_previous;           // this frame's view space -> last frame's clip space (w = view depth then)
 Texture2D s_motion_vectors;    // xy: motion in uv since the last frame, z: HUD mask
 Texture2D jitter0;
 Texture2D ssfx_ao;             // last frame's output of this pass (engine copy): accumulated AO in .w
@@ -28,15 +29,19 @@ float xrn_ao_multibounce(float ao, float albedo)
 	const float c = 2.7552 * albedo + 0.6903;
 	return max(ao, ((ao * a + b) * ao + c) * ao);
 }
-float xrn_ao_temporal(float ao, float2 tc, float z, float2 motion)
+float xrn_ao_temporal(float ao, float2 tc, float3 P, float2 motion)
 {
 	const float2 prev_tc = tc - motion;
 	[branch] if (any(prev_tc < 0.0) || any(prev_tc > 1.0))
 		return ao;
 	const float prev_z = s_prev_pos.SampleLevel(smp_nofilter, prev_tc, 0).z;
-	const float docc = abs(prev_z - z) / max(z, 0.1);
+	// the depth this point had last frame: compared with today's depth instead, a walking camera (4 % per frame two
+	// metres ahead) dropped the history everywhere near and the noise came back
+	const float expected_z = mul(m_previous, float4(P, 1.0)).w;
+	const float docc = abs(prev_z - expected_z) / max(expected_z, 0.1);
 	const float w = XRN_AO_HISTORY * saturate(1.0 - docc * 20.0); // full trust below 1 %, none above 5 %
-	const float hist = ssfx_ao.SampleLevel(smp_nofilter, prev_tc / ao_setup.x, 0).w;
+	// bilinear: the nearest texel shifts the history by up to half a pixel every frame of motion
+	const float hist = ssfx_ao.SampleLevel(smp_rtlinear, prev_tc / max(ao_setup.x, 1.0), 0).w;
 	return lerp(ao, hist, w);
 }
 sampler smp_jitter;
@@ -58,7 +63,7 @@ sampler smp_jitter;
 float xrn_acos(float x)
 {
 	const float a = abs(x);
-	const float r = (-0.156583 * a + 1.5707963) * sqrt(1.0 - a);
+	const float r = (-0.156583 * a + 1.5707963) * sqrt(1.0 - min(a, 1.0)); // rounding may put a cosine above 1
 	return x >= 0.0 ? r : 3.14159265 - r;
 }
 
@@ -95,7 +100,7 @@ float4 main(p_screen I) : SV_Target
 	const float r_px = min(XRN_AO_RADIUS / (P.z * pos_decompression_params.z), 160.0);
 	if (r_px < 2.0)
 		return float4(zp, 0, 1);
-	const float3 noise = jitter0.SampleLevel(smp_jitter, (tc + timers.xx) * 100.0, 0).xyz;
+	const float3 noise = jitter0.SampleLevel(smp_jitter, (tc * 100.0 + frac(timers.xx * 100.0)), 0).xyz;
 
 	float vis = 0.0;
 	[unroll] for (int s = 0; s < XRN_AO_SLICES; ++s)
@@ -146,6 +151,6 @@ float4 main(p_screen I) : SV_Target
 	ao = lerp(ao, 1.0, smoothstep(0.8 * ssfx_ao_setup2.x, ssfx_ao_setup2.x, P.z));
 	const float3 albedo = SRGBToLinear(s_diffuse.Load(int3(pix, 0)).rgb);
 	ao = xrn_ao_multibounce(ao, dot(albedo, LUMINANCE_VECTOR));
-	ao = xrn_ao_temporal(ao, tc, P.z, mv.xy);
+	ao = xrn_ao_temporal(ao, tc, P, mv.xy);
 	return float4(zp, 0, ao);
 }

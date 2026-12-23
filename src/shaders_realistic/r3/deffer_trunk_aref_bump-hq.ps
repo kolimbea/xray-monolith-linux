@@ -1,0 +1,13 @@
+// deffer_trunk_aref_bump-hq.ps: X-Ray Native Realistic G-buffer variant (xrn_gbuffer_base.h). MSAA keeps the installed shader.
+#if defined(USE_MSAA)
+#include "@mods\r3\deffer_base_aref_bump-hq.ps"
+#else
+#ifndef XRN_AREF
+#define XRN_AREF
+#endif
+#ifndef USE_PARALLAX
+#define USE_PARALLAX
+#endif
+#define XRN_TREE_FADE // trunks go into their picture dot by dot, as the leaves do (lod.ps)
+#include "xrn_gbuffer_base.h"
+#endif

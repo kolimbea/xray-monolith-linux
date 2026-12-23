@@ -1,0 +1,8 @@
+// rain_apply_normal_nomsaa.ps: X-Ray Native Realistic: normals of xrn_wetness.h into the G-buffer (rg only)
+#include "common.h"
+Texture2D s_patched_normal;
+
+float4 main(float2 tc : TEXCOORD0, float2 tcJ : TEXCOORD1, float4 color : COLOR, float4 pos2d : SV_Position) : SV_Target
+{
+	return float4(s_patched_normal.Load(int3(pos2d.xy, 0)).xy, 0.0f, 0.0f);
+}

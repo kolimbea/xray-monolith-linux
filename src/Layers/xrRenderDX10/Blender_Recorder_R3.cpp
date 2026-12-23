@@ -8,6 +8,8 @@
 #include "../xrRender/dxRenderDeviceRender.h"
 
 #include "../xrRender/tss.h"
+#include "../../xrCore/ShaderSet.h"
+#include <algorithm>
 
 void fix_texture_name(LPSTR fn);
 
@@ -280,6 +282,24 @@ void CBlender_Compile::r_End()
 			Msg("* s_pos_special unbound in %s, reads zeros", dest.ps ? dest.ps->cName.c_str() : "?");
 		}
 	}
+#ifdef USE_DX11
+	// what any shader of the realistic set may read, also those whose passes come from the mods' .s files
+	if (ShaderSet::active())
+	{
+		static const char* const shared[][2] = {
+			{"s_xrn_volume", "$user$xrn_volume"}, {"s_xrn_probes", "$user$xrn_probes"}, {"s_xrn_noise", "$user$xrn_noise"},
+			{"s_xrn_steps", "$user$xrn_steps"}, {"s_xrn_air", "$user$xrn_air"}, {"s_xrn_lamps", "$user$xrn_lamps"}, {"s_xrn_clouds", "$user$xrn_clouds"}, {"s_xrn_cloud_noise", "$user$xrn_cloud_noise"}};
+		for (const auto& t : shared)
+		{
+			R_constant* C = ctable.get(t[0]);
+			if (!C || C->type != RC_dx10texture)
+				continue;
+			const u32 stage = C->samp.index;
+			if (std::none_of(passTextures.begin(), passTextures.end(), [stage](const auto& p) { return p.first == stage; }))
+				r_dx10Texture(t[0], t[1]);
+		}
+	}
+#endif
 	dest.constants = DEV->_CreateConstantTable(ctable);
 	dest.state = DEV->_CreateState(RS.GetContainer());
 	dest.T = DEV->_CreateTextureList(passTextures);

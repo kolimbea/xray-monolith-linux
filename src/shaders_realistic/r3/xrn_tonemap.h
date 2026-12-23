@@ -6,9 +6,9 @@
 #define XRN_TONEMAP_H
 
 // the exposure our curve needs to put the engine's adapted mid grey where the mods' curve put it
-#define XRN_EXPOSURE 1.0
-#define XRN_AGX_POWER 1.2
-#define XRN_AGX_SAT 1.15
+#define XRN_EXPOSURE 0.5
+#define XRN_AGX_POWER 0.96
+#define XRN_AGX_SAT 1.1
 
 static const float3x3 xrn_agx_inset = float3x3(
 	0.842479062253094, 0.0423282422610123, 0.0423756549057051,

@@ -1,0 +1,81 @@
+// X-Ray Native Realistic: the glow of the clear night sky and the Milky Way
+#include "common.h"
+#include "night_vision.h"
+#include "xrn_night_sky.h"
+
+struct v2p { float3 star_dir : TEXCOORD0; float3 dir : TEXCOORD1; float4 hpos : SV_Position; };
+struct xrn_out { float4 low : SV_Target0; float4 high : SV_Target1; };
+
+float xrn_hash(float3 p)
+{
+	p = frac(p * 0.1031f);
+	p += dot(p, p.zyx + 31.32f);
+	return frac((p.x + p.y) * p.z);
+}
+
+float xrn_noise(float3 p)
+{
+	float3 i = floor(p), f = frac(p);
+	f = f * f * (3.0f - 2.0f * f);
+	float4 a = float4(xrn_hash(i), xrn_hash(i + float3(1, 0, 0)), xrn_hash(i + float3(0, 1, 0)), xrn_hash(i + float3(1, 1, 0)));
+	float4 b = float4(xrn_hash(i + float3(0, 0, 1)), xrn_hash(i + float3(1, 0, 1)), xrn_hash(i + float3(0, 1, 1)), xrn_hash(i + 1.0f));
+	float4 z = lerp(a, b, f.z);
+	return lerp(lerp(z.x, z.y, f.x), lerp(z.z, z.w, f.x), f.y);
+}
+
+// brightness of the Milky Way, 1 = its bright clouds in Cygnus
+float xrn_milky_way(float3 d)
+{
+	const float3 pole = float3(-0.8677f, -0.1981f, 0.4560f), centre = float3(-0.0549f, -0.8734f, -0.4838f);
+	float b = dot(d, pole);
+	[branch] if (abs(b) > 0.5f)
+		return 0.0f;
+	float to_centre = dot(d, centre); // 1 towards the centre of the galaxy, -1 towards Auriga
+	float n = xrn_noise(d * 7.0f) * 0.55f + xrn_noise(d * 17.0f) * 0.3f + xrn_noise(d * 41.0f) * 0.15f;
+	float along = lerp(0.35f, 1.0f, smoothstep(-0.9f, 0.5f, to_centre));
+	float wide = exp(-b * b * 40.0f), narrow = exp(-b * b * 190.0f);
+	float glow = (wide * 0.45f + narrow * 0.75f) * lerp(0.45f, 1.5f, n);
+	// the dark clouds along the middle: the Great Rift from Cygnus to the centre
+	float rift_b = b - 0.02f - (n - 0.5f) * 0.12f;
+	float rift = exp(-rift_b * rift_b * 900.0f) * smoothstep(-0.25f, 0.4f, to_centre);
+	return glow * along * (1.0f - 0.7f * rift);
+}
+
+uniform float4 xrn_meteor_head; // world direction, w: brightness
+uniform float4 xrn_meteor_tail;
+
+float xrn_meteor(float3 dir)
+{
+	float3 along = xrn_meteor_head.xyz - xrn_meteor_tail.xyz;
+	float k = saturate(dot(dir - xrn_meteor_tail.xyz, along) / max(dot(along, along), 1e-6f));
+	float away = length(dir - (xrn_meteor_tail.xyz + along * k));
+	float width = 1.2f * length(fwidth(dir));
+	return xrn_meteor_head.w * k * k * saturate(1.0f - away / max(width, 1e-5f));
+}
+
+xrn_out main(v2p I)
+{
+	xrn_out o;
+	float3 dir = normalize(I.dir);
+	float up = dir.y;
+	float gap = xrn_sky_gap(dir);
+	float air = xrn_air_mass(up);
+	// display values (sRGB): the sky stays a little brighter than the black outlines of trees and roofs
+	float3 glow = float3(0.030f, 0.036f, 0.048f) * (1.0f + 0.5f * smoothstep(0.7f, 0.0f, up));
+	float3 galaxy = float3(0.062f, 0.064f, 0.072f) * xrn_milky_way(normalize(I.star_dir)) * exp(-0.2f * (air - 1.0f));
+	float3 light = (glow + (up > 0.0f ? galaxy : 0.0f)) * gap;
+	light += 0.8f * xrn_meteor(dir) * gap;
+	[branch] if (xrn_flash.w > 0.0f)
+	{
+		// the clouds keep their shapes in the flash; a gap between them stays darker
+		float shape = xrn_sky_clouds(dir, 1) / max(xrn_sky_clouds(dir, 5), 0.02f);
+		light += xrn_flash_sky(dir) * lerp(0.6f, 1.0f, saturate(shape * 0.6f)) * (1.0f - 0.7f * gap);
+	}
+	light += (xrn_hash(float3(I.hpos.xy, 7.0f)) - xrn_hash(float3(I.hpos.xy, 61.0f))) * gap / 255.0f; // no bands
+	[branch] if (floor(shader_param_8.x) > 0.0f &&
+		compute_lens_mask(aspect_ratio_correction(I.hpos.xy * screen_res.zw), frac(shader_param_8.x) * 10.0f) > 0.5f)
+		light = float3(light.g * 2.5f, 0.0f, 0.0f);
+	o.low = float4(max(light, 0.0f), 0.0f);
+	o.high = 0.0f;
+	return o;
+}

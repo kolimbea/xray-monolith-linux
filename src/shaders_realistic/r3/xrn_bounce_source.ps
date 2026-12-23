@@ -1,0 +1,62 @@
+// xrn_bounce_source.ps: X-Ray Native Realistic: the light that visible surfaces send out (see xrn_bounce.h).
+#define XRN_COMBINE
+#include "common.h"
+#include "lmodel.h"
+#include "xrn_light.h"
+#include "xrn_sky.h"
+#include "xrn_bounce.h"
+uniform float4 xrn_probe_on; // x: 1 what comes back from walls out of the picture is in the history already
+
+float4x4 m_previous;       // this frame's view space -> last frame's clip space
+Texture2D s_xrn_history;   // last frame's reflected light, a = view depth
+Texture2D s_motion_vectors; // xy: motion in uv, z: 1 first person
+Texture2D s_xrn_glow;       // last frame's fire and sparks
+
+struct xrn_bounce_out
+{
+	float4 light : SV_Target0;
+	float4 surface : SV_Target1; // xy: normal, z: view depth, 0 = sky or first person
+};
+
+xrn_bounce_out main(p_screen I)
+{
+	xrn_bounce_out o;
+	o.light = o.surface = 0.0f;
+	float2 tc = I.tc0.xy;
+	float2 pix = floor(tc * screen_res.xy);
+	float4 motion = s_motion_vectors.Load(int3(pix, 0));
+	gbuffer_data gbd = gbuffer_load_data(tc, pix + 0.5f);
+	[branch] if (gbd.P.z <= 0.001f || motion.z > 0.5f)
+		return o;
+
+	xrn_surface_light s = xrn_surface(tc, pix + 0.5f);
+	float3 N = normalize(mul((float3x3)m_inv_V, s.N));
+	float3 dome = xrn_sky(normalize(N + float3(0.0f, 0.6f, 0.0f)), XRN_ENV_MIPS);
+	float3 through_clouds = xrn_sun_on_ground() * ((1.0f - xrn_sun_direct()) * min(gbd.hemi / XRN_SKY_OPEN, 1.3f));
+	float3 around = (xrn_env_light(dome, gbd.hemi) + through_clouds) * (0.625f + 0.375f * N.y) + xrn_room_light(gbd.hemi) * (1.0f - xrn_probe_on.x);
+
+	// the light it got from others last frame
+	float3 glow = 0.0f;
+	float2 prev = tc - motion.xy;
+	[branch] if (all(prev > 0.0f) && all(prev < 1.0f))
+	{
+		float4 h = s_xrn_history.SampleLevel(smp_nofilter, prev, 0);
+		float z = mul(m_previous, float4(gbd.P, 1.0f)).w;
+		around += xrn_sane(h.rgb) * step(abs(h.a - z), 0.05f * z);
+		glow = xrn_sane(s_xrn_glow.SampleLevel(smp_rtlinear, prev, 0).rgb);
+	}
+
+	// direct light: four pixels of the block, so that small bright spots do not flicker
+	float3 direct = 0.0f;
+	[unroll] for (int i = 0; i < 4; ++i)
+	{
+		float4 a = s_accumulator.Load(int3(pix + int2(i & 1, i >> 1) * 2 - 1, 0));
+		direct += min(a.rgb + s.diffuse * max(-a.a, 0.0f), 4.0f); // screens and lamps shine by themselves (accum_emissive.ps)
+	}
+	// the curve of the picture has cut off most of the light of a flame
+	direct += glow * 8.0f;
+	// metals send light on too, tinted by their f0
+	o.light = float4(xrn_sane(direct * 0.25f + (s.diffuse + s.f0 * step(0.05f, s.f0)) * around), 1.0f);
+	o.surface = float4(gbuf_pack_normal(s.N), gbd.P.z, 0.0f);
+	return o;
+}

@@ -234,6 +234,13 @@ try
     dispatch.color = Resource(frame.color, L"FSR3 color");
     dispatch.depth = Resource(frame.depth, L"FSR3 depth");
     dispatch.motionVectors = Resource(frame.motion, L"FSR3 motion");
+    if (frame.reactive)
+    {
+        D3D11_TEXTURE2D_DESC desc;
+        frame.reactive->GetDesc(&desc);
+        if (desc.Width == m_render.width && desc.Height == m_render.height)
+            dispatch.reactive = Resource(frame.reactive, L"FSR3 reactive");
+    }
     dispatch.dilatedDepth = Resource(m_shared[0].Get(), L"FSR3 dilated depth", true);
     dispatch.dilatedMotionVectors = Resource(m_shared[1].Get(), L"FSR3 dilated motion", true);
     dispatch.reconstructedPrevNearestDepth = Resource(m_shared[2].Get(), L"FSR3 reconstructed depth", true);
@@ -256,7 +263,7 @@ try
     if (debugView) dispatch.flags |= FFX_FSR3UPSCALER_DISPATCH_DRAW_DEBUG_VIEW;
 #endif
     // Same post-upscale CAS as DLSS; do not apply RCAS a second time.
-    // Reactive/composition masks are optional, currently absent as in OGSR.
+    // The composition mask is optional and absent as in OGSR; the reactive one comes from the realistic set's rain.
     ContextScope state(m_context.Get(), m_state.Get());
 #ifdef USE_VK
     // The Vulkan build numbers samplers densely: the passes' only sampler, s_LinearClamp, is at s0

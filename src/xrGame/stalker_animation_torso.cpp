@@ -270,6 +270,8 @@ MotionID CStalkerAnimationManager::weapon_animation(u32 slot, const EBodyState& 
 				return (TORSO_PICK(animation, 4, 1));
 			case CWeapon::eSubstateReloadEnd:
 				return (TORSO_PICK(animation, 4, 2));
+			case CWeapon::eSubstateReloadUnjam:
+				return (TORSO_PICK(animation, 4, 2));
 
 			default: NODEFAULT;
 			}

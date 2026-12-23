@@ -1,5 +1,9 @@
-// accum_sun_far_nomsaa.ps: X-Ray Native Realistic sun light (xrn_sun.h)
-#define main xrn_mods_main
+// accum_sun_far_nomsaa.ps: X-Ray Native Realistic (xrn_sun.h). MSAA keeps the installed shader.
+#if defined(USE_MSAA) || defined(USE_SUNFILTER)
 #include "@mods\r3\accum_sun_far_nomsaa.ps"
-#undef main
+#else
+#ifndef XRN_SUN_FAR
+#define XRN_SUN_FAR
+#endif
 #include "xrn_sun.h"
+#endif

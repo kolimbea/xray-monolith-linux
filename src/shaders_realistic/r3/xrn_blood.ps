@@ -1,0 +1,19 @@
+// xrn_blood.ps: X-Ray Native Realistic: blood soaks in and dries: bright red only where it is thin and fresh, nearly
+// black where it is thick, brown after a while. Drawn into the colour of the surface before the light, so it is lit as
+// the surface is. The marks' textures: alpha is the shape, dark parts are the thick ones.
+#include "common.h"
+
+struct v2p { float2 tc : TEXCOORD0; float age : TEXCOORD1; float4 hpos : SV_Position; };
+
+float4 main(v2p I) : SV_Target
+{
+	float4 mark = s_base.Sample(smp_base, I.tc);
+	clip(mark.a - 0.02f);
+	float thick = saturate(mark.a * 1.3f - 0.3f) * saturate(1.25f - 2.2f * dot(mark.rgb, 0.333f));
+	float dry = smoothstep(0.02f, 0.3f, I.age);
+	// display values: blood reflects 1 to 4 per cent, oxygen leaves it within minutes
+	float3 fresh = lerp(float3(0.42f, 0.055f, 0.045f), float3(0.20f, 0.018f, 0.018f), thick);
+	float3 old = lerp(float3(0.25f, 0.115f, 0.085f), float3(0.115f, 0.06f, 0.05f), thick);
+	float there = mark.a * lerp(0.82f, 0.97f, thick) * (1.0f - smoothstep(0.8f, 1.0f, I.age));
+	return float4(lerp(fresh, old, dry), there);
+}

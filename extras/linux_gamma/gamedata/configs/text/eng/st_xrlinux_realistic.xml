@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<string_table>
+    <string id="ui_mm_menu_xrn_realistic"><text>Realistic</text></string>
+    <string id="ui_mm_title_xrn_realistic"><text>X-Ray Native Realistic</text></string>
+    <string id="ui_mm_desc_xrn_realistic"><text>The engine's own graphics. Switched on and off in the launcher. With MSAA on, most of it does not work.</text></string>
+    <string id="ui_mm_lst_xrn_quality_1"><text>Low</text></string>
+    <string id="ui_mm_lst_xrn_quality_2"><text>Medium</text></string>
+    <string id="ui_mm_lst_xrn_quality_3"><text>High</text></string>
+    <string id="ui_mm_video_xrn_realistic_quality"><text>Quality</text></string>
+    <string id="ui_mm_video_xrn_realistic_quality_desc"><text>Low: for weak cards, without sun beams, far rain, our clouds and reflected light. Medium: without shadows of grass and fine shadows of lamps. High: everything.</text></string>
+    <string id="ui_mm_video_xrn_realistic_budget"><text>Time limit of the graphics card, ms</text></string>
+    <string id="ui_mm_video_xrn_realistic_budget_desc"><text>Effects get less precise when a frame takes the graphics card longer than this. 16 is about 60 fps. 0: no limit.</text></string>
+    <string id="ui_mm_video_xrn_realistic_sky"><text>Sky and clouds</text></string>
+    <string id="ui_mm_video_xrn_realistic_sky_desc"><text>Blue of the air and clouds with a body. Needs medium quality.</text></string>
+    <string id="ui_mm_video_xrn_realistic_air"><text>Sun beams and mist</text></string>
+    <string id="ui_mm_video_xrn_realistic_air_desc"><text>Beams of the sun and of lamps in haze, mist in hollows. Needs medium quality.</text></string>
+    <string id="ui_mm_video_xrn_realistic_rain"><text>Far rain</text></string>
+    <string id="ui_mm_video_xrn_realistic_rain_desc"><text>Rain farther away than the drops around the player. Needs medium quality.</text></string>
+    <string id="ui_mm_video_xrn_realistic_water"><text>Water</text></string>
+    <string id="ui_mm_video_xrn_realistic_water_desc"><text>Our water instead of the one of the installed mods.</text></string>
+    <string id="ui_mm_video_xrn_realistic_bounce"><text>Reflected light</text></string>
+    <string id="ui_mm_video_xrn_realistic_bounce_desc"><text>Light that walls and ground throw back. Needs medium quality.</text></string>
+    <string id="ui_mm_video_xrn_realistic_probes"><text>Reflected light from out of the picture</text></string>
+    <string id="ui_mm_video_xrn_realistic_probes_desc"><text>The same from what is not in the picture.</text></string>
+    <string id="ui_mm_video_xrn_realistic_grass_shadow"><text>Shadows of grass</text></string>
+    <string id="ui_mm_video_xrn_realistic_grass_shadow_desc"><text>Grass near the player throws shadows. Needs high quality.</text></string>
+    <string id="ui_mm_video_xrn_realistic_steps"><text>Footprints</text></string>
+    <string id="ui_mm_video_xrn_realistic_steps_desc"><text>Footprints in soft ground.</text></string>
+    <string id="ui_mm_video_xrn_realistic_cloud_shadows"><text>Shadows of clouds</text></string>
+    <string id="ui_mm_video_xrn_realistic_cloud_shadows_desc"><text>How dark the ground gets under a cloud. 0: off.</text></string>
+</string_table>

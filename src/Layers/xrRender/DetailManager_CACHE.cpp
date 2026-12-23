@@ -66,13 +66,36 @@ void CDetailManager::cache_Task(int gx, int gz, Slot* D)
 		for (u32 clr = 0; clr < D->G[i].items.size(); clr++)
 			poolSI.destroy(D->G[i].items[clr]);
 		D->G[i].items.clear();
+		// the blades of the old place could be drawn until 'frame' came
+		for (BladeVec& blades : D->G[i].r_items) blades.clear_and_free();
 	}
+	D->frame = 0;
 
-	if (old_type != stPending)
+	if (old_type != stPending) cache_pending++;
+}
+
+extern ECORE_API float r_ssaDISCARD;
+// Cells from the eye beyond which UpdateVisibleM drops every blade as too small on the screen. Such cells stay packed:
+// with a radius of 250 m they are most of the cache, and unpacking them cost time and memory for blades never drawn.
+static xr_vector<int> model_reach; // the same for every model: a bush is seen much farther than grass
+int CDetailManager::CellReach() const
+{
+	model_reach.assign(objects.size(), int(dm_size));
+	if (psDeviceFlags2.test(rsNoScale) || r_ssaDISCARD <= 0.f) return int(dm_size); // the size test ignores the distance
+	// aiming narrows the field of view and brings far blades closer: be ready for that down to 30 degrees
+	const float aim = _max(1.f, Device.fFOV / 30.f);
+	const float reach = ps_current_detail_height / _sqrt(r_ssaDISCARD) * aim / dm_slot_size;
+	int farthest = 0;
+	for (u32 i = 0; i < objects.size(); i++)
 	{
-		VERIFY(stPending == D->type);
-		cache_task.push_back(D);
+		const CDetail& O = *objects[i];
+		const float cells = reach * O.bv_sphere.R * _max(O.m_fMinScale * 0.5f, O.m_fMaxScale * 0.9f);
+		// + 3: the test measures to the middle of the blades of a cell, the eye moves on before new cells are unpacked
+		if (cells < float(dm_size))
+			model_reach[i] = _min(int(dm_size), iCeil(cells) + 3);
+		farthest = _max(farthest, model_reach[i]);
 	}
+	return farthest;
 }
 
 
@@ -205,20 +228,42 @@ void CDetailManager::cache_Update(int v_x, int v_z, Fvector& view, int limit)
 		}
 	}
 
+	// Queue the packed cells within reach
+	const int reach = CellReach();
+	static xr_vector<int> queued_reach;
+	if (bNeedMegaUpdate || reach != cache_reach || queued_reach != model_reach)
+	{
+		cache_reach = reach;
+		queued_reach = model_reach;
+		cache_task.clear();
+		const int mid = int(dm_size);
+		for (int z = mid - reach; z <= mid + reach; z++)
+			for (int x = mid - reach; x <= mid + reach; x++)
+			{
+				Slot* S = cache[z][x];
+				if (S->type != stPending) continue;
+				const int away = _max(_abs(x - mid), _abs(z - mid));
+				for (const SlotPart& G : S->G)
+				{
+					if (G.id != DetailSlot::ID_Empty && G.id < model_reach.size() && away <= model_reach[G.id])
+					{
+						cache_task.push_back(S);
+						break;
+					}
+				}
+			}
+	}
+
 	// Task performer
 	if(ps_r2_ls_flags.test(R2FLAG_FAST_DETAILS_UPDATE))
 	{
-		for (u32 iteration=0; iteration<cache_task.size(); iteration++)
-		{
-			// Decompress and remove task
-			cache_Decompress	(cache_task[iteration]);
-			cache_task.erase	(iteration);
-		}
+		for (Slot* S : cache_task) cache_Decompress(S);
+		cache_task.clear();
 	}
 	else
 	{
 		BOOL bFullUnpack = FALSE;
-		if (cache_task.size() == dm_cache_size)
+		if (cache_pending == dm_cache_size && !cache_task.empty()) // the first fill or a teleport
 		{
 			limit = dm_cache_size;
 			bFullUnpack = TRUE;
@@ -258,6 +303,22 @@ void CDetailManager::cache_Update(int v_x, int v_z, Fvector& view, int limit)
 			// Decompress and remove task
 			cache_Decompress(cache_task[best_id]);
 			cache_task.erase(best_id);
+		}
+		if (bFullUnpack)
+		{
+			u32 blades = 0;
+			for (u32 i = 0; i < dm_cache_size; i++)
+				for (const SlotPart& G : cache_pool[i].G) blades += G.items.size();
+			string1024 reaches = "";
+			for (u32 i = 0; i < model_reach.size() && i < 60; i++)
+			{
+				string16 one;
+				xr_sprintf(one, " %d", model_reach[i]);
+				xr_strcat(reaches, one);
+			}
+			Msg("* [DETAILS] reach of the models in cells:%s", reaches);
+			Msg("* [DETAILS] unpacked %u of %u cells (reach %d of %u): %u blades, %u MB", dm_cache_size - cache_pending,
+				dm_cache_size, reach, dm_size, blades, u32(u64(blades) * sizeof(SlotItem) >> 20));
 		}
 	}
 

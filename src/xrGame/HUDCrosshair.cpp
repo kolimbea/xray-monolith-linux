@@ -200,7 +200,8 @@ void CHUDCrosshair::RenderWireCrosshair()
 	pos.y = (-(pos.y / pos.w) + 1.f) * 0.5f * scr_size.y;
 
 	// Project vertices for accurate scaling
-	UIRender->StartPrimitive(8, IUIRender::ptLineList, UI().m_currentPointType);
+	// the 8 projected ends and the 2 of the centre dot
+	UIRender->StartPrimitive(10, IUIRender::ptLineList, UI().m_currentPointType);
 	PushVerts(verts, NULL, 8, mat, pos);
 
 	// Render a 1px wide line  for the center dot

@@ -1,0 +1,21 @@
+// xrn_glow.ps: X-Ray Native Realistic: what fire, sparks and anomalies added to the frame. The next frame counts it as a
+// light of its own (xrn_bounce_source.ps), so flames light the ground and the walls around them.
+#include "common.h"
+
+Texture2D s_xrn_after;  // the frame with them, display values
+Texture2D s_xrn_before; // and without
+
+float4 main(p_screen I) : SV_Target
+{
+	int2 p = int2(I.tc0.xy * screen_res.xy);
+	float3 sum = 0.0f;
+	[unroll] for (int i = 0; i < 4; ++i)
+	{
+		int3 q = int3(p + int2(i & 1, i >> 1) * 2 - 1, 0);
+		sum += max(SRGBToLinear(saturate(s_xrn_after.Load(q).rgb)) - SRGBToLinear(saturate(s_xrn_before.Load(q).rgb)), 0.0f);
+	}
+	sum *= 0.25f;
+	// smoke in the sun and drops on glass are no lamps
+	float y = dot(sum, LUMINANCE_VECTOR);
+	return float4(sum * smoothstep(0.1f, 0.3f, y), 1.0f);
+}

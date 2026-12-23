@@ -1,0 +1,47 @@
+// xrn_msaa_edges.ps: X-Ray Native Realistic: the finished frame, smooth where a pixel shows several surfaces (see xrn_msaa.h)
+#include "common.h"
+#include "xrn_msaa.h"
+
+Texture2DMS<float4> s_ms_position;
+Texture2D s_xrn_frame;
+
+float4 main(p_screen I) : SV_Target
+{
+	int2 p = int2(I.hpos.xy), last = int2(screen_res.xy) - 1;
+	int count = int(xrn_msaa.x);
+	float4 first = s_ms_position.Load(p, 0);
+	bool edge = false;
+	[loop] for (int i = 1; i < count && !edge; ++i)
+		edge = xrn_other_surface(first, s_ms_position.Load(p, i));
+	if (!edge)
+		discard;
+
+	float4 around[9]; // normal, depth
+	[unroll] for (int j = 0; j < 9; ++j)
+	{
+		float4 g = s_position.Load(int3(clamp(p + int2(j % 3, j / 3) - 1, 0, last), 0));
+		around[j] = float4(gbuf_unpack_normal(g.xy), g.z);
+	}
+	float3 sum = 0.0f;
+	[loop] for (int k = 0; k < count; ++k)
+	{
+		float4 s = s_ms_position.Load(p, k);
+		float3 N = gbuf_unpack_normal(s.xy);
+		bool sky = s.z <= 0.001f;
+		int best = 4;
+		float least = 1e6f;
+		[unroll] for (int n = 0; n < 9; ++n)
+		{
+			bool open = around[n].w <= 0.001f;
+			float cost = sky != open ? 100.0f : sky ? 0.0f : abs(around[n].w - s.z) / s.z * 30.0f + 1.0f - dot(around[n].xyz, N);
+			cost += n == 4 ? 0.0f : (n & 1) ? 0.05f : 0.08f; // the closer the better
+			if (cost < least)
+			{
+				least = cost;
+				best = n;
+			}
+		}
+		sum += s_xrn_frame.Load(int3(clamp(p + int2(best % 3, best / 3) - 1, 0, last), 0)).rgb;
+	}
+	return float4(sum / count, 0.0f);
+}

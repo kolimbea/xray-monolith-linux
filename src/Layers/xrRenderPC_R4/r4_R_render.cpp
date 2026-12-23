@@ -1,4 +1,10 @@
 #include "stdafx.h"
+
+// r4_rendertarget_xrn_passes.cpp
+bool xrn_msaa_on();
+ID3DDepthStencilView* xrn_scene_depth();
+void xrn_msaa_resolve(CRenderTarget& T, bool early);
+
 #include "r4_gpu_grass_cull.h"
 #include "r4_texture_streamer.h"
 
@@ -24,6 +30,7 @@ static ::xr_cpu::zone scene_zone(::xr_cpu::zone z)
 #include "../../xrEngine/IGame_Persistent.h"
 #include "../../xrEngine/EngineThreading.h"
 #include "../xrRender/FBasicVisual.h"
+#include "../xrRender/vrs_scope.h"
 #include "../../xrEngine/CustomHUD.h"
 #include "../../xrEngine/xr_object.h"
 #include "../xrRender/SkeletonCustom.h"
@@ -33,6 +40,7 @@ static ::xr_cpu::zone scene_zone(::xr_cpu::zone z)
 
 #include	"../xrRender/dxRenderDeviceRender.h"
 #include "../xrRenderDX10/dx10GpuTimeline.h"
+namespace xrvk { void scope_targets_made(bool made); } // vkDXGI.cpp
 
 namespace
 {
@@ -99,6 +107,26 @@ void CRender::render_menu()
 
 extern u32 g_r;
 
+// r__vrs 256: more than about 100 degrees a second, a pixel of the picture runs over dozens of others in a frame
+static bool view_turns_fast()
+{
+	static Fvector before = {0.f, 0.f, 1.f};
+	static u32 frame = 0;
+	static bool fast = false;
+	if (frame != Device.dwFrame && !Device.m_SecondViewport.IsSVPFrame())
+	{
+		const float turn = acosf(clampr(before.dotproduct(Device.vCameraDirection), -1.f, 1.f));
+		fast = Device.fTimeDelta > EPS_S && turn / Device.fTimeDelta > 1.75f;
+		before = Device.vCameraDirection;
+		frame = Device.dwFrame;
+	}
+	return fast && !Device.m_SecondViewport.IsSVPFrame();
+}
+void xrn_load_update();
+void xrn_steps_update();
+void xrn_probes_update(const xr_set<light*>& lights); // r4_rendertarget_xrn_probes.cpp
+extern bool xrn_contact_shadows(bool sun); // r4_rendertarget_xrn_passes.cpp
+
 void CRender::Render()
 {
 	// r__gpu_pass_stats: takes the switch over and closes "outside_scene" of the previous frame
@@ -121,7 +149,7 @@ void CRender::Render()
 	GMBase.RGraph.mapScopeHUDSorted.clear();
 	GMBase.RGraph.mapScopeCamAttachedSorted.clear();
 	// XR_TEX_STREAM: commit finished mip promotions / demotions once per main frame, before anything binds textures
-	if (CTextureStreamer::Enabled() && !Device.m_SecondViewport.inPass)
+	if (CTextureStreamer::Instance().Active() && !Device.m_SecondViewport.inPass)
 	{
 		static Fvector s_last_cam = {0.f, 0.f, 0.f};
 		static bool s_have_cam = false;
@@ -172,6 +200,13 @@ void CRender::Render()
 		return;
 	}
 
+	if (!Device.m_SecondViewport.IsSVPFrame())
+	{
+		xrn_steps_update();
+		xrn_load_update();
+		xrn_probes_update(v_all_lights);
+	}
+
 	if ((Device.dwFrame % (u32)ps_r__tex_evict_interval) == 0)
 		dxRenderDeviceRender::Instance().Resources->EvictStalledTextures();
 	dxRenderDeviceRender::Instance().Resources->PromoteStagedTextures();
@@ -206,6 +241,7 @@ void CRender::Render()
 			xrvk::gpu_pass_end();
 	}
 
+	xrvk::scope_targets_made(svp_rts.Built());
 	if (svp_rts.Swapped())
 		svp_rts.Swap();
 	else if (!twin_test && !Device.m_SecondViewport.singleFrame && svp_rts.Built())
@@ -450,7 +486,7 @@ void CRender::RenderScene()
 
 	if (ps_r2_ls_flags.test(R2FLAG_TERRAIN_PREPASS))
 	{
-		Target->u_setrt(RenderScreenWidth(), RenderScreenHeight(), NULL, NULL, NULL, !RImplementation.o.dx10_msaa ? dlss::SceneDepth() : Target->rt_MSAADepth->pZRT);
+		Target->u_setrt(RenderScreenWidth(), RenderScreenHeight(), NULL, NULL, NULL, !RImplementation.o.dx10_msaa ? xrn_scene_depth() : Target->rt_MSAADepth->pZRT);
 	}
 
 	xrvk::gpu_pass_end(); // prepare
@@ -462,13 +498,19 @@ void CRender::RenderScene()
 		// level, SPLIT
 		Target->phase_scene_begin();
 		const bool static_clip = pip_static_clip_begin(&GMBase); // r__pip_static_clip, scope pass only
+		vrs_scope turning(view_turns_fast() && !xrn_msaa_on() ? kVrsTurn : 0);
 		GMBase.r_dsgraph_render_static(0);
+		turning.end();
 		pip_static_clip_end(static_clip);
 		if (GMBase.bus_mask_runs())
 			GMBase.r_dsgraph_bus_keep_xforms();
 		GMBase.r_dsgraph_render_dynamic(0, !GMBase.bus_mask_runs());
 		Target->disable_aniso();
 	}
+
+	// they read the scene as it is without weapon and hands
+	if (scope_3D_fake_enabled || o.ssfx_special_pos)
+		xrn_msaa_resolve(*Target, true);
 
 	//  Redotix99: for 3D Shader Based Scopes 	
 	if (scope_3D_fake_enabled)
@@ -512,7 +554,10 @@ void CRender::RenderScene()
 			HW.pContext->CopyResource(Target->rt_Accumulator->pTexture->surface_peek(), Target->rt_Position->pTexture->surface_peek());
 		GMBase.r_dsgraph_render_hud();
 		GMBase.r_dsgraph_render_lods(true,true);
-		if (Details) Details->Render();
+		{
+			vrs_scope turning(view_turns_fast() && !xrn_msaa_on() ? kVrsTurn : 0);
+			if (Details) Details->Render();
+		}
 		Target->phase_scene_end();
 		// XR_GRASS_GPU_CULL: Hi-Z pyramid of this frame's G-buffer depth for the next frame's grass cull (only built
 		// while a main-view cull consumes it), and the culler's periodic log
@@ -573,10 +618,10 @@ void CRender::RenderScene()
 		if (RImplementation.o.ssfx_sss && !Device.m_SecondViewport.IsSVPFrame())
 		{
 			xrvk::GpuPassScope gpu_pass("ssfx_sss");
-			static bool sss_rendered, sss_extended_rendered;
+			static bool sss_rendered = true, sss_extended_rendered = true; // an effect off from the start needs a white buffer too
 
 			// SSS Shadows
-			if (ps_ssfx_sss_quality.z > 0)
+			if (ps_ssfx_sss_quality.z > 0 && xrn_contact_shadows(true))
 			{
 				PIX_EVENT(phase_ssfx_sss);
 				Target->phase_ssfx_sss();
@@ -592,7 +637,7 @@ void CRender::RenderScene()
 				}
 			}
 
-			if (ps_ssfx_sss_quality.w > 0)
+			if (ps_ssfx_sss_quality.w > 0 && xrn_contact_shadows(false))
 			{
 				// Extra lights
 				PIX_EVENT(phase_ssfx_sss_ext);

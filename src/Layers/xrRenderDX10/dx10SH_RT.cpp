@@ -8,6 +8,10 @@
 #include "dx10TextureUtils.h"
 #include "dx10DebugName.h"
 
+#ifdef USE_DX11
+extern u32 g_xrn_msaa; // xrRenderPC_R4/r4_rendertarget_xrn_passes.cpp
+#endif
+
 CRT::CRT()
 {
 	pSurface = NULL;
@@ -124,6 +128,10 @@ void CRT::create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount, bool m
 	else
 	{
 		desc.BindFlags = (bUseAsDepth ? D3D_BIND_DEPTH_STENCIL : (D3D_BIND_SHADER_RESOURCE | D3D_BIND_RENDER_TARGET));
+#ifdef USE_DX11
+		if (g_xrn_msaa > 1) // the realistic set reads the depth of the samples (xrn_msaa.h)
+			desc.BindFlags |= D3D_BIND_SHADER_RESOURCE;
+#endif
 		if (RImplementation.o.dx10_msaa_opt)
 		{
 			desc.SampleDesc.Quality = UINT(D3D_STANDARD_MULTISAMPLE_PATTERN);

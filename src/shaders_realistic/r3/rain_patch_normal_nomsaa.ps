@@ -1,0 +1,7 @@
+// rain_patch_normal_nomsaa.ps: X-Ray Native Realistic (xrn_wetness.h)
+#include "xrn_wetness.h"
+
+float4 main(float2 tc : TEXCOORD0, float2 tcJ : TEXCOORD1, float4 color : COLOR, float4 pos2d : SV_Position) : SV_Target
+{
+	return xrn_wetness(tc, pos2d.xy);
+}

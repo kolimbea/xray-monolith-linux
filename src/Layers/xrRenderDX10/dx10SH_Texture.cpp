@@ -154,9 +154,10 @@ void CTexture::surface_set(ID3DBaseTexture* surf)
 				break;
 			}
 
-			// this would be supported by DX10.1 but is not needed for stalker
+			// depth with samples: only what was made to be read (dx10SH_RT.cpp)
 			// if( ViewDesc.Format != DXGI_FORMAT_R24_UNORM_X8_TYPELESS )
-			if ((desc.SampleDesc.Count <= 1) || (ViewDesc.Format != DXGI_FORMAT_R24_UNORM_X8_TYPELESS))
+			if ((desc.SampleDesc.Count <= 1) || (ViewDesc.Format != DXGI_FORMAT_R24_UNORM_X8_TYPELESS) ||
+				(desc.BindFlags & D3D_BIND_SHADER_RESOURCE))
 				CHK_DX(HW.pDevice->CreateShaderResourceView(pSurface, &ViewDesc, &m_pSRView));
 			else
 				m_pSRView = 0;

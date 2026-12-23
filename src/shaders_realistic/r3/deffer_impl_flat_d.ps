@@ -1,0 +1,9 @@
+// deffer_impl_flat_d.ps: X-Ray Native Realistic (xrn_terrain.h). MSAA keeps the installed shader.
+#if defined(USE_MSAA)
+#include "@mods\r3\deffer_impl_flat_d.ps"
+#else
+#ifndef USE_TDETAIL
+#define USE_TDETAIL
+#endif
+#include "xrn_terrain.h"
+#endif

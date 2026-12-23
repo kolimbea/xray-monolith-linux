@@ -13,7 +13,7 @@ uniform float4 ssfx_fog; // set by the mod's scripts; height and density are our
 // combine_1: fogs color, returns the fog amount
 float SSFX_HEIGHT_FOG(float3 P, float World_Py, inout float3 color)
 {
-	return xrn_height_fog(P, World_Py, color);
+	return xrn_height_fog(P, World_Py, color, 1.0);
 }
 
 // forward geometry: Fog is the weather's linear fog of the vertex; returns the transmittance

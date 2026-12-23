@@ -1,0 +1,18 @@
+// ssfx_ssr_combine.ps: X-Ray Native Realistic: reflections into the frame, by the share ssfx_ssr_gloss.ps found
+#include "common.h"
+
+uniform float4 ssr_setup; // x: 1 full size, 2 half
+Texture2D s_rimage;
+Texture2D ssr_image;
+Texture2D s_gloss_data;
+
+float4 main(p_screen I) : SV_Target
+{
+	float size = clamp(ssr_setup.x, 1.0f, 2.0f);
+	float3 frame = s_rimage.Load(int3(I.hpos.xy, 0)).rgb;
+	float share = s_gloss_data.Load(int3(I.hpos.xy, 0)).a;
+	[branch] if (share < 0.004f)
+		return float4(frame, 1.0f);
+	float2 uv = min(I.hpos.xy * screen_res.zw / size, 1.0f / size - screen_res.zw);
+	return float4(lerp(frame, ssr_image.SampleLevel(smp_nofilter, uv, 0).rgb, share), 1.0f);
+}

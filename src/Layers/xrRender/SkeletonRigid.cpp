@@ -26,6 +26,9 @@ void CKinematics::CalculateBones(BOOL bForceExact)
 	// early out.
 	// check if the info is still relevant
 	// skip all the computations - assume nothing changes in a small period of time :)
+	// under the lock: UCalc_Time is set before the bones are ready, so a second thread that only looked at the time
+	// went on with half-updated bones (Modded Exes #468)
+	xrCriticalSectionGuard g(UCalc_Mutex);
 	if (RDEVICE.dwTimeGlobal == UCalc_Time) return; // early out for "fast" update
 
 	// demonized: reduce calculate bones updates when the object is far away and not in frustum
@@ -74,7 +77,6 @@ void CKinematics::CalculateBones(BOOL bForceExact)
 	}
 #endif
 
-	xrCriticalSectionGuard g(UCalc_Mutex);
 	OnCalculateBones();
 	if (!bForceExact && (RDEVICE.dwTimeGlobal < (UCalc_Time + UCalc_Interval * update_rate_k))) return; // early out for "slow" update
 	if (Update_Visibility) Visibility_Update();

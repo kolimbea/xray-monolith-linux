@@ -1,0 +1,16 @@
+// deffer_trunk_steep_db-hq.ps: X-Ray Native Realistic G-buffer variant (xrn_gbuffer_base.h). MSAA keeps the installed shader.
+#if defined(USE_MSAA)
+#include "@mods\r3\deffer_base_steep_db-hq.ps"
+#else
+#ifndef USE_STEEPPARALLAX
+#define USE_STEEPPARALLAX
+#endif
+#ifndef USE_TDETAIL
+#define USE_TDETAIL
+#endif
+#ifndef USE_TDETAIL_BUMP
+#define USE_TDETAIL_BUMP
+#endif
+#define XRN_TREE_FADE // trunks go into their picture dot by dot, as the leaves do (lod.ps)
+#include "xrn_gbuffer_base.h"
+#endif

@@ -1,0 +1,16 @@
+// ssfx_terrain_build.ps: X-Ray Native Realistic: the heights of the four terrain layers in one texture. Each layer keeps
+// its own 0..1 coordinates, whatever the size of its file, so the packed height always lies under the same spot of the
+// layer's picture. Interface (texture names, one draw per level) is the engine's.
+#include "common.h"
+
+Texture2D s_height1;
+Texture2D s_height2;
+Texture2D s_height3;
+Texture2D s_height4;
+
+float4 main(p_screen I) : SV_Target
+{
+	float2 tc = I.tc0.xy;
+	return float4(s_height1.Sample(smp_linear, tc).r, s_height2.Sample(smp_linear, tc).r, s_height3.Sample(smp_linear, tc).r,
+	              s_height4.Sample(smp_linear, tc).r);
+}

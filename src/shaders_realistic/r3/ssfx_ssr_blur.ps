@@ -1,0 +1,30 @@
+// ssfx_ssr_blur.ps: X-Ray Native Realistic: the less smooth a surface, the wider its mirror image. Across, then down.
+// Only pixels of about the same smoothness count, so a puddle takes nothing from the dry ground at its edge.
+#include "common.h"
+#include "xrn_trace.h"
+
+uniform float4 blur_params; // xy: direction
+uniform float4 ssr_setup;   // x: 1 full size, 2 half, y: the player's blur
+Texture2D ssr_image;
+
+float4 main(p_screen I) : SV_Target
+{
+	float size = clamp(ssr_setup.x, 1.0f, 2.0f);
+	int2 p = int2(I.hpos.xy), last = int2(screen_res.xy / size) - 1;
+	float gloss = XRN_LOAD(s_diffuse, p * size).a;
+	float3 sum = ssr_image.Load(int3(p, 0)).rgb;
+	float width = saturate((0.95f - gloss) * 2.5f) * (0.5f + 2.5f * saturate(ssr_setup.y)) / size;
+	[branch] if (gloss < 0.5f || width < 0.05f)
+		return float4(sum, 1.0f);
+	float weight = 1.0f;
+	[unroll] for (int i = -3; i <= 3; ++i)
+	{
+		if (i == 0)
+			continue;
+		int2 q = clamp(p + int2(round(blur_params.xy * i * width)), int2(0, 0), last);
+		float w = exp(-0.16f * i * i) * saturate(1.0f - abs(XRN_LOAD(s_diffuse, q * size).a - gloss) * 8.0f);
+		sum += ssr_image.Load(int3(q, 0)).rgb * w;
+		weight += w;
+	}
+	return float4(sum / weight, 1.0f);
+}

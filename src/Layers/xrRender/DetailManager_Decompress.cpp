@@ -84,6 +84,7 @@ void CDetailManager::cache_Decompress(Slot* S)
 	VERIFY(S);
 	Slot& D = *S;
 	D.type = stReady;
+	cache_pending--;
 	if (D.empty) return;
 
 	DetailSlot& DS = QueryDB(D.sx, D.sz);
@@ -264,7 +265,9 @@ RDEVICE.Statistic->TEST0.End		();
 			SlotItem* ItemP = poolSI.create();
 			SlotItem& Item = *ItemP;
 			Item_P.y = y;
-			Item.normal = terrain_normal; // Save terrain normal here to feed the grass shader later.
+			// Save terrain normal here to feed the grass shader later.
+			for (int axis = 0; axis < 3; axis++)
+				Item.normal[axis] = s16(iFloor(clampr(terrain_normal[axis], -1.f, 1.f) * 32767.f + 0.5f));
 
 			// Angles and scale
 #ifndef		DBG_SWITCHOFF_RANDOMIZE
@@ -275,32 +278,34 @@ RDEVICE.Statistic->TEST0.End		();
 #endif
 			Item.scale *= ps_current_detail_height;
 			// X-Form BBox
-			Fmatrix mScale, mXform;
+			Fmatrix turn, mScale, mXform;
 			Fbox ItemBB;
 
 #ifndef		DBG_SWITCHOFF_RANDOMIZE
-			Item.mRotY.rotateY(r_yaw.randF(0, PI_MUL_2));
+			turn.rotateY(r_yaw.randF(0, PI_MUL_2));
 #else
-			Item.mRotY.rotateY				(0);
+			turn.rotateY				(0);
 #endif
 
 			// Terrain Alignment
 			if (ps_ssfx_terrain_grass_align > 0)
 			{
 				// Current matrix
-				Fmatrix CurrMatrix = Item.mRotY;
+				Fmatrix CurrMatrix = turn;
 
 				// Align to terrain
-				Item.mRotY.j.set(terrain_normal);
-				Fvector::generate_orthonormal_basis(Item.mRotY.j, Item.mRotY.i, Item.mRotY.k);
+				turn.j.set(terrain_normal);
+				Fvector::generate_orthonormal_basis(turn.j, turn.i, turn.k);
 
 				// Apply random rotation from old matrix
-				Item.mRotY.mulB_43(CurrMatrix);
+				turn.mulB_43(CurrMatrix);
 			}
 
-			Item.mRotY.translate_over(Item_P);
+			Item.turn.set(turn);
+			Item.position = Item_P;
+			turn.translate_over(Item_P);
 			mScale.scale(Item.scale, Item.scale, Item.scale);
-			mXform.mul_43(Item.mRotY, mScale);
+			mXform.mul_43(turn, mScale);
 			ItemBB.xform(Dobj->bv_bb, mXform);
 			Bounds.merge(ItemBB);
 
@@ -329,8 +334,8 @@ RDEVICE.Statistic->TEST0.End		();
 			Item.c_rgb.y = DS.r_qclr(DS.c_g, 15);
 			Item.c_rgb.z = DS.r_qclr(DS.c_b, 15);
 #endif
-			Item.c_hemi = DS.r_qclr(DS.c_hemi, 15);
-			Item.c_sun = DS.r_qclr(DS.c_dir, 15);
+			Item.c_hemi = u8(DS.c_hemi);
+			Item.c_sun = u8(DS.c_dir);
 
 			//? hack: RGB = hemi
 			//? Item.c_rgb.add					(ps_r__Detail_rainbow_hemi*Item.c_hemi);

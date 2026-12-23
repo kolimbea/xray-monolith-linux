@@ -16,6 +16,9 @@
 #include "xr_object.h"
 #endif
 
+// lightning for the realistic shader set: world direction from the viewer to the bolt, w: brightness, 0 without a flash
+Fvector4 g_xrn_flash = {0.f, 1.f, 0.f, 0.f};
+
 SThunderboltDesc::SThunderboltDesc() :
 	m_GradientTop(0),
 	m_GradientCenter(0)
@@ -278,6 +281,7 @@ void CEffect_Thunderbolt::OnFrame(shared_str id, float period, float duration)
 		undo_flash_value(environment.CurrentEnv->sun_dir, flash_sun_dir, base_sun_dir);
 	}
 	flash_applied = false;
+	g_xrn_flash.w = 0.f;
 
 	BOOL enabled = !!(id.size());
 	if (bEnabled != enabled)
@@ -301,6 +305,8 @@ void CEffect_Thunderbolt::OnFrame(shared_str id, float period, float duration)
 			clampr(float(color_get_G(uClr) / 255.f), 0.f, 1.f),
 			clampr(float(color_get_B(uClr) / 255.f), 0.f, 1.f)
 		);
+
+		g_xrn_flash.set(-current_direction.x, -current_direction.y, -current_direction.z, _max(fClr.x, _max(fClr.y, fClr.z)));
 
 		lightning_phase = 1.5f * (current_time / life_time);
 		clamp(lightning_phase, 0.f, 1.f);

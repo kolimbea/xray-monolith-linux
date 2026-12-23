@@ -81,16 +81,22 @@ bool occluded(float3 c, float r)
     float span = max((uv1.x - uv0.x) * hiz.x, (uv1.y - uv0.y) * hiz.y);
     int maxMip = int(hiz.z);
     int mip = clamp(int(ceil(log2(max(span, 1.0)))), 0, maxMip);
+    // texel k of a mip covers the pixels k << mip and up: scaling uv by the rounded-down mip size instead was up to
+    // half a texel off (1080 lines have no whole mip 4) and could miss the farther texel at the edge
+    int2 px0 = int2(floor(uv0 * hiz.xy)), px1 = int2(floor(uv1 * hiz.xy));
     int2 dims = max(int2(int(hiz.x) >> mip, int(hiz.y) >> mip), int2(1, 1));
-    int2 p0 = clamp(int2(floor(uv0 * float2(dims))), int2(0, 0), dims - 1);
-    int2 p1 = clamp(int2(floor(uv1 * float2(dims))), int2(0, 0), dims - 1);
+    int2 p0 = px0 >> mip;
+    int2 p1 = px1 >> mip;
     if ((p1.x - p0.x > 1 || p1.y - p0.y > 1) && mip < maxMip)
     {
         mip += 1;
         dims = max(int2(int(hiz.x) >> mip, int(hiz.y) >> mip), int2(1, 1));
-        p0 = clamp(int2(floor(uv0 * float2(dims))), int2(0, 0), dims - 1);
-        p1 = clamp(int2(floor(uv1 * float2(dims))), int2(0, 0), dims - 1);
+        p0 = px0 >> mip;
+        p1 = px1 >> mip;
     }
+    // the odd rest of the rows and columns that no texel of this mip covers: unknown, so visible
+    if (any(p1 >= dims))
+        return false;
     float farthest = 0.0;
     [loop] for (int y = p0.y; y <= p1.y; ++y)
         [loop] for (int x = p0.x; x <= p1.x; ++x)

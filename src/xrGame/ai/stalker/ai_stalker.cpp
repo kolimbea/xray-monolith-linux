@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#include "../../../xrEngine/xrn_breath.h"
 #include "ai_stalker.h"
 #include "../ai_monsters_misc.h"
 #include "../../Weapon.h"
@@ -1085,6 +1086,13 @@ void CAI_Stalker::UpdateCL()
 				{
 					if (weapon_shot_effector().IsActive())
 						weapon_shot_effector().Update();
+				}
+
+				if (eye_matrix.c.distance_to_sqr(Device.vCameraPosition) < _sqr(20.f))
+				{
+					Fvector mouth;
+					mouth.mad(eye_matrix.c, eye_matrix.k, .1f).mad(eye_matrix.j, -.08f);
+					xrn_breathe(ID(), mouth, eye_matrix.k);
 				}
 			}
 #ifdef DEBUG

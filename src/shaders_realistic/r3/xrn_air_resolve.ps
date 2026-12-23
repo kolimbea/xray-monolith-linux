@@ -1,0 +1,73 @@
+// xrn_air_resolve.ps: X-Ray Native Realistic: what the air before each surface scatters and hides (see xrn_air.h), and
+// breath in the cold.
+#define XRN_COMBINE
+#include "common.h"
+#include "lmodel.h"
+#include "xrn_light.h"
+#include "xrn_overcast.h"
+#include "xrn_fog.h"
+#include "xrn_air.h"
+#include "xrn_air_scatter.h"
+
+uniform float4 xrn_cloud_move; // w: 1 our own sky is drawn
+uniform float4 xrn_air_sun_on; // x: 0 no sun in this frame
+Texture2D s_xrn_volume;
+Texture2D s_xrn_lamps_volume;
+
+struct xrn_air_resolved
+{
+	float4 air : SV_Target0;
+	float4 lamps : SV_Target1;
+};
+
+uniform float4 xrn_puffs;             // x: how many
+uniform float4 xrn_puff[16];          // view space, w: 1 / radius
+uniform float4 xrn_puff_density[16];  // x: extinction in the middle, per metre
+
+// breath in cold air: how much light goes through the puffs before the surface
+float xrn_breath(float3 ray, float dist)
+{
+	float depth = 0.0f;
+	[loop] for (int i = 0; i < int(xrn_puffs.x); ++i)
+	{
+		float4 S = xrn_puff[i];
+		float b = dot(S.xyz, ray);
+		float d2 = (dot(S.xyz, S.xyz) - b * b) * S.w * S.w;
+		// a Gaussian ball: the integral along the ray, cut off at the eye and at the surface
+		float2 ends = float2(-b, dist - b) * S.w;
+		ends = 0.5f + 0.5f * tanh(1.2f * ends);
+		depth += xrn_puff_density[i].x * exp(-d2) * 1.772f / S.w * (ends.y - ends.x);
+	}
+	return exp(-depth);
+}
+
+xrn_air_resolved main(p_screen I)
+{
+	float2 pix = floor(I.tc0.xy * screen_res.xy);
+	float z = s_position.Load(int3(pix, 0)).z;
+	bool sky = z <= 0.001f;
+	float3 ray = xrn_air_pos(pix + 0.5f, 1.0f);
+	float len = length(ray);
+	ray /= len;
+	float dist = sky ? XRN_AIR_SKY : z * len;
+	xrn_air_resolved o;
+	o.lamps = float4(xrn_vol_before(s_xrn_lamps_volume, I.tc0.xy, dist), 0.0f);
+	float2 air = xrn_vol_before(s_xrn_volume, I.tc0.xy, dist).xy;
+	// Beyond the grid all is lit. A painted day sky has its own haze; before our own (xrn_cloud_move.w) and at night the haze
+	// goes on up to where it thins out, or things far away would shine brighter than the sky right behind them.
+	float3 ray_w = mul((float3x3)m_inv_V, ray);
+	bool bare = xrn_cloud_move.w > 0.0f || xrn_overcast.y > 0.5f;
+	[flatten] if (sky && bare)
+		dist = min(XRN_AIR_SKY, 2.0f * XRN_FOG_HALF / max(ray_w.y, 0.01f));
+	[branch] if ((!sky || bare) && dist > XRN_VOL_FAR && xrn_air_sun_on.x > 0.0f)
+	{
+		float eye_y = mul(m_inv_V, float4(0.0f, 0.0f, 0.0f, 1.0f)).y;
+		float fog = xrn_fog_transmittance(XRN_VOL_FAR, eye_y + ray_w.y * XRN_VOL_FAR) - xrn_fog_transmittance(dist, eye_y + ray_w.y * dist);
+		air.r += (1.0f - air.g) * max(fog, 0.0f) * XRN_AIR_FOG_SUN * lerp(1.0f, XRN_AIR_FOG_MOON, xrn_overcast.y)
+		         * xrn_air_phase(dot(ray_w, -normalize(L_sun_dir_w)));
+	}
+	[branch] if (xrn_puffs.x > 0.0f)
+		air.g = 1.0f - (1.0f - air.g) * xrn_breath(ray, dist);
+	o.air = float4(air, 0.0f, sky ? XRN_AIR_SKY : z);
+	return o;
+}

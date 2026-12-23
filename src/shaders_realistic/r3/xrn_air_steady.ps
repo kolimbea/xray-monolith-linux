@@ -1,0 +1,48 @@
+// xrn_air_steady.ps: X-Ray Native Realistic: the cells of the air steady over the frames (see xrn_air.h): each looks up
+// where its middle was in the last frame.
+#include "common.h"
+#include "xrn_air.h"
+
+float4x4 m_previous; // this frame's view space -> last frame's clip space
+Texture2D s_xrn_air_raw;
+Texture2D s_xrn_air_history;
+Texture2D s_xrn_lamps_raw;
+Texture2D s_xrn_lamps_history;
+
+#define XRN_AIR_HISTORY 0.95f   // sun and mist
+#define XRN_LAMPS_HISTORY 0.9f // a torch must not drag its beam behind
+
+struct xrn_steady
+{
+	float2 air : SV_Target0;
+	float4 lamps : SV_Target1;
+};
+
+xrn_steady main(p_screen I)
+{
+	float2 cell;
+	int slice;
+	xrn_vol_cell(I.hpos.xy, cell, slice);
+	xrn_steady now;
+	now.air = s_xrn_air_raw.Load(int3(I.hpos.xy, 0)).xy;
+	now.lamps = s_xrn_lamps_raw.Load(int3(I.hpos.xy, 0));
+	float3 P = normalize(xrn_vol_ray(cell)) * xrn_vol_distance(slice + 0.5f);
+	float4 q = mul(m_previous, float4(P, 1.0f));
+	[branch] if (q.w <= 0.01f)
+		return now;
+	float2 uv = float2(q.x, -q.y) / q.w * 0.5f + 0.5f;
+	[branch] if (any(uv <= 0.0f) || any(uv >= 1.0f))
+		return now;
+	float before = xrn_vol_slice(q.w * length(xrn_vol_ray(uv * XRN_VOL_SIZE))) - 0.5f;
+	before = clamp(before, 0.0f, XRN_VOL_SLICES - 1.0f);
+	float i = min(floor(before), XRN_VOL_SLICES - 2.0f);
+	float2 air = lerp(xrn_vol_fetch(s_xrn_air_history, uv, i), xrn_vol_fetch(s_xrn_air_history, uv, i + 1.0f), before - i).xy;
+	float4 lamps = lerp(xrn_vol_fetch(s_xrn_lamps_history, uv, i), xrn_vol_fetch(s_xrn_lamps_history, uv, i + 1.0f), before - i);
+	// what a cell holds grows with its length: the same air in the last frame's cell
+	float len = xrn_vol_distance(slice + 1.0f) - xrn_vol_distance(slice);
+	float len_was = xrn_vol_distance(before + 1.0f) - xrn_vol_distance(before);
+	float longer = min(len / len_was, 2.0f);
+	now.air = lerp(now.air, air * longer, XRN_AIR_HISTORY);
+	now.lamps = lerp(now.lamps, lamps * longer, XRN_LAMPS_HISTORY);
+	return now;
+}

@@ -1,0 +1,61 @@
+// ssfx_sss_ext.ps: X-Ray Native Realistic: contact shadows of the eight nearest lamps, four at a time (xrn_contact.h).
+// Every other pixel, as ssfx_sss.ps: ssfx_sss_ext_combine.ps keeps half the width of it anyway.
+#include "common.h"
+#include "xrn_contact.h"
+
+uniform float4 ssfx_sss; // the player's settings: y length
+float4 lights_data[8];   // xyz: where the lamp is, from the eye, w: 0 near .. 1 too far, all zero: none
+int id_offset;           // 0: the first four, 1: the others
+uniform float4 xrn_chess;      // x: 1 half of the pixels, y: which half
+uniform float4 xrn_lamp_range; // how far each of these four shines, m
+float4x4 m_previous;
+Texture2D sss_image; // last frame's
+Texture2D s_prev_pos;
+
+#ifndef SSFX_SSS_OMNI_QUALITY
+#define SSFX_SSS_OMNI_QUALITY 4
+#endif
+
+float4 main(p_screen I) : SV_Target
+{
+	float2 pix = I.hpos.xy;
+	[branch] if (xrn_chess.x > 0.5f)
+		pix.x = floor(pix.x) * 2.0f + float((int(pix.y) + int(xrn_chess.y)) & 1) + 0.5f;
+	float4 pos = XRN_LOAD(s_position, pix);
+	[branch] if (pos.z <= 0.001f)
+		return 1.0f;
+	float4 motion = s_motion_vectors.Load(int3(pix, 0));
+	float3 P = xrn_view_pos(pix, pos.z);
+	float3 N = gbuf_unpack_normal(pos.xy);
+	float shift = xrn_trace_noise(pix);
+	bool weapon = motion.z > 0.95f;
+
+	float4 lit = 1.0f;
+	[loop] for (int i = 0; i < 4; ++i)
+	{
+		float4 lamp = lights_data[i + 4 * id_offset];
+		[branch] if (dot(lamp.xyz, lamp.xyz) > 0.0f && lamp.w < 1.0f)
+		{
+			float3 to = lamp.xyz - P;
+			float dist = length(to);
+			[branch] if (xrn_chess.x > 0.5f && dist > xrn_lamp_range[i])
+				continue; // no light of it here
+			float reach = min((weapon ? 0.05f : 0.2f + 0.02f * P.z) * ssfx_sss.y, dist * 0.7f);
+			// light that only grazes a ceiling by the lamp would shade every plank of it
+			float sure = (1.0f - lamp.w) * smoothstep(0.05f, 0.3f, dot(N, to) / dist) * smoothstep(0.3f, 1.0f, dist);
+			lit[i] = lerp(1.0f, xrn_contact(P, N, to / dist, reach, max(int(SSFX_SSS_OMNI_QUALITY * 2 * xrn_frame.y), 4), shift, motion.z), sure);
+		}
+	}
+
+	float4 clip = mul(m_previous, float4(P, 1.0f));
+	float2 prev = xrn_uv_before(pix * screen_res.zw, motion.xy, clip);
+	[branch] if (!weapon && all(prev > 0.0f) && all(prev < 1.0f))
+	{
+		float z = clip.w;
+		// half the pixels lie in the left half of the picture
+		float2 at = xrn_chess.x > 0.5f ? float2(min(prev.x * 0.5f, 0.5f - screen_res.z), prev.y) : prev;
+		float was = s_prev_pos.SampleLevel(smp_nofilter, prev, 0).z;
+		lit = lerp(lit, sss_image.SampleLevel(smp_rtlinear, at, 0), 0.85f * step(abs(was - z), 0.02f * z + 0.02f));
+	}
+	return lit;
+}

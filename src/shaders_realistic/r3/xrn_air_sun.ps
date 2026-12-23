@@ -1,0 +1,50 @@
+// xrn_air_sun.ps: X-Ray Native Realistic: what each cell of the air holds and the sunlight it scatters (see xrn_air.h).
+#define XRN_COMBINE
+#include "common.h"
+#include "lmodel.h"
+#include "xrn_shadow.h"
+#include "xrn_light.h"
+#include "xrn_overcast.h"
+#include "xrn_fog.h"
+#include "xrn_air.h"
+#include "xrn_mist.h"
+
+#include "xrn_air_scatter.h"
+#include "xrn_noise.h"
+
+uniform float4 xrn_air_sun_on; // x: 0 no sun in this frame, only the mist counts
+
+float4 main(p_screen I) : SV_Target
+{
+	float2 cell;
+	int slice;
+	xrn_vol_cell(I.hpos.xy, cell, slice);
+	float3 ray = normalize(xrn_vol_ray(cell));
+	float from = xrn_vol_distance(slice), to = xrn_vol_distance(slice + 1.0f);
+	float2 noise = xrn_noise2(cell + slice * float2(7.0f, 13.0f));
+	float t = lerp(from, to, noise.x);
+	float3 ray_w = mul((float3x3)m_inv_V, ray);
+	float3 eye_w = mul(m_inv_V, float4(0.0f, 0.0f, 0.0f, 1.0f)).xyz;
+
+	float lit = xrn_air_sun_on.x;
+	[branch] if (lit > 0.0f)
+	{
+		// four looks all over the cell: with one, a beam between moving leaves would be there in one frame and gone in the next
+		float sum = 0.0f;
+		[unroll] for (int i = 0; i < 4; ++i)
+		{
+			float3 r = frac(float3(noise, noise.x * 5.0f + noise.y) + (i + 1) * float3(0.25f, 0.7548777f, 0.5698403f));
+			float4 S = mul(m_shadow, float4(normalize(xrn_vol_ray(cell + r.yz - 0.5f)) * lerp(from, to, r.x), 1.0f));
+			S.xyz /= S.w;
+			sum += all(S.xy > 0.0f) && all(S.xy < 1.0f) ? s_smap.SampleCmpLevelZero(smp_smap, S.xy, S.z).x : 1.0f;
+		}
+		lit *= sum * 0.25f;
+	}
+	float fog = lit * max(xrn_fog_transmittance(from, eye_w.y + ray_w.y * from) - xrn_fog_transmittance(to, eye_w.y + ray_w.y * to), 0.0f);
+	float hidden = xrn_air_weather.y > 0.0f ? 1.0f - exp(-xrn_mist(eye_w + ray_w * t) * (to - from)) : 0.0f;
+	float phase = xrn_air_phase(dot(ray_w, -normalize(L_sun_dir_w)));
+	// in mist light is scattered many times over and comes from everywhere
+	float beams = phase * (XRN_AIR_FOG_SUN * lerp(1.0f, XRN_AIR_FOG_MOON, xrn_overcast.y) * fog + XRN_AIR_DUST_SUN * xrn_air_weather.x * lit * (to - from))
+	              + XRN_AIR_DUST_SUN * (0.5f + 0.5f * phase) * lit * hidden;
+	return float4(beams, hidden, 0.0f, 0.0f);
+}

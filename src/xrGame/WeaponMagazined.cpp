@@ -299,30 +299,13 @@ void CWeaponMagazined::Reload()
 	TryReload();
 }
 
-void CWeaponMagazined::RestoreShotgunAmmo(CSE_Abstract* DC)
-{
-	const auto* shotgun = smart_cast<CSE_ALifeItemWeaponShotGun*>(DC);
-	if (!shotgun || shotgun->m_AmmoIDs.size() != m_magazine.size())
-		return;
-
-	for (u32 i = 0; i < m_magazine.size(); ++i)
-	{
-		const u8 id = shotgun->m_AmmoIDs[i];
-		if (id == m_magazine[i].m_LocalAmmoType || id >= m_ammoTypes.size() || !m_ammoTypes[id].c_str())
-			continue;
-		m_magazine[i].Load(m_ammoTypes[id].c_str(), id, m_APk);
-	}
-}
-
 bool CWeaponMagazined::TryStartShotgunUnjam()
 {
 	if (!IsMisfire() || !HudAnimationExist("anm_reload_misfire"))
 		return false;
 
 	CWeapon::Reload();
-	// Weapon events carry m_sub_state, so keep the unjam flag local.
-	m_shotgunUnjam = true;
-	m_sub_state = eSubstateReloadBegin;
+	m_sub_state = eSubstateReloadUnjam;
 	SwitchState(eReload);
 	return true;
 }
@@ -620,8 +603,8 @@ void CWeaponMagazined::ReloadMagazine()
 
 void CWeaponMagazined::OnStateSwitch(u32 S, u32 oldState)
 {
-	if (S != eReload)
-		m_shotgunUnjam = false;
+	if (S != eReload && m_sub_state == eSubstateReloadUnjam)
+		m_sub_state = eSubstateReloadBegin;
 
 	HUD_VisualBulletUpdate();
 	inherited::OnStateSwitch(S, oldState);
@@ -1006,10 +989,10 @@ void CWeaponMagazined::OnAnimationEnd(u32 state)
 	{
 	case eReload:
         {
-			if (m_shotgunUnjam)
+			if (m_sub_state == eSubstateReloadUnjam)
 			{
 				bMisfire = false;
-				m_shotgunUnjam = false;
+				m_sub_state = eSubstateReloadBegin;
 				SwitchState(eIdle);
 				break;
 			}
@@ -1173,7 +1156,7 @@ void CWeaponMagazined::switch2_Reload()
 {
 	CWeapon::FireEnd();
 
-	if (m_shotgunUnjam)
+	if (m_sub_state == eSubstateReloadUnjam)
 	{
 		m_needReload = false;
 		SetPending(TRUE);
@@ -1819,7 +1802,7 @@ void CWeaponMagazined::PlayAnimShoot()
 void CWeaponMagazined::OnMotionMark(u32 state, const motion_marks& M, float mark_start, float mark_end)
 {
 	inherited::OnMotionMark(state, M, mark_start, mark_end);
-	if (state == eReload && m_shotgunUnjam)
+	if (state == eReload && m_sub_state == eSubstateReloadUnjam)
 	{
 		if (xr_strcmp(M.name.c_str(), "clear_jam") == 0)
 			bMisfire = false;

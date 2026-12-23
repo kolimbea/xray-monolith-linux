@@ -37,6 +37,7 @@ namespace xrvk
         VkInstance g_instance = VK_NULL_HANDLE;
         VkDebugUtilsMessengerEXT g_messenger = VK_NULL_HANDLE;
         bool g_validation = false;
+        bool half_precision_shaders = false;
         std::vector<VkPhysicalDevice> g_phys;
 
         VKAPI_ATTR VkBool32 VKAPI_CALL on_debug(VkDebugUtilsMessageSeverityFlagBitsEXT severity, VkDebugUtilsMessageTypeFlagsEXT,
@@ -394,6 +395,8 @@ namespace xrvk
         base.occlusionQueryPrecise = b.occlusionQueryPrecise;
         base.fragmentStoresAndAtomics = b.fragmentStoresAndAtomics;
         base.shaderImageGatherExtended = b.shaderImageGatherExtended;
+        base.shaderInt16 = b.shaderInt16;
+        half_precision_shaders = b.shaderInt16 && f12.shaderFloat16;
         base.sampleRateShading = b.sampleRateShading;
         base.alphaToOne = b.alphaToOne;
         // UAVs are declared without a format (vkShader.cpp D3DCompile); Vulkan 1.3 allows that per format
@@ -1197,4 +1200,5 @@ namespace xrvk
             g_phys.clear();
         }
     }
+bool half_precision() { return half_precision_shaders; }
 } // namespace xrvk

@@ -88,15 +88,21 @@ dxRender_Visual* CModelPool::Instance_Create(u32 type)
 	return V;
 }
 
-dxRender_Visual* CModelPool::Instance_Duplicate(dxRender_Visual* V)
+dxRender_Visual* CModelPool::Instance_Copy(dxRender_Visual* V)
 {
 	R_ASSERT(V);
 	dxRender_Visual* N = Instance_Create(V->Type);
 	N->Copy(V);
 	N->Spawn();
+	return N;
+}
+
+dxRender_Visual* CModelPool::Instance_Duplicate(dxRender_Visual* V)
+{
+	dxRender_Visual* N = Instance_Copy(V);
 	{
 		// inc ref counter
-		xrSRWLockGuard g(ModelsLock, true);
+		xrSRWLockGuard g(ModelsLock);
 		auto it = std::lower_bound(Models.begin(), Models.end(), V, std::less<>{});
 		if (it != Models.end() && it->model == V)
 		{
@@ -175,35 +181,41 @@ dxRender_Visual* CModelPool::Instance_Load(LPCSTR name, IReader* data, BOOL allo
 
 dxRender_Visual* CModelPool::Instance_Register(LPCSTR N, dxRender_Visual* V)
 {
-	// Registration
+	// Registration. The model comes back counted once: for the instance the caller makes of it
 	shared_str S(N);
-	xrSRWLockGuard g(ModelsLock);
-
-	// Double-check for duplicate model
-	for (auto& M : Models)
+	dxRender_Visual* existing = nullptr;
 	{
-		if (M.name == S)
+		xrSRWLockGuard g(ModelsLock);
+
+		// Double-check for duplicate model
+		for (auto& M : Models)
 		{
-			// Increment the reference count
-			M.refs++;
+			if (M.name == S)
+			{
+				M.refs++;
+				existing = M.model;
+				break;
+			}
+		}
 
-			// Destroy the redundant one we just loaded
-			V->Release();
-			xr_delete(V);
+		if (!existing)
+		{
+			ModelDef M;
+			M.name = S;
+			M.model = V;
+			M.refs = 1;
 
-			// Return the existing model
-			return M.model;
+			auto it = std::lower_bound(Models.begin(), Models.end(), V, std::less<>{});
+			Models.insert(it, std::move(M));
 		}
 	}
+	if (!existing)
+		return V;
 
-	ModelDef M;
-	M.name = S;
-	M.model = V;
-
-	auto it = std::lower_bound(Models.begin(), Models.end(), V, std::less<>{});
-	Models.insert(it, std::move(M));
-
-	return V;
+	// another thread has loaded the same model meanwhile: ours goes, outside the lock
+	V->Release();
+	xr_delete(V);
+	return existing;
 }
 
 
@@ -255,17 +267,19 @@ CModelPool::~CModelPool()
 	xr_delete(g_pMotionsContainer);
 }
 
-dxRender_Visual* CModelPool::Instance_Find(LPCSTR N)
+dxRender_Visual* CModelPool::Instance_Find(LPCSTR N, bool add_ref)
 {
 	shared_str S(N);
 	dxRender_Visual* Model = 0;
-	xrSRWLockGuard g(ModelsLock, true);
+	xrSRWLockGuard g(ModelsLock, !add_ref);
 
 	for (auto& M : Models)
 	{
 		if (S == M.name)
 		{
 			Model = M.model;
+			if (add_ref)
+				M.refs++;
 			break;
 		}
 	}
@@ -303,8 +317,8 @@ dxRender_Visual* CModelPool::Create(const char* name, IReader* data, bool assert
 	}
 	else
 	{
-		// 1. Search for already loaded model (reference, base model)
-		dxRender_Visual* Base = Instance_Find(low_name);
+		// 1. Search for already loaded model (reference, base model); found or loaded, it is counted already
+		dxRender_Visual* Base = Instance_Find(low_name, true);
 
 		if (0 == Base)
 		{
@@ -323,7 +337,7 @@ dxRender_Visual* CModelPool::Create(const char* name, IReader* data, bool assert
 #endif
 		}
 		// 3. If found - return (cloned) reference
-		dxRender_Visual* Model = Instance_Duplicate(Base);
+		dxRender_Visual* Model = Instance_Copy(Base);
 		{
 			xrCriticalSectionGuard pool_guard(&PoolLock);
 			Registry.insert(mk_pair(Model, low_name));
@@ -340,8 +354,9 @@ dxRender_Visual* CModelPool::CreateChild(LPCSTR name, IReader* data)
 	strlwr(low_name);
 	if (strext(low_name)) *strext(low_name) = 0;
 
-	// 1. Search for already loaded model
-	dxRender_Visual* Base = Instance_Find(low_name);
+	// 1. Search for already loaded model. Not for a part of a model being loaded: that model deletes its parts, so it must
+	// not get the shared one (its LOD can be loaded as a model of its own)
+	dxRender_Visual* Base = t_allow_children_duplicate ? Instance_Find(low_name) : nullptr;
 	//.	if (0==Base) Base	 	= Instance_Load(name,data,FALSE);
 	if (0 == Base)
 	{

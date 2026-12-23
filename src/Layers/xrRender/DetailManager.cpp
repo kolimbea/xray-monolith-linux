@@ -7,8 +7,10 @@
 
 #include "DetailManager.h"
 #include "cl_intersect.h"
+#include "ab_select.h"
 
 #include "../../xrCore/profiler.h"
+float grass_shadow_cascades(); // xrRender_console.cpp
 
 #ifdef _EDITOR
 #	include "ESceneClassList.h"
@@ -333,9 +335,25 @@ void CDetailManager::UpdateVisibleM()
 	// Initialize 'vis' and 'cache'
 	// Collect objects for rendering
 	RDEVICE.Statistic->RenderDUMP_DT_VIS.Begin();
-	for (u32 _mz = 0; _mz < dm_cache1_line; _mz++)
+	// from the eye, which stands in the middle of the cache, outwards: near blades hide far ones from the pixel shader
+	static xr_vector<std::pair<u32, u32>> order[2]; // 0: row by row, for the A/B
+	if (order[0].size() != size_t(dm_cache1_line) * dm_cache1_line)
 	{
-		for (u32 _mx = 0; _mx < dm_cache1_line; _mx++)
+		order[0].clear();
+		for (u32 z = 0; z < dm_cache1_line; z++)
+			for (u32 x = 0; x < dm_cache1_line; x++)
+				order[0].emplace_back(z, x);
+		order[1] = order[0];
+		const auto away = [](const std::pair<u32, u32>& c)
+		{
+			const int z = 2 * int(c.first) + 1 - int(dm_cache1_line), x = 2 * int(c.second) + 1 - int(dm_cache1_line);
+			return z * z + x * x;
+		};
+		std::stable_sort(order[1].begin(), order[1].end(), [&](const auto& a, const auto& b) { return away(a) < away(b); });
+	}
+	const bool near_first = !xrvk::ab_old_path("grass_near");
+	{
+		for (const auto& [_mz, _mx] : order[near_first])
 		{
 			CacheSlot1& MS = cache_level1[_mz][_mx];
 			if (MS.empty)
@@ -352,8 +370,13 @@ void CDetailManager::UpdateVisibleM()
 
 			u32 dwCC = dm_cache1_count * dm_cache1_count;
 
-			for (u32 _i = 0; _i < dwCC; _i++)
+			// the same inside a cell: from the corner that faces the eye
+			const u32 flip = near_first ? (_mz * 2 < dm_cache1_line ? dm_cache1_count * (dm_cache1_count - 1) : 0) |
+				(_mx * 2 < dm_cache1_line ? dm_cache1_count - 1 : 0) : 0;
+
+			for (u32 _n = 0; _n < dwCC; _n++)
 			{
+				const u32 _i = _n ^ flip;
 				Slot* PS = *MS.slots[_i];
 				Slot& S = *PS;
 
@@ -361,7 +384,7 @@ void CDetailManager::UpdateVisibleM()
 				//					_mm_prefetch( (char *) *MS.slots[ _i + 1 ]  , _MM_HINT_T1 );
 
 				// if slot empty - continue
-				if (S.empty)
+				if (S.empty || S.type == stPending)
 				{
 					continue;
 				}
@@ -425,7 +448,6 @@ void CDetailManager::UpdateVisibleM()
 							float ssa = psDeviceFlags2.test(rsNoScale) ? scale : scale * scale * Rq_drcp;
 							if (ssa < r_ssaDISCARD)
 							{
-								Item.alpha_target = 0;
 								continue;
 							}
 
@@ -449,7 +471,6 @@ void CDetailManager::UpdateVisibleM()
                                 // If the object's hash value is higher than its survival chance, cull it
                                 if (val > _powf(survival_chance, ps_r__ssaDISCARD_exp))
                                 {
-                                    Item.alpha_target = 0;
                                     continue;
                                 }
                             }
@@ -457,41 +478,38 @@ void CDetailManager::UpdateVisibleM()
 							u32 vis_id = 0;
 							if (ssa > r_ssaCHEAP) vis_id = Item.vis_ID;
 
-							Fmatrix& M = Item.mRotY_calculated;
-							M = Item.mRotY;
-							M._11*=scale; M._21*=scale; M._31*=scale;
-							M._12*=scale; M._22*=scale; M._32*=scale;
-							M._13*=scale; M._23*=scale; M._33*=scale;
-
-							sp.r_items[vis_id].push_back(*siIT);
-							
 							if (S.hidden)
 							{
 								Item.alpha = 0;
 								S.hidden = false;
 							}
-							Item.alpha_target = 1;
-							Item.distance = dist_sq;
-							Item.position = S.vis.sphere.P;
+
+							Fvector i, j, k;
+							Item.turn.get(i, j, k);
+							const Fvector& at = Item.position;
+							const float sun = Item.c_sun / 15.f, to_unit = 1.f / 32767.f;
+							Blade& b = sp.r_items[vis_id].emplace_back();
+							b.row[0].set(i.x * scale, j.x * scale, k.x * scale, at.x);
+							b.row[1].set(i.y * scale, j.y * scale, k.y * scale, at.y);
+							b.row[2].set(i.z * scale, j.z * scale, k.z * scale, at.z);
+							b.light.set(sun, sun, sun, Item.c_hemi / 15.f);
+							b.ex.set(Item.normal[0] * to_unit, Item.normal[1] * to_unit, Item.normal[2] * to_unit, Item.alpha);
+							b.alpha_target = 1;
+							b.angles_scale = -1;
+							b.item = &Item;
 							//2							visible[vis_id][sp.id].push_back(&Item);
 						}
 					}
 				}
+				const float cell_distance = EYE.distance_to_sqr(S.vis.sphere.P);
 				for (int sp_id = 0; sp_id < dm_obj_in_slot; sp_id++)
 				{
 					SlotPart& sp = S.G[sp_id];
 					if (sp.id == DetailSlot::ID_Empty) continue;
-					if (!sp.r_items[0].empty())
+					for (int wave = 0; wave < 3; wave++)
 					{
-						m_visibles[0][sp.id].push_back(&sp.r_items[0]);
-					}
-					if (!sp.r_items[1].empty())
-					{
-						m_visibles[1][sp.id].push_back(&sp.r_items[1]);
-					}
-					if (!sp.r_items[2].empty())
-					{
-						m_visibles[2][sp.id].push_back(&sp.r_items[2]);
+						if (!sp.r_items[wave].empty())
+							m_visibles[wave][sp.id].push_back({&sp.r_items[wave], S.vis.sphere.P, S.vis.sphere.R, cell_distance});
 					}
 				}
 			}
@@ -574,7 +592,7 @@ void CDetailManager::details_clear()
 	// Disable fade, next render will be scene
 	fade_distance = 99999;
 
-	if (ps_ssfx_grass_shadows.x <= 0)
+	if (grass_shadow_cascades() <= 0)
 		return;
 
 	for (u32 x = 0; x < 3; x++)
@@ -584,7 +602,7 @@ void CDetailManager::details_clear()
 		for (u32 O = 0; O < objects.size(); O++)
 		{
 			CDetail& Object = *objects[O];
-			xr_vector<SlotItemVec*>& vis = list[O];
+			xr_vector<VisibleCell>& vis = list[O];
 			if (!vis.empty())
 			{
 				vis.clear_not_free();

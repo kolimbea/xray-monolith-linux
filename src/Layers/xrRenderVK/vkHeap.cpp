@@ -12,6 +12,7 @@ namespace xrvk
         constexpr VkDeviceSize kPageSize = 32ull << 20;
         constexpr VkDeviceSize kLinearPageSize = 8ull << 20;
         constexpr VkDeviceSize kLinearMax = 256ull << 10; // larger slices use the virtual blocks
+        constexpr uint64_t kIdleSubmits = 3000; // a page unused for so many submits goes, about ten seconds of play
     }
 
     bool HostHeap::create_buffer(VkDeviceSize size, VkBuffer &buffer, VmaAllocation &alloc, uint8_t *&ptr)
@@ -66,8 +67,37 @@ namespace xrvk
             m_total -= size;
             return false;
         }
+        for (Page &old : m_pages)
+            if (!old.buffer)
+            {
+                old = p;
+                return true;
+            }
         m_pages.push_back(p);
         return true;
+    }
+
+    // At most one page per call, so no frame pays for many.
+    void HostHeap::trim(uint64_t completed)
+    {
+        auto idle = [completed](const auto &p) { return p.buffer && !p.live && completed > p.idle + kIdleSubmits; };
+        for (Page &p : m_pages)
+            if (idle(p))
+            {
+                vmaDestroyVirtualBlock(p.block);
+                vmaDestroyBuffer(m_vma, p.buffer, p.alloc);
+                m_total -= p.size;
+                p = Page{};
+                return;
+            }
+        for (uint32_t i = 0; i < m_linear.size(); ++i)
+            if (i != m_current && idle(m_linear[i]))
+            {
+                vmaDestroyBuffer(m_vma, m_linear[i].buffer, m_linear[i].alloc);
+                m_total -= kLinearPageSize;
+                m_linear[i] = Linear{};
+                return;
+            }
     }
 
     Slice HostHeap::alloc_linear(VkDeviceSize size, VkDeviceSize align)
@@ -78,12 +108,13 @@ namespace xrvk
         };
         if (m_linear.empty() || !fits(m_linear[m_current]))
         {
-            // the next page all of whose slices the GPU is done with, in round-robin order
-            uint32_t next = UINT32_MAX;
-            for (uint32_t k = 1; k <= m_linear.size() && next == UINT32_MAX; ++k)
+            // the first page all of whose slices the GPU is done with: the ones behind it stay idle and go (trim)
+            uint32_t next = UINT32_MAX, empty = UINT32_MAX;
+            for (uint32_t i = 0; i < m_linear.size() && next == UINT32_MAX; ++i)
             {
-                const uint32_t i = (m_current + k) % m_linear.size();
-                if (m_linear[i].live == 0)
+                if (!m_linear[i].buffer)
+                    empty = i;
+                else if (m_linear[i].live == 0)
                     next = i;
             }
             if (next == UINT32_MAX)
@@ -91,8 +122,13 @@ namespace xrvk
                 Linear l;
                 if (!create_buffer(kLinearPageSize, l.buffer, l.alloc, l.ptr))
                     fail("vk: out of host-visible memory (%llu MB in use)", (unsigned long long)(m_total >> 20));
-                m_linear.push_back(l);
-                next = uint32_t(m_linear.size() - 1);
+                if (empty == UINT32_MAX)
+                {
+                    empty = uint32_t(m_linear.size());
+                    m_linear.emplace_back();
+                }
+                m_linear[empty] = l;
+                next = empty;
             }
             m_current = next;
             m_linear[m_current].head = 0;
@@ -126,12 +162,13 @@ namespace xrvk
             for (uint32_t i = 0; i < m_pages.size(); ++i)
             {
                 Slice s;
-                if (vmaVirtualAllocate(m_pages[i].block, &ci, &s.va, &s.offset) == VK_SUCCESS)
+                if (m_pages[i].buffer && vmaVirtualAllocate(m_pages[i].block, &ci, &s.va, &s.offset) == VK_SUCCESS)
                 {
                     s.buffer = m_pages[i].buffer;
                     s.size = size;
                     s.ptr = m_pages[i].ptr + s.offset;
                     s.page = i;
+                    ++m_pages[i].live;
                     return s;
                 }
             }
@@ -157,11 +194,19 @@ namespace xrvk
         {
             const Slice &s = m_released.front().second;
             if (s.va)
+            {
                 vmaVirtualFree(m_pages[s.page].block, s.va);
+                --m_pages[s.page].live;
+                m_pages[s.page].idle = completed;
+            }
             else
+            {
                 --m_linear[s.page].live;
+                m_linear[s.page].idle = completed;
+            }
             m_released.pop_front();
         }
+        trim(completed);
     }
 
     void HostHeap::destroy(VmaAllocator vma)
@@ -169,6 +214,8 @@ namespace xrvk
         std::lock_guard<std::mutex> g(m_lock);
         for (Page &p : m_pages)
         {
+            if (!p.buffer)
+                continue;
             vmaClearVirtualBlock(p.block);
             vmaDestroyVirtualBlock(p.block);
             vmaDestroyBuffer(vma, p.buffer, p.alloc);

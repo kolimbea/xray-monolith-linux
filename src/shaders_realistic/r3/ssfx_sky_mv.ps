@@ -1,0 +1,13 @@
+// ssfx_sky_mv.ps: X-Ray Native Realistic: how far a point of the sky has moved on the screen since the last frame
+struct xrn_sky_motion
+{
+	float4 now : TEXCOORD0;
+	float4 before : TEXCOORD1;
+	float4 hpos : SV_Position;
+};
+
+float4 main(xrn_sky_motion I) : SV_Target2
+{
+	float2 d = I.now.xy / I.now.w - I.before.xy / I.before.w;
+	return float4(d.x * 0.5f, -d.y * 0.5f, 0.0f, 0.0f); // as xrn_velocity (xrn_gbuffer.h)
+}

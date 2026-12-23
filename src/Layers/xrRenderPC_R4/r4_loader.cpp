@@ -113,8 +113,11 @@ void CRender::level_Load(IReader* fs)
 	b_loaded = TRUE;
 }
 
+void xrn_probes_stop(); // r4_rendertarget_xrn_probes.cpp
+
 void CRender::level_Unload()
 {
+	xrn_probes_stop();
 	if (0 == g_pGameLevel) return;
 	if (!b_loaded) return;
 

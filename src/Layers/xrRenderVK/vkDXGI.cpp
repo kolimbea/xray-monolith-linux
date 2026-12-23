@@ -855,6 +855,16 @@ namespace xrvk
         return g_gpu_headroom.load(std::memory_order_relaxed);
     }
 
+    // The opposite question, for work that trades CPU time for GPU time (r__near_first): the GPU is what the frame waits
+    // for, or soon will. Its own band, on over 80% busy and off under 70%. The bar sits at 82-88%: there the sorting takes
+    // 0.3-1.3 ms off the gbuffer pass and the frame time stays the same (six runs), so the band reaches below it.
+    static std::atomic<bool> g_gpu_limited{false};
+    bool gpu_limited(); // r__dsgraph_build.cpp declares it itself
+    bool gpu_limited()
+    {
+        return g_gpu_limited.load(std::memory_order_relaxed);
+    }
+
     // lights_render.cpp declares it itself (T-0098): the largest device-local heap stays at or under `share` of the
     // driver's budget with `bytes` more allocated. VMA's usage includes allocations whose deferred free is still pending
     // (released images wait for their last submission). Without VK_EXT_memory_budget VMA estimates the budget (80% of
@@ -876,6 +886,56 @@ namespace xrvk
             return false;
         const VmaBudget &b = budgets[vram];
         return b.budget && double(b.usage + bytes) <= double(b.budget) * share;
+    }
+
+    // r4_texture_streamer.cpp declares it itself: bytes of the largest device-local heap that VMA has allocated from the
+    // driver but nothing uses right now (freed textures leave such holes). New textures go there first.
+    uint64_t vram_slack();
+    uint64_t vram_slack()
+    {
+        Core &c = *core();
+        if (!c.vma)
+            return 0;
+        VmaBudget budgets[VK_MAX_MEMORY_HEAPS] = {};
+        vmaGetHeapBudgets(c.vma, budgets);
+        uint32_t vram = UINT32_MAX;
+        for (uint32_t h = 0; h < c.mem_props.memoryHeapCount; ++h)
+            if ((c.mem_props.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) &&
+                (vram == UINT32_MAX || c.mem_props.memoryHeaps[h].size > c.mem_props.memoryHeaps[vram].size))
+                vram = h;
+        if (vram == UINT32_MAX)
+            return 0;
+        const VmaStatistics &s = budgets[vram].statistics;
+        return s.blockBytes > s.allocationBytes ? s.blockBytes - s.allocationBytes : 0;
+    }
+
+    static std::atomic<bool> scope_targets{false};
+    void scope_targets_made(bool made); // r4_R_render.cpp: the scope view's own targets are there
+    void scope_targets_made(bool made) { scope_targets = made; }
+
+    // Video memory that textures may fill, render targets and buffers counted in. One rule for the placement of new
+    // textures (vkTexture.cpp) and for the streamer's budget: with two, the streamer believed in room that the placement
+    // did not give, and what it brought in landed in system memory. What is kept free: the targets the scope view makes
+    // on the first aim (two thirds of the others) and a margin for what the driver's budget does not see.
+    uint64_t vram_texture_ceiling(uint64_t budget);
+    uint64_t vram_texture_ceiling(uint64_t budget)
+    {
+        const uint64_t targets = uint64_t(std::max<int64_t>(core()->mem_bytes[Core::kMemTarget].load(), 0));
+        const uint64_t reserve = (scope_targets ? uint64_t(64) << 20 : std::max<uint64_t>(uint64_t(192) << 20, targets * 2 / 3)) +
+                                 (uint64_t(128) << 20);
+        return budget > reserve ? budget - reserve : 0;
+    }
+
+    // the memory of this texture is not on the card: every read of it goes over PCIe
+    bool outside_vram(ID3D11Resource *r);
+    bool outside_vram(ID3D11Resource *r)
+    {
+        const Image *img = r ? image_of(r) : nullptr;
+        if (!img || !img->alloc || img->usage == D3D11_USAGE_STAGING)
+            return false;
+        VkMemoryPropertyFlags props = 0;
+        vmaGetAllocationMemoryProperties(core()->vma, img->alloc, &props);
+        return !(props & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     }
 
     namespace headroom_gate
@@ -915,6 +975,10 @@ namespace xrvk
             const bool timed = samples > 0 && double(samples) * 4.0 >= slots;
             const double gpu = timed ? (c.gpu_ms - base_gpu) / double(samples) * slots / n : 0; // per present
             const double busy = frame > 0 ? gpu / frame : 1.0;
+            if (!timed || busy < 0.70)
+                g_gpu_limited.store(false, std::memory_order_relaxed);
+            else if (busy > 0.80)
+                g_gpu_limited.store(true, std::memory_order_relaxed);
             const double waited = c.low_latency > 0 || frame <= 0 ? 0 : (c.wait_ms - base_wait) / n / frame;
             const bool limited = !timed || busy > 0.90 || waited > 0.20;
             const bool room = !limited && busy < 0.80 && waited < 0.10;

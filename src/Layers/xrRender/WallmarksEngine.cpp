@@ -344,9 +344,9 @@ void CWallmarksEngine::AddSkeletonWallmark(const Fmatrix* xf, CKinematics* obj, 
         return;
 
 	VERIFY(obj&&xf&&(size>EPS_L));
-	lock.Enter();
+	// without this engine's lock: AddWallmark takes the lock of the skeleton marks, and CalculateWallmarks holds that one
+	// while it hands marks over to this engine, so both together here could stop the two threads for good
 	obj->AddWallmark(xf, start, dir, sh, size, ttl);
-	lock.Leave();
 }
 
 void CWallmarksEngine::AddSkeletonWallmark(intrusive_ptr<CSkeletonWallmark> wm)

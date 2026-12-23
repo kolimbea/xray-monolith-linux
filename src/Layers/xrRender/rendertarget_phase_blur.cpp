@@ -1,11 +1,26 @@
 #include "stdafx.h"
 #include "../xrRender/vrs_scope.h"
+#include "../../xrCore/ShaderSet.h"
+#ifdef USE_DX11
+bool xrn_tiles_on(); // r4_rendertarget_xrn_passes.cpp
+void xrn_mirror_constants(CRenderTarget& T);
+#endif
 #include "RenderDimensions.h"
 
 
 IC bool SortLights(light* i, light* j)
 {
-	return (i->distance < j->distance&& i->sss_priority < j->sss_priority);
+	// a strict weak order: std::sort has undefined behaviour without one
+	if (i->sss_priority != j->sss_priority)
+		return i->sss_priority < j->sss_priority;
+	return i->distance < j->distance;
+}
+
+// the six sides of a lamp that shines all around are lights of their own; which of them are drawn changes with the view
+static bool SameLamp(const light* a, const light* b)
+{
+	return a == b || (a->flags.type == IRender_Light::OMNIPART && b->flags.type == IRender_Light::OMNIPART &&
+		a->omipart_parent && a->omipart_parent == b->omipart_parent);
 }
 
 void CRenderTarget::phase_blur()
@@ -231,6 +246,9 @@ void CRenderTarget::phase_ssfx_ssr()
 
 	// Draw COLOR
 	RCache.set_Element(s_ssfx_ssr->E[5]);
+#ifdef USE_DX11
+	xrn_mirror_constants(*this);
+#endif
 	RCache.set_Geometry(g_combine);
 	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 	///////////////////////////////////////////////////////////////////////////
@@ -264,6 +282,10 @@ void CRenderTarget::phase_ssfx_ssr()
 	RCache.set_c("cam_pos", ::Random.randF(-1.0, 1.0), ::Random.randF(-1.0, 1.0), 0.0f, 0.0f);
 
 	RCache.set_c("ssr_setup", ps_ssfx_ssr);
+#ifdef USE_DX11
+	RCache.set_c("xrn_tiles", xrn_tiles_on() ? 1.f : 0.f, 0.f, 0.f, 0.f);
+	xrn_mirror_constants(*this);
+#endif
 	RCache.set_Geometry(g_combine);
 	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 
@@ -604,6 +626,14 @@ void CRenderTarget::phase_ssfx_sss()
 	p1.set(1.0f, 1.0f);
 
 	u_setrt(rt_ssfx, nullptr, nullptr, nullptr);
+#ifdef USE_DX11
+	// the realistic set casts every other ray, two pixels in one of half the width (ssfx_sss.ps)
+	const bool chess = ShaderSet::active() && !RImplementation.o.dx10_msaa;
+	if (chess)
+		set_viewport_size(HW.pContext, floorf(w / 2.f), h);
+#else
+	const bool chess = false;
+#endif
 
 	RCache.set_CullMode(CULL_NONE);
 	RCache.set_Stencil(FALSE);
@@ -622,6 +652,7 @@ void CRenderTarget::phase_ssfx_sss()
 	RCache.set_c("m_current", Matrix_current);
 	RCache.set_c("m_previous", Matrix_previous);
 	RCache.set_c("ssfx_sss", ps_ssfx_sss);
+	RCache.set_c("xrn_chess", chess ? 1.f : 0.f, float(Device.dwFrame & 1), 0.f, 0.f);
 
 	RCache.set_Geometry(g_combine);
 	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
@@ -629,6 +660,10 @@ void CRenderTarget::phase_ssfx_sss()
 
 	// BLUR
 	u_setrt(rt_ssfx_temp, nullptr, nullptr, nullptr);
+#ifdef USE_DX11
+	if (chess)
+		set_viewport_size(HW.pContext, w, h);
+#endif
 
 	RCache.set_CullMode(CULL_NONE);
 	RCache.set_Stencil(FALSE);
@@ -644,14 +679,15 @@ void CRenderTarget::phase_ssfx_sss()
 	// Draw COLOR
 	RCache.set_Element(s_ssfx_sss->E[1]);
 
-	RCache.set_c("blur_setup", 0, 1, 0, 0);
+	RCache.set_c("blur_setup", 0.f, 1.f, 0.f, chess ? 1.f : 0.f);
+	RCache.set_c("xrn_chess", chess ? 1.f : 0.f, float(Device.dwFrame & 1), 0.f, 0.f);
 
 	RCache.set_Geometry(g_combine);
 	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 
 
 	// BLUR
-	u_setrt(rt_ssfx_temp2, nullptr, nullptr, nullptr);
+	u_setrt(chess ? rt_ssfx_sss : rt_ssfx_temp2, nullptr, nullptr, nullptr); // ours blurs into the place it is read from
 
 	RCache.set_CullMode(CULL_NONE);
 	RCache.set_Stencil(FALSE);
@@ -673,7 +709,8 @@ void CRenderTarget::phase_ssfx_sss()
 	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 
 
-	HW.pContext->CopyResource(rt_ssfx_sss->pTexture->surface_peek(), rt_ssfx_temp2->pTexture->surface_peek());
+	if (!chess)
+		HW.pContext->CopyResource(rt_ssfx_sss->pTexture->surface_peek(), rt_ssfx_temp2->pTexture->surface_peek());
 
 };
 
@@ -681,6 +718,8 @@ void CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
 {
 	static shared_str strLights("lights_data");
 	static light* LightSlot[8];
+	static bool SlotLeaving[8]; // as of the last frame that looked at all lamps
+	static float SlotShown[8]; // 0..1, so that these shadows never come or go at once
 	static u32 sss_currentframe;
 
     static auto OnLightDestroy = [](light* l)
@@ -707,7 +746,46 @@ void CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
 	p0.set(0.0f, 0.0f);
 	p1.set(1.0f, 1.0f);
 
+	// The combine at the end keeps every set of four lamps at half the width, so the realistic set casts every other ray
+	// only (ssfx_sss_ext.ps, as for the sun above) and none for a lamp that does not reach the pixel.
+	const bool chess = ShaderSet::active() && !RImplementation.o.dx10_msaa;
+	static float LampRange[8]; // 0: no lamp
+	// Without lamps the picture fades to white and stays so: nothing to draw. Another target (a new one, the scope's)
+	// holds nothing yet, so it starts over.
+	static u32 Unlit[2]; // frames
+	static const void* UnlitTarget = nullptr;
+	if (UnlitTarget != rt_ssfx_sss_tmp->pSurface)
+	{
+		UnlitTarget = rt_ssfx_sss_tmp->pSurface;
+		Unlit[0] = Unlit[1] = 0;
+	}
+	const auto draw_set = [&](int set)
+	{
+		if (!chess)
+			return true;
+		const float* r = LampRange + set * 4;
+		Unlit[set] = r[0] + r[1] + r[2] + r[3] > 0.f ? 0 : Unlit[set] + 1;
+		return Unlit[set] < 40;
+	};
+	const auto keep = [&](const ref_rt& to)
+	{
+		if (!chess)
+		{
+			HW.pContext->CopyResource(to->pTexture->surface_peek(), rt_ssfx_sss_tmp->pTexture->surface_peek());
+			return;
+		}
+		const D3D11_BOX half = {0, 0, 0, UINT(w / 2.f), UINT(h), 1};
+		HW.pContext->CopySubresourceRegion(to->pTexture->surface_peek(), 0, 0, 0, 0, rt_ssfx_sss_tmp->pTexture->surface_peek(), 0, &half);
+	};
+	const auto lamp_constants = [&](int set)
+	{
+		RCache.set_c("xrn_chess", chess ? 1.f : 0.f, float(Device.dwFrame & 1), 0.f, 0.f);
+		RCache.set_c("xrn_lamp_range", LampRange[set * 4], LampRange[set * 4 + 1], LampRange[set * 4 + 2], LampRange[set * 4 + 3]);
+	};
+
 	u_setrt(rt_ssfx_sss_tmp, nullptr, nullptr, nullptr);
+	if (chess)
+		set_viewport_size(HW.pContext, floorf(w / 2.f), h);
 
 	RCache.set_CullMode(CULL_NONE);
 	RCache.set_Stencil(FALSE);
@@ -739,7 +817,10 @@ void CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
 	if (Lights_Array)
 	{
 		for (int slot = 0; slot < 8; slot++)
+		{
 			Lights_Array[slot].set(0, 0, 0, 0);
+			LampRange[slot] = 0.f;
+		}
 
 		static xr_vector<light*> LightsSort;
         LightsSort.clear();
@@ -812,8 +893,10 @@ void CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
 				{
 					if (LightSlot[slot])
 					{
-						if (LightSlot[slot] == L)
+						if (SameLamp(LightSlot[slot], L))
 						{
+							LightSlot[slot]->distance = L->distance;
+							LightSlot[slot]->distance_lpos = L->distance_lpos;
 							Add = false;
 							break;
 						}
@@ -825,6 +908,8 @@ void CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
 				if (Add && FreeSlot > -1)
 				{
 					LightSlot[FreeSlot] = L;
+					SlotShown[FreeSlot] = 0.f;
+					SlotLeaving[FreeSlot] = false;
 
 					L->sss_id = FreeSlot;
                     L->sss_remove_latency = 0;
@@ -841,6 +926,16 @@ void CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
 			CheckPackage = false;
 		}
 
+		// every side of the lamp reads the shadow of its lamp
+		for (light* L : LP.v_shadowed)
+		{
+			int id = -1;
+			for (int slot = 0; slot < 8 && id < 0; slot++)
+				if (LightSlot[slot] && SameLamp(LightSlot[slot], L))
+					id = slot;
+			L->sss_id = id;
+		}
+
 		for (int slot = 0; slot < 8; slot++)
 		{
 			if (LightSlot[slot])
@@ -854,7 +949,7 @@ void CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
 					{
 						light* L = LightsSort[x];
 
-						if (L == LightSlot[slot])
+						if (SameLamp(LightSlot[slot], L))
 							Remove = false;
 					}
 				}
@@ -862,9 +957,10 @@ void CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
 				{
 					// The distance calc was skipped, check here instead
 					LightSlot[slot]->distance_lpos = Device.vCameraPosition.distance_to(LightSlot[slot]->position);
-					Remove = false;
+					Remove = SlotLeaving[slot];
 				}
 
+				SlotLeaving[slot] = Remove;
 				float Dist = LightSlot[slot]->distance_lpos;
 
 				if (Dist > (LightSlot[slot]->range * 2.0f))
@@ -873,9 +969,11 @@ void CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
 				// Remove Light
 				if (!LightSlot[slot]->flags.bActive || Remove)
 				{
+					// fades out instead of going at once
+					SlotShown[slot] = _max(SlotShown[slot] - Device.fTimeDelta * 4.f, 0.f);
                     // demonized: keep the light pointer for some frames to eliminate flicker, but also check if its actually been disabled
                     LightSlot[slot]->sss_remove_latency++;
-                    if (!LightSlot[slot]->flags.bActive || LightSlot[slot]->sss_remove_latency > 5)
+                    if (!LightSlot[slot]->flags.bActive || SlotShown[slot] <= 0.f)
                     {
                         if (LightSlot[slot]->flags.type == IRender_Light::OMNIPART)
                             LightSlot[slot]->sss_refresh = true;
@@ -887,8 +985,11 @@ void CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
 				}
 				else
 				{
-                    LightSlot[slot]->sss_remove_latency = 0;                  
-
+                    LightSlot[slot]->sss_remove_latency = 0;
+					SlotShown[slot] = _min(SlotShown[slot] + Device.fTimeDelta * 2.f, 1.f);
+				}
+				if (LightSlot[slot])
+				{
 					// Update Light
 					Fvector L_pos;
 
@@ -899,17 +1000,23 @@ void CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
 					float Atte = 1.0f - (clampr((Dist - LightSlot[slot]->range * 1.9f) / -(LightSlot[slot]->range / 2.0f), 0.f, 1.f));
 
 					// ( Reminder ) The value is inverted ( 1.0 = Fadeout ~ 0.0 = Full Visible )
-					Lights_Array[slot].set(L_pos.x, L_pos.y, L_pos.z, std::max(MaxAtte, Atte));
+					Lights_Array[slot].set(L_pos.x, L_pos.y, L_pos.z, std::max({MaxAtte, Atte, 1.f - SlotShown[slot]}));
+					LampRange[slot] = LightSlot[slot]->range;
 
 				}
 			}
 		}
 	}
 
-	RCache.set_Geometry(g_combine);
-	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
+	const bool first_set = draw_set(0), second_set = draw_set(1);
+	if (first_set)
+	{
+		lamp_constants(0);
+		RCache.set_Geometry(g_combine);
+		RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 
-	HW.pContext->CopyResource(rt_ssfx_sss_ext->pTexture->surface_peek(), rt_ssfx_sss_tmp->pTexture->surface_peek());
+		keep(rt_ssfx_sss_ext);
+	}
 
 	// SSS Ext 2 -------------------------------------------------------
 
@@ -934,10 +1041,18 @@ void CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
 	RCache.set_c("id_offset", 1);
 	RCache.get_ConstantDirect(strLights, 4 * sizeof(Fvector4) * 2, 0, 0, &LightData);
 
-	RCache.set_Geometry(g_combine);
-	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
+	if (second_set)
+	{
+		lamp_constants(1);
+		RCache.set_Geometry(g_combine);
+		RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 
-	HW.pContext->CopyResource(rt_ssfx_sss_ext2->pTexture->surface_peek(), rt_ssfx_sss_tmp->pTexture->surface_peek());
+		keep(rt_ssfx_sss_ext2);
+	}
+	if (chess)
+		set_viewport_size(HW.pContext, w, h);
+	if (!first_set && !second_set)
+		return;
 
 	// Combine ---------------------------------------------------------
 
@@ -956,6 +1071,7 @@ void CRenderTarget::phase_ssfx_sss_ext(light_Package& LP)
 
 	// Draw COLOR
 	RCache.set_Element(s_ssfx_sss_ext->E[2]);
+	RCache.set_c("xrn_chess", chess ? 1.f : 0.f, float(Device.dwFrame & 1), 0.f, 0.f);
 
 	RCache.set_Geometry(g_combine);
 	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);

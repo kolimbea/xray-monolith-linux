@@ -1,0 +1,43 @@
+// particle.ps: X-Ray Native Realistic: smoke, dust and fire (the vertex shader is the installed one).
+//  - no hard line where smoke meets a wall: it fades over a depth that suits its size, thin near the eye
+//  - mist before it hides it as it hides everything else (xrn_air.h)
+#include "common.h"
+#include "xrn_air.h"
+
+struct v2p
+{
+	float2 tc0 : TEXCOORD0;
+	float4 c : COLOR0;
+#ifdef USE_SOFT_PARTICLES
+	float4 tctexgen : TEXCOORD1;
+#endif
+	float fog : FOG;
+	float4 hpos : SV_Position;
+};
+
+uniform float4 xrn_volume_on; // x: 1 the grid of the air belongs to this frame
+Texture2D s_xrn_volume;
+
+float4 main(v2p I) : SV_Target
+{
+	float4 c = I.c * s_base.Sample(smp_base, I.tc0);
+#ifdef USE_SOFT_PARTICLES
+	float4 pos = gbuffer_load_data(I.tctexgen.xy / I.tctexgen.w, I.hpos.xy).P.xyzz;
+	float z = I.tctexgen.z;
+	float room = pos.z > 0.001f ? pos.z - z : 1e5f;
+	// metres of one texture over the screen: a big cloud is deep, a spark is not
+	float2 across = float2(length(ddx(I.tc0)), length(ddy(I.tc0)));
+	float size = 0.5f * z * pos_decompression_params.z / max(max(across.x, across.y), 1e-5f);
+	c *= smoothstep(0.0f, 1.0f, saturate(room / clamp(size * 0.35f, 0.04f, 1.0f)));
+	// and nothing pops when the eye goes through it
+	c.a *= saturate((z - 0.1f) * 4.0f);
+#endif
+	clip(c.a - 0.01f / 255.0f);
+	c.a *= I.fog * I.fog;
+	[branch] if (xrn_volume_on.x > 0.5f)
+	{
+		float3 ray = xrn_air_pos(I.hpos.xy, 1.0f);
+		c.a *= 1.0f - xrn_vol_before(s_xrn_volume, I.hpos.xy * screen_res.zw, I.hpos.w * length(ray)).g;
+	}
+	return c;
+}

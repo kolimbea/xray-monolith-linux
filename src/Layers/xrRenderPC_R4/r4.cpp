@@ -24,6 +24,8 @@
 #include "D3DX10Core.h"
 #include "../../xrCore/ShaderSet.h"
 
+extern u32 g_xrn_msaa; // r4_rendertarget_xrn_passes.cpp
+
 CRender RImplementation;
 
 //////////////////////////////////////////////////////////////////////////
@@ -206,6 +208,7 @@ extern ENGINE_API BOOL r2_advanced_pp; //	advanced post process and effects
 // Just two static storage
 extern u32 ps_r__shader_set;
 void xrn_debug_release();
+void xrn_passes_release();
 
 void CRender::create()
 {
@@ -501,6 +504,15 @@ void CRender::create()
 	// the scene shader set is chosen before anything probes or compiles a shader
 	ShaderSet::set_active(ps_r__shader_set == 1);
 
+	// Our shaders light the frame once a pixel and smooth its edges themselves (xrn_msaa.h): nothing else knows of samples
+	g_xrn_msaa = ShaderSet::active() && o.dx10_msaa ? o.dx10_msaa_samples : 0;
+	if (g_xrn_msaa)
+	{
+		o.dx10_msaa = o.dx10_msaa_opt = o.dx10_msaa_hybrid = 0;
+		o.dx10_msaa_alphatest = 0;
+		o.dx10_msaa_samples = 1;
+	}
+
 	// Check if SSS shaders exist
 	string_path fn;
 	// a pass is on when its file is in the active shader set or in gamedata (xrCore/ShaderSet.h)
@@ -510,13 +522,16 @@ void CRender::create()
 		strconcat(sizeof(rel), rel, name, ext);
 		return ShaderSet::has(rel) || FS.exist(out, "$game_shaders$", name, ext);
 	};
+	// these pair a pixel shader with a vertex shader of the installed screen-space shaders: our set's own files must not
+	// turn them on where those are missing (without them the ground was drawn by a stub, i.e. not at all)
+	auto ssfx_installed = [](string_path& out, LPCSTR name, LPCSTR ext) -> bool { return !!FS.exist(out, "$game_shaders$", name, ext); };
 	o.ssfx_core = ssfx_probe(fn, "r3\\screenspace_common", ".h") ? 1 : 0;
 	o.ssfx_rain = ssfx_probe(fn, "r3\\effects_rain_splash", ".ps") ? 1 : 0;
 	o.ssfx_blood = ssfx_probe(fn, "r3\\effects_wallmark_blood", ".ps") ? 1 : 0;
-	o.ssfx_branches = ssfx_probe(fn, "r3\\deffer_tree_branch_aref_bump-hq", ".ps") ? 1 : 0;
-	o.ssfx_hud_raindrops = ssfx_probe(fn, "r3\\deffer_base_hud_bump", ".ps") ? 1 : 0;
+	o.ssfx_branches = ssfx_installed(fn, "r3\\deffer_tree_branch_aref_bump-hq", ".ps") ? 1 : 0;
+	o.ssfx_hud_raindrops = ssfx_installed(fn, "r3\\deffer_base_hud_bump", ".ps") ? 1 : 0;
 	o.ssfx_ssr = ssfx_probe(fn, "r3\\ssfx_ssr", ".ps") ? 1 : 0;
-	o.ssfx_terrain = ssfx_probe(fn, "r3\\deffer_terrain_high_flat_d", ".ps") ? 1 : 0;
+	o.ssfx_terrain = ssfx_installed(fn, "r3\\deffer_terrain_high_flat_d", ".ps") ? 1 : 0;
 	o.ssfx_volumetric = ssfx_probe(fn, "r3\\ssfx_volumetric_blur", ".ps") ? 1 : 0;
 	o.ssfx_water = ssfx_probe(fn, "r3\\ssfx_water", ".ps") ? 1 : 0;
 	o.ssfx_ao = ssfx_probe(fn, "r3\\ssfx_ao", ".ps") ? 1 : 0;
@@ -530,6 +545,21 @@ void CRender::create()
 	o.ssfx_motionblur = ssfx_probe(fn, "r3\\ssfx_motion_blur", ".ps") ? 1 : 0;
 	o.ssfx_motionvectors = ssfx_probe(fn, "r3\\screenspace_mvectors", ".h") ? 1 : 0;
 	o.ssfx_glass = ssfx_probe(fn, "r3\\ssfx_glass", ".ps") ? 1 : 0; 
+	if (ShaderSet::active())
+	{
+		// drawn through a Lua shader (.s) of the installed set: not there without it
+		o.ssfx_rain = ssfx_installed(fn, "r3\\effects_rain_splash", ".ps") ? 1 : 0;
+		o.ssfx_blood = ssfx_installed(fn, "r3\\effects_wallmark_blood", ".ps") ? 1 : 0;
+		// these follow motion vectors, written only where the installed vertex shaders pass them
+		o.ssfx_taa = o.ssfx_taa && o.ssfx_motionvectors ? 1 : 0;
+		o.ssfx_motionblur = o.ssfx_motionblur && o.ssfx_motionvectors ? 1 : 0;
+		// our own passes stand in for the rest (r4_rendertarget_xrn_passes.cpp)
+		o.ssfx_fog = 0;
+		o.ssfx_il = 0;
+		o.ssfx_special_pos = 0;
+		if (!o.dx10_msaa)
+			o.ssfx_volumetric = 0;
+	}
 
 	Msg("- Supports SSS UPDATE 23");
 	Msg("- SSS CORE INSTALLED %i", o.ssfx_core);
@@ -605,6 +635,7 @@ void CRender::destroy()
 	scope_optics_release();
 	ssfx_terrain_heights_release();
 	xrn_debug_release();
+	xrn_passes_release();
 	xr_delete(Target);
 	gpu_timeline::destroy();
 	PSLibrary.OnDestroy();
@@ -755,7 +786,16 @@ IRenderVisual* CRender::model_CreateParticles(LPCSTR name)
 
 void CRender::models_Prefetch() { Models->Prefetch(); }
 void CRender::models_PrefetchOne(LPCSTR name, bool assert) { Models->Prefetch_One(name, assert); }
-void CRender::models_Clear(BOOL b_complete) { Models->ClearPool(b_complete); }
+void CRender::models_Clear(BOOL b_complete)
+{
+	// The partial clear in remove_objects() drains the pool but keeps the zero-ref bases: leave the instances to
+	// level_Unload() when it is going to clear everything (Modded Exes e9e83976f).
+	if (!b_complete && b_loaded && g_pGameLevel && !g_pGameLevel->bReady &&
+		(psDeviceFlags2.test(rsClearModels) || psDeviceFlags2.test(rsClearAllResources)))
+		return;
+
+	Models->ClearPool(b_complete);
+}
 bool CRender::models_Exists(LPCSTR name, bool no_prefetch) { return Models->Exists(name, no_prefetch); }
 
 ref_shader CRender::getShader(int id)
@@ -1556,6 +1596,11 @@ HRESULT CRender::shader_compile(
 	sh_name[len] = '0' + char(o.sunstatic);
 	++len;
 
+	// Modded Exes shaders pick the instanced grass input (detail_buffer) with it
+	defines[def_it].Name = "USE_DX11";
+	defines[def_it].Definition = "1";
+	def_it ++;
+
 	if (o.forceskinw)
 	{
 		defines[def_it].Name = "SKIN_COLOR";
@@ -2001,6 +2046,17 @@ HRESULT CRender::shader_compile(
 		sh_name[len] = o.ssfx_motionvectors ? '1' : '0';
 		++len;
 		sh_name[len] = o.dx10_msaa ? '0' : '1';
+		++len;
+		static char xrn_samples[2];
+		if (g_xrn_msaa)
+		{
+			xrn_samples[0] = char(g_xrn_msaa) + '0';
+			xrn_samples[1] = 0;
+			defines[def_it].Name = "XRN_MSAA_SAMPLES";
+			defines[def_it].Definition = xrn_samples;
+			def_it++;
+		}
+		sh_name[len] = char(g_xrn_msaa) + '0';
 		++len;
 	}
 

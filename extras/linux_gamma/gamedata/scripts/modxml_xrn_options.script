@@ -1,0 +1,60 @@
+-- Settings > Video > X-Ray Native Realistic: the engine's own shader set. The page is there only while the set is on
+-- (r__shader_set realistic, switched in the launcher), and only what the running engine has is shown. Additive like
+-- modxml_mt_options.script: ui_options.script is not replaced.
+local installed = false
+local PAGE = "xrn_realistic"
+
+-- 0/1 commands, in the order of the page
+local switches = {
+    {"sky", "r__realistic_sky"},
+    {"air", "r__realistic_air"},
+    {"rain", "r__realistic_rain"},
+    {"water", "r__realistic_water"},
+    {"bounce", "r__realistic_bounce"},
+    {"probes", "r__realistic_probes"},
+    {"grass_shadow", "r__realistic_grass_shadow"},
+    {"steps", "r__realistic_steps"},
+}
+
+local function has(command)
+    return tonumber(get_console_cmd(0, command)) ~= nil
+end
+
+local function add_page()
+    if get_console_cmd(0, "r__shader_set") ~= "realistic" or not has("r__realistic_quality") then return end
+    for _, top in ipairs(ui_options.options) do
+        if top.id == "video" and top.gr then
+            for _, group in ipairs(top.gr) do
+                if group.id == PAGE then return end
+            end
+            local rows = {
+                {id = "slide", type = "slide", link = "ui_options_slider_video_advanced", text = "ui_mm_title_xrn_realistic", size = {512, 50}},
+                {id = "hint", type = "desc", text = "ui_mm_desc_xrn_realistic", clr = {255, 125, 175, 200}},
+                {id = "quality", type = "list", val = 0, cmd = "r__realistic_quality",
+                    content = {{"1", "xrn_quality_1"}, {"2", "xrn_quality_2"}, {"3", "xrn_quality_3"}}},
+            }
+            local function add(row) if has(row.cmd) then rows[#rows + 1] = row end end
+            add({id = "budget", type = "track", val = 2, cmd = "r__realistic_budget", min = 0, max = 50, step = 1})
+            rows[#rows + 1] = {id = "line", type = "line"}
+            for _, s in ipairs(switches) do
+                -- a checkbox writes on/off unless told otherwise; these commands take 0/1
+                add({id = s[1], type = "check", val = 1, cmd = s[2], bool_to_num = true})
+            end
+            add({id = "cloud_shadows", type = "track", val = 2, cmd = "r__realistic_cloud_shadows", min = 0, max = 1, step = 0.05})
+            top.gr[#top.gr + 1] = {id = PAGE, sh = true, gr = rows}
+            return
+        end
+    end
+end
+
+function on_xml_read()
+    if installed then return end
+    installed = true
+    -- before indexing, as modxml_mt_options.script does
+    local original = ui_options.init_opt_coder
+    ui_options.init_opt_coder = function(...)
+        add_page()
+        return original(...)
+    end
+    ui_options.init_opt_base()
+end

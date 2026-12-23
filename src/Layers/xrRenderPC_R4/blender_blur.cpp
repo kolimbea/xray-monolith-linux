@@ -107,6 +107,12 @@ void CBlender_ssfx_ssr::Compile(CBlender_Compile& C)
 		C.r_dx10Texture("s_motion_vectors", ssr_motion_vectors_rt());
 		C.r_dx10Texture("s_prev_pos", ssr_prev_pos_rt());
 		C.r_dx10Texture("s_gloss_data", r2_RT_ssfx_temp3);
+		C.r_dx10Texture("s_diffuse", r2_RT_albedo); // realistic set, to s_xrn_noise
+		C.r_dx10Texture("s_xrn_tiles", "$user$xrn_tiles");
+		C.r_dx10Texture("env_s0", r2_T_envs0);
+		C.r_dx10Texture("env_s1", r2_T_envs1);
+		C.r_dx10Texture("s_tonemap", r2_RT_luminance_cur);
+		C.r_dx10Texture("s_xrn_noise", "$user$xrn_noise");
 
 		C.r_dx10Texture("blue_noise", "fx\\blue_noise");
 
@@ -163,6 +169,7 @@ void CBlender_ssfx_ssr::Compile(CBlender_Compile& C)
 
 	case 5:
 		C.r_Pass("stub_screen_space", "ssfx_ssr_gloss", FALSE, FALSE, FALSE);
+		C.r_dx10Texture("s_xrn_probes", "$user$xrn_probes"); // realistic set
 
 		C.r_dx10Texture("s_position", r2_RT_P);
 		C.r_dx10Texture("s_diffuse", r2_RT_albedo);
@@ -172,8 +179,11 @@ void CBlender_ssfx_ssr::Compile(CBlender_Compile& C)
 		C.r_dx10Texture("env_s1", r2_T_envs1);
 		C.r_dx10Texture("sky_s0", r2_T_sky0);
 		C.r_dx10Texture("sky_s1", r2_T_sky1);
+		C.r_dx10Texture("s_sky0", r2_T_sky0); // realistic set
+		C.r_dx10Texture("s_sky1", r2_T_sky1);
 
 		C.r_dx10Sampler("smp_nofilter");
+		C.r_dx10Sampler("smp_rtlinear");
 		C.r_End();
 		break;
 	}
@@ -382,6 +392,7 @@ void CBlender_ssfx_sss::Compile(CBlender_Compile& C)
 		C.r_dx10Texture("sss_image", r2_RT_ssfx_sss);
 
 		C.r_dx10Texture("s_prev_pos", r2_RT_ssfx_prevPos);
+		C.r_dx10Texture("s_xrn_noise", "$user$xrn_noise"); // realistic set
 
 		C.r_dx10Texture("jitter0", JITTER(0));
 
@@ -397,6 +408,7 @@ void CBlender_ssfx_sss::Compile(CBlender_Compile& C)
 		C.r_Pass("stub_screen_space", "ssfx_sss_blur", FALSE, FALSE, FALSE);
 
 		C.r_dx10Texture("sss_image", r2_RT_ssfx);
+		C.r_dx10Texture("s_position", r2_RT_P); // realistic set
 
 		C.r_dx10Sampler("smp_nofilter");
 		C.r_dx10Sampler("smp_linear");
@@ -442,6 +454,7 @@ void CBlender_ssfx_sss_ext::Compile(CBlender_Compile& C)
 		C.r_dx10Texture("sss_image", r2_RT_ssfx_sss_ext);
 
 		C.r_dx10Texture("s_prev_pos", r2_RT_ssfx_prevPos);
+		C.r_dx10Texture("s_xrn_noise", "$user$xrn_noise"); // realistic set
 
 		C.r_dx10Sampler("smp_nofilter");
 		C.r_dx10Sampler("smp_linear");
@@ -459,6 +472,7 @@ void CBlender_ssfx_sss_ext::Compile(CBlender_Compile& C)
 		C.r_dx10Texture("sss_image", r2_RT_ssfx_sss_ext2);
 
 		C.r_dx10Texture("s_prev_pos", r2_RT_ssfx_prevPos);
+		C.r_dx10Texture("s_xrn_noise", "$user$xrn_noise"); // realistic set
 
 		C.r_dx10Sampler("smp_nofilter");
 		C.r_dx10Sampler("smp_linear");

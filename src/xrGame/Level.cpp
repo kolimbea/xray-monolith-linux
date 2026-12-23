@@ -44,7 +44,6 @@
 #include "xrEngine/XR_IOConsole.h"
 #include "Actor.h"
 #include "player_hud.h"
-#include "ui/UIGameTutorial.h"
 #include "file_transfer.h"
 #include "Message_Filter.h"
 #include "DemoPlay_Control.h"
@@ -74,8 +73,6 @@
 #endif
 extern ENGINE_API bool g_dedicated_server;
 extern ENGINE_API BOOL	g_bootComplete;
-extern CUISequencer* g_tutorial;
-extern CUISequencer* g_tutorial2;
 
 float g_cl_lvInterp = 0.1;
 u32 lvInterpSteps = 0;
@@ -1265,6 +1262,22 @@ void CLevel::OnFrame()
 #ifdef DEBUG
     g_pGamePersistent->Environment().m_paused = m_bEnvPaused;
 #endif
+	{
+		// for the stars of the night sky (xrRender/dxEnvironmentRender.cpp)
+		extern int g_game_day_of_year;
+		static const int days_before[12] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
+		u32 year, month, day, hours, mins, secs, ms;
+		split_time(GetEnvironmentGameTime(), year, month, day, hours, mins, secs, ms);
+		extern int ps_r__realistic_days;
+		g_game_day_of_year = (days_before[clampr(int(month), 1, 12) - 1] + int(day) + ps_r__realistic_days - 1) % 365 + 1;
+		// phase of the moon: days since the new moon of January 6th 2000, 18:14
+		extern float g_game_moon_age;
+		const int y = int(year) - (month <= 2 ? 1 : 0);
+		const int m = int(month) + (month <= 2 ? 9 : -3);
+		const int days = 365 * (y - 2000) + (y / 4 - 500) - (y / 100 - 20) + (y / 400 - 5) + (153 * m + 2) / 5 + int(day) - 1 + 60;
+		const double age = (double(days + ps_r__realistic_days) + double(hours) / 24. - 5.76) / 29.530588;
+		g_game_moon_age = float(age - floor(age));
+	}
 	g_pGamePersistent->Environment().SetGameTime(GetEnvironmentGameDayTimeSec(),
 	                                             game->GetEnvironmentGameTimeFactor());
 	if (!mt_ph_commander)
@@ -1321,10 +1334,12 @@ void CLevel::OnFrame()
 
 	for (auto& glow : g_pGamePersistent->ScriptGlows)
 		glow->Update();
+
 }
 
 int psLUA_GCSTEP = 300;
 int psLua_ParallelGCStep = 75;
+int psLua_GCPause = 25; // the growth of the heap between two cycles, percent (64 MB at most); 0: no rest
 extern BOOL psLua_ParallelGC;
 extern BOOL psLua_ParallelGC_debug;
 
@@ -1383,11 +1398,34 @@ bool CLevel::Load(u32 dwNum)
 // demonized: called from Device, via Device.LuaGC pointer
 int CLevel::LuaGC()
 {
+	// A step starts a new cycle at once when the last one is over, and while a cycle runs the allocations of the main
+	// thread pay for it too. So the collector rests until the heap has grown, as it does on its own.
+	lua_State* L = ai().script_engine().lua();
+	static lua_State* rests_for = nullptr;
+	static int resume_kb = 0;
+	const auto grown = [](int kb) { return kb + _min(kb / 100 * psLua_GCPause, 64 * 1024); };
+	if (rests_for == L && psLua_GCPause > 0)
+	{
+		const int kb = lua_gc(L, LUA_GCCOUNT, 0);
+		resume_kb = _min(resume_kb, grown(kb)); // what the loading left behind was freed by someone else
+		if (kb < resume_kb)
+			return 1;
+	}
+	rests_for = nullptr;
+
 #if defined(XR_OPT_STATS) && XR_OPT_STATS
-    return timed_gc_step(ai().script_engine().lua(), psLua_ParallelGCStep);
+	const int result = timed_gc_step(L, psLua_ParallelGCStep);
 #else
-    return lua_gc(ai().script_engine().lua(), LUA_GCSTEP, psLua_ParallelGCStep);
+	const int result = lua_gc(L, LUA_GCSTEP, psLua_ParallelGCStep);
 #endif
+	if (result == 1)
+	{
+		rests_for = L;
+		resume_kb = grown(lua_gc(L, LUA_GCCOUNT, 0));
+	}
+	else if (psLua_GCPause > 0)
+		lua_gc(L, 100, 16 * 1024); // the game thread joins in only if this one falls 16 MB behind (lj_api.c)
+	return result;
 }
 void CLevel::LuaGCDebug()
 {

@@ -25,6 +25,11 @@
 #include <string>
 #include <vector>
 
+namespace xrvk
+{
+    bool half_precision(); // xrRenderVK/vkCore.cpp
+}
+
 namespace
 {
     const char *FrameInterpolationSource(uint32_t pass)
@@ -163,7 +168,7 @@ namespace
 
     // Defines of the SDK's FSR 3 shader build (src/backends/dx11/CMakeShadersFSR3Upscaler.txt), except
     // the shader model: SM 6.0 also selects GroupMemoryBarrierWithGroupSync for FFX_GROUP_MEMORY_BARRIER,
-    // which the DX11 backend otherwise patches into the DXBC. No 16-bit or wave64 variants.
+    // which the DX11 backend otherwise patches into the DXBC. No wave64 variants.
     std::vector<std::pair<std::string, std::string>> Defines(FfxEffect effect, uint32_t options)
     {
         auto flag = [options](uint32_t bit)
@@ -197,10 +202,12 @@ namespace
                 {"FFX_XRVK_SPIRV", "1"},
                 {"FFX_OPTICALFLOW_OPTION_HDR_COLOR_INPUT", "0"},
             };
+        const bool half = FFX_CONTAINS_FLAG(options, FSR3UPSCALER_SHADER_PERMUTATION_ALLOW_FP16);
         return {
             {"FFX_GPU", "1"},
             {"FFX_HLSL", "1"},
-            {"FFX_HLSL_SM", "60"},
+            {"FFX_HLSL_SM", half ? "62" : "60"},
+            {"FFX_HALF", half ? "1" : "0"},
             {"FFX_SPD_NO_WAVE_OPERATIONS", "1"},
             {"FFX_XRVK_SPIRV", "1"}, // explicit format of the SPD atomic counter (callbacks_hlsl.h)
             {"FFX_FSR3UPSCALER_OPTION_UPSAMPLE_SAMPLERS_USE_DATA_HALF", "0"},
@@ -245,6 +252,16 @@ namespace
     std::mutex cacheLock;
     std::map<std::tuple<uint32_t, uint32_t, uint32_t>, Permutation> cache;
 
+    // XR_FSR3_HALF: 1 16-bit arithmetic where the SDK uses it (not in RCAS), 2 not in the accumulation either, which
+    // AMD's FSR 2 kept at 32 bits on NVIDIA cards
+    bool HalfPrecision(FfxFsr3UpscalerPass pass)
+    {
+        static const int mode = getenv("XR_FSR3_HALF") ? atoi(getenv("XR_FSR3_HALF")) : 0;
+        if (!mode || !xrvk::half_precision() || pass == FFX_FSR3UPSCALER_PASS_RCAS)
+            return false;
+        return mode != 2 || (pass != FFX_FSR3UPSCALER_PASS_ACCUMULATE && pass != FFX_FSR3UPSCALER_PASS_ACCUMULATE_SHARPEN);
+    }
+
     ID3DBlob *Compile(FfxEffect effect, uint32_t pass, uint32_t options)
     {
         const char *file = PassSource(effect, pass);
@@ -260,9 +277,10 @@ namespace
             macros.push_back({name.c_str(), value.c_str()});
         macros.push_back({nullptr, nullptr});
 
+        const bool half = effect == FFX_EFFECT_FSR3UPSCALER && FFX_CONTAINS_FLAG(options, FSR3UPSCALER_SHADER_PERMUTATION_ALLOW_FP16);
         EmbeddedInclude include;
         ID3DBlob *code = nullptr, *errors = nullptr;
-        const HRESULT hr = D3DCompile(text, strlen(text), file, macros.data(), &include, "CS", "cs_5_0",
+        const HRESULT hr = D3DCompile(text, strlen(text), file, macros.data(), &include, "CS", half ? "cs_6_2" : "cs_5_0",
                                       D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
         if (FAILED(hr))
             Msg("! [FSR3] %s (options 0x%02X) failed to compile:\n%s", file, options,
@@ -383,7 +401,7 @@ FfxErrorCode ffxGetPermutationBlobByIndex(FfxEffect effect, FfxPass pass, FfxBin
 {
     if (!blob)
         return FFX_ERROR_INVALID_ARGUMENT;
-    // The 32-bit wave32 permutation: the SPIR-V is built without 16-bit types or wave64.
+    // The 32-bit wave32 permutation names the resources; 16-bit types change only the arithmetic.
     const FfxShaderBlob *sdk = nullptr;
     switch (effect)
     {
@@ -395,6 +413,8 @@ FfxErrorCode ffxGetPermutationBlobByIndex(FfxEffect effect, FfxPass pass, FfxBin
         if (result != FFX_OK)
             return result;
         sdk = blob;
+        if (HalfPrecision(static_cast<FfxFsr3UpscalerPass>(pass)))
+            options |= FSR3UPSCALER_SHADER_PERMUTATION_ALLOW_FP16;
         break;
     }
     case FFX_EFFECT_FRAMEINTERPOLATION:

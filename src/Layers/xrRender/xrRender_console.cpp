@@ -18,11 +18,25 @@ int ps_r__vrs = 0; // vrs_scope.h: mask of passes drawn with 2x2 fragments
 // 2 cuts 1 ms more at -45 % FPS. Frame generation turns it off (dxRenderDeviceRender.cpp).
 int ps_r_low_latency = 1;
 xr_token upscaler_token[] = {{"off", 0}, {"dlss", 1}, {"fsr3", 2}, {nullptr, 0}};
+#include "../../xrCore/ShaderSet.h"
 // r__shader_set: the scene shaders of the installed mods, or our own set (xrCore/ShaderSet.h); read when the
 // renderer is created, so a change takes effect after a restart
 u32 ps_r__shader_set = 0;
 // realistic shader set: 0 off, 1..7 = albedo, normal, gloss, metal, porosity, material class, cavity
 u32 ps_r__realistic_debug = 0;
+#if defined(USE_DX11)
+extern int ps_r__realistic_bounce; // reflected light of the realistic set (r4_rendertarget_xrn_passes.cpp)
+extern int ps_r__realistic_quality;
+int ps_r__realistic_grass_shadow = 1; // blades near the player shade the ground and each other
+extern int ps_r__realistic_rain;  // rain farther than the drops around the player
+extern int ps_r__realistic_steps; // footprints in soft ground
+extern int ps_r__realistic_sky; // blue of the air and clouds with a body by day
+extern int ps_r__realistic_probes; // light from walls and ground out of the picture
+extern float ps_r__realistic_budget; // ms of the graphics card for a frame, 0: no limit
+extern int ps_r__realistic_air;    // sun beams in haze and dust
+extern int ps_r__realistic_water;  // our water instead of the installed one
+extern int ps_r__realistic_quality; // 1 weak cards .. 3 everything
+#endif
 float ps_r__realistic_cloud_shadows = 0.6f; // realistic set: darkening under a full cloud (0 = off)
 xr_token shader_set_token[] = {{"mods", 0}, {"realistic", 1}, {nullptr, 0}};
 xr_token fsr3_quality_token[] = {
@@ -41,6 +55,7 @@ int ps_r4_sun_cascade_cache_legacy = 0;
 // Measurement only until exact middle-map reuse is established on the fixture.
 int ps_r4_sun_middle_static_cache = 0;
 int ps_r4_sun_parallel_cull = 1;
+int ps_r__near_first = 1; // r__dsgraph_build.cpp: the G-buffer from near to far instead of by material alone; 1: while the GPU is the limit, 2: always
 int ps_r_upscaler_automipmap = 1; // texture LOD bias by the render/output size ratio while upscaling
 int ps_r_upscaler_post_after = 0;
 int ps_r_upscaler_particles_after = 0;
@@ -585,6 +600,16 @@ Fvector3 ps_ssfx_shadow_cascades = { 20, 40, 160 };
 static Fvector4 ps_ssfx_cascades_resolution = { 1.0f, 1.0f, 1.0f, 0.0f };
 static Fvector4 ps_ssfx_cascades_delay = { 0.0f, 0.0f, 0.0f, 0.0f };
 Fvector4 ps_ssfx_grass_shadows = { .0f, .35f, 30.0f, .0f };
+// how many sun cascades take grass: the player's setting; our own set at its best quality takes at least the near one
+float grass_shadow_cascades()
+{
+	const float set = psDeviceFlags2.test(rsGrassShadow) ? ps_ssfx_grass_shadows.x : 0.f;
+#ifdef USE_DX11
+	if (ps_r__realistic_grass_shadow && ps_r__realistic_quality > 2 && ShaderSet::active())
+		return _max(set, 1.f);
+#endif
+	return set;
+}
 
 Fvector4 ps_ssfx_grass_interactive = { .0f, .0f, 2000.0f, 1.0f };
 Fvector4 ps_ssfx_int_grass_params_1 = { 1.0f, 1.0f, 1.0f, 25.0f };
@@ -608,6 +633,7 @@ Flags32 ps_actor_shadow_flags = {0}; //Swartz: actor shadow
 
 int ps_r__tex_evict_enabled    = 0;
 int ps_r__tex_promote_vram     = 75; // % of the driver's VRAM budget promotion may fill
+int ps_r__tex_stream           = 2; // mip streaming of world textures: 0 off, 1 on, 2 on for cards up to 8 GB (r4_texture_streamer.cpp)
 int ps_r__tex_promote          = 1; // staged textures to VRAM in spare frame time (ResourceManager.cpp)
 // below this many MB of free system memory, CPU copies of idle staged textures are dropped (0 = never)
 int ps_r__tex_staging_low_ram_mb = 2048;
@@ -1953,6 +1979,7 @@ void xrRender_initconsole()
 	CMD4(CCC_Integer, "r4_sun_cascade_cache", &ps_r4_sun_cascade_cache, 0, 8);
 	CMD4(CCC_Integer, "r4_sun_cascade_cache_legacy", &ps_r4_sun_cascade_cache_legacy, 0, 1);
 	CMD4(CCC_Integer, "r4_sun_parallel_cull", &ps_r4_sun_parallel_cull, 0, 1);
+	CMD4(CCC_Integer, "r__near_first", &ps_r__near_first, 0, 2);
 
 	Fvector tw_min, tw_max;
 
@@ -2188,6 +2215,18 @@ void xrRender_initconsole()
 	CMD4(CCC_SupportedToken, "r_upscaler", &ps_r_upscaler, upscaler_token, &dlss::UpscalerSupported);
 #endif
 	CMD3(CCC_Token, "r__shader_set", &ps_r__shader_set, shader_set_token);
+#if defined(USE_DX11)
+	CMD4(CCC_Integer, "r__realistic_bounce", &ps_r__realistic_bounce, 0, 1);
+	CMD4(CCC_Integer, "r__realistic_steps", &ps_r__realistic_steps, 0, 1);
+	CMD4(CCC_Integer, "r__realistic_grass_shadow", &ps_r__realistic_grass_shadow, 0, 1);
+	CMD4(CCC_Integer, "r__realistic_rain", &ps_r__realistic_rain, 0, 1);
+	CMD4(CCC_Integer, "r__realistic_sky", &ps_r__realistic_sky, 0, 1);
+	CMD4(CCC_Integer, "r__realistic_probes", &ps_r__realistic_probes, 0, 1);
+	CMD4(CCC_Float, "r__realistic_budget", &ps_r__realistic_budget, 0.f, 50.f);
+	CMD4(CCC_Integer, "r__realistic_air", &ps_r__realistic_air, 0, 1);
+	CMD4(CCC_Integer, "r__realistic_water", &ps_r__realistic_water, 0, 1);
+	CMD4(CCC_Integer, "r__realistic_quality", &ps_r__realistic_quality, 1, 3);
+#endif
 	CMD4(CCC_Integer, "r__realistic_debug", (int*)&ps_r__realistic_debug, 0, 7);
 	CMD4(CCC_Float, "r__realistic_cloud_shadows", &ps_r__realistic_cloud_shadows, 0.f, 1.f);
 	CMD1(CCC_UpscalerSupport, "r_upscaler_support");
@@ -2210,7 +2249,7 @@ void xrRender_initconsole()
     CMD4(CCC_Integer, "r_fg_fsr_scope_continuity", &ps_r_fg_fsr_scope_continuity, 0, 1);
 #endif
 	CMD3(CCC_Token, "r_fsr3_quality", &ps_r_fsr3_quality, fsr3_quality_token);
-	CMD4(CCC_Integer, "r__vrs", &ps_r__vrs, 0, 255);
+	CMD4(CCC_Integer, "r__vrs", &ps_r__vrs, 0, 511);
 #ifdef USE_VK
 	CMD1(CCC_VrsSwitch, "r_vrs");
 	CMD1(CCC_VkStateTrace, "r__vk_state_trace");
@@ -2502,6 +2541,9 @@ void xrRender_initconsole()
 	CMD3(CCC_Mask, "r__clear_resources_on_unload", &psDeviceFlags2, rsClearAllResources);
 	CMD4(CCC_Integer, "r__tex_evict_enabled",    &ps_r__tex_evict_enabled,    0,   1    );
 	CMD4(CCC_Integer, "r__tex_promote",          &ps_r__tex_promote,          0,   1    );
+#if defined(USE_DX11)
+	CMD4(CCC_Integer, "r__tex_stream",           &ps_r__tex_stream,           0,   2    );
+#endif
 	CMD4(CCC_Integer, "r__tex_promote_vram",     &ps_r__tex_promote_vram,     10,  95   );
 	CMD4(CCC_Integer, "r__tex_staging_low_ram_mb", &ps_r__tex_staging_low_ram_mb, 0, 65536);
 	CMD4(CCC_Integer, "r__tex_evict_age_frames", &ps_r__tex_evict_age_frames, 300, 36000);

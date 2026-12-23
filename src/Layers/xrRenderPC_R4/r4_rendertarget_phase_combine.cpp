@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "../../xrCore/ShaderSet.h"
 
 extern u32 g_scope_pip_3dss_frame; // xrRender_console.cpp
 extern int ps_r__true_pip_lum_legacy; // xrRender_console.cpp
@@ -241,6 +242,18 @@ static void xrn_debug_pass(CRenderTarget& T)
 	HW.pContext->CopyResource(T.PostprocessSource()->pSurface, dest_rt->pSurface);
 }
 
+// r4_rendertarget_xrn_passes.cpp: reflected and scattered light of the realistic shader set
+void xrn_passes(CRenderTarget& T);
+bool xrn_own_occlusion(CRenderTarget& T);
+void xrn_glow_pass(CRenderTarget& T);
+void xrn_sky_pass(CRenderTarget& T); // r4_rendertarget_xrn_sky.cpp
+void xrn_passes_constants(bool main_view);
+bool xrn_water_on();
+bool xrn_own_beams(CRenderTarget& T);
+void xrn_air_sky(CRenderTarget& T, bool main_view);
+void xrn_downpour(CRenderTarget& T);
+void xrn_msaa_edges(CRenderTarget& T);
+
 void CRenderTarget::phase_combine()
 {
 	PIX_EVENT_C(phase_combine, dx10_marker_combine);
@@ -335,22 +348,29 @@ void CRenderTarget::phase_combine()
 				HW.pContext->ClearRenderTargetView(rt_ssfx_temp2->pRT, ColorRGBA);
 			}
 
-			if (RImplementation.o.ssfx_ao && ps_ssfx_ao.y > 0)
+			if (RImplementation.o.ssfx_ao && ps_ssfx_ao.y > 0 && !xrn_own_occlusion(*this))
 			{
 				ssfx_PrevPos_Requiered = true;
 				xrvk::GpuPassScope gpu_pass("ssfx_ao");
 				phase_ssfx_ao(); // [SSFX] - New AO Phase
 			}
 
-			if (RImplementation.o.ssfx_il && ps_ssfx_il.y > 0)
+			// the realistic set has its own reflected light and does not read this one
+			if (RImplementation.o.ssfx_il && ps_ssfx_il.y > 0 && !ShaderSet::active())
 			{
 				xrvk::GpuPassScope gpu_pass("ssfx_il");
 				PIX_EVENT(phase_ssfx_il);
 				ssfx_PrevPos_Requiered = true;
 				phase_ssfx_il(); // [SSFX] - New IL Phase
 			}
+
+			if (!_menu_pp)
+				xrn_passes(*this);
 		}
 	}
+
+	if (!_menu_pp)
+		xrn_sky_pass(*this);
 
 	// With HDR upscaler input, the scene is combined into floating-point storage
 	if (DlssPostAfterUpscale())
@@ -531,6 +551,7 @@ void CRenderTarget::phase_combine()
 
 		RCache.set_c("env_color", envclr);
 		RCache.set_c("fog_color", fogclr);
+		xrn_passes_constants(!Device.m_SecondViewport.IsSVPFrame());
 
 		RCache.set_c("ssao_noise_tile_factor", fSSAONoise);
 		RCache.set_c("ssao_kernel_size", fSSAOKernelSize);
@@ -562,6 +583,9 @@ void CRenderTarget::phase_combine()
 		}
 	}
 
+	if (!_menu_pp)
+		xrn_air_sky(*this, !Device.m_SecondViewport.IsSVPFrame());
+
 	//Copy previous rt
 	{
 		PIX_EVENT(copy_generic_temp);
@@ -580,7 +604,7 @@ void CRenderTarget::phase_combine()
 	}
 
 	// [SSFX] - Water SSR rendering
-	if (RImplementation.o.ssfx_water && !Device.m_SecondViewport.IsSVPFrame())
+	if (RImplementation.o.ssfx_water && !xrn_water_on() && !Device.m_SecondViewport.IsSVPFrame())
 	{
 		xrvk::GpuPassScope gpu_pass("ssfx_water");
 		PIX_EVENT(phase_ssfx_water);
@@ -652,6 +676,8 @@ void CRenderTarget::phase_combine()
 			else
 				u_setrt(rt_Generic_0_r, 0, rt_ssfx_motion_vectors, rt_MSAADepth->pZRT);
 		}
+		if (!_menu_pp)
+			xrn_downpour(*this);
 
 		xrvk::GpuPassScope gpu_pass("rain_thunderbolts");
 		PIX_EVENT(render_last);
@@ -692,6 +718,8 @@ void CRenderTarget::phase_combine()
 		RImplementation.render_forward();
 		if (g_pGamePersistent) g_pGamePersistent->OnRenderPPUI_main(); // PP-UI
 	}
+	if (RImplementation.o.ssfx_glass && !_menu_pp) // the copy above is the frame without it
+		xrn_glow_pass(*this);
 
 	//	Igor: for volumetric lights
 	//	combine light volume here
@@ -701,10 +729,13 @@ void CRenderTarget::phase_combine()
 	// unless sunshafts are set to go through the upscaler.
 	const bool postAfterUpscale = DlssPostAfterUpscale();
 	const bool sunshaftsBeforeUpscale = postAfterUpscale && ps_r_upscaler_sunshafts == UPSCALER_SUNSHAFTS_UPSCALED;
-	const bool screenSpaceSunshafts = !_menu_pp &&
+	const bool screenSpaceSunshafts = !_menu_pp && !xrn_own_beams(*this) &&
 		(ps_sunshafts_mode == R2SS_SCREEN_SPACE || ps_sunshafts_mode == R2SS_COMBINE_SUNSHAFTS);
 	if (volumetric && (!postAfterUpscale || sunshaftsBeforeUpscale))
 		phase_combine_volumetric();
+
+	if (!_menu_pp)
+		xrn_msaa_edges(*this);
 
 	// Perform blooming filter and distortion if needed
 	RCache.set_Stencil(FALSE);

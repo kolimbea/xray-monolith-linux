@@ -7,8 +7,7 @@
 #include "Actor.h"
 #include "script_game_object.h"
 
-// NG 1.0.4: finish inserting the current shell before a fire-cancelled reload ends (console: g_shotgun_finish_shell_on_cancel)
-int g_shotgun_finish_shell_on_cancel = 0; // off for the release: not tested against GAMMA reload scripts
+int g_shotgun_finish_shell_on_cancel = 0;
 
 CWeaponShotgun::CWeaponShotgun()
 {
@@ -22,10 +21,18 @@ CWeaponShotgun::~CWeaponShotgun()
 
 BOOL CWeaponShotgun::net_Spawn(CSE_Abstract* DC)
 {
-	const BOOL result = inherited::net_Spawn(DC);
-	if (result)
-		RestoreShotgunAmmo(DC);
-	return result;
+	BOOL bResult = inherited::net_Spawn(DC);
+	CSE_ALifeItemWeaponShotGun* SG = smart_cast<CSE_ALifeItemWeaponShotGun*>(DC);
+	if (!SG || SG->m_AmmoIDs.size() != m_magazine.size())
+		return bResult;
+
+	for (u32 i = 0; i < m_magazine.size(); ++i)
+	{
+		u8 id = SG->m_AmmoIDs[i];
+		if (id == m_magazine[i].m_LocalAmmoType || id >= m_ammoTypes.size() || !m_ammoTypes[id].c_str()) continue;
+		m_magazine[i].Load(m_ammoTypes[id].c_str(), id, m_APk);
+	}
+	return bResult;
 }
 
 void CWeaponShotgun::net_Destroy()
@@ -66,13 +73,12 @@ void CWeaponShotgun::switch2_Fire()
 
 bool CWeaponShotgun::Action(u16 cmd, u32 flags)
 {
-	if (g_shotgun_finish_shell_on_cancel && m_bTriStateReload && GetState() == eReload && !m_shotgunUnjam)
+	if (g_shotgun_finish_shell_on_cancel && m_bTriStateReload && GetState() == eReload)
 	{
 		if (cmd == kWPN_RELOAD && (flags & CMD_START) && m_sub_state == eSubstateReloadInProcess && m_reloadCancelRequested)
 		{
-			// Reload pressed again: resume loading shells.
-			m_reloadCancelRequested = false;
-			return true;
+		    m_reloadCancelRequested = false;
+		    return true;
 		}
 
 		if (cmd == kWPN_FIRE && (flags & CMD_START))
@@ -86,7 +92,6 @@ bool CWeaponShotgun::Action(u16 cmd, u32 flags)
 
 			if (m_sub_state == eSubstateReloadInProcess)
 			{
-				// Let the shell being inserted finish; OnAnimationEnd closes the weapon.
 				m_reloadCancelRequested = true;
 				return true;
 			}
@@ -109,7 +114,7 @@ bool CWeaponShotgun::Action(u16 cmd, u32 flags)
 
 void CWeaponShotgun::OnAnimationEnd(u32 state)
 {
-	if (!m_bTriStateReload || state != eReload || m_shotgunUnjam)
+	if (!m_bTriStateReload || state != eReload || m_sub_state == eSubstateReloadUnjam)
 		return inherited::OnAnimationEnd(state);
 
 	switch (m_sub_state)
@@ -175,7 +180,7 @@ void CWeaponShotgun::TriStateReload()
 
 void CWeaponShotgun::OnStateSwitch(u32 S, u32 oldState)
 {
-	if (!m_bTriStateReload || S != eReload || m_shotgunUnjam)
+	if (!m_bTriStateReload || S != eReload || m_sub_state == eSubstateReloadUnjam)
 	{
 		inherited::OnStateSwitch(S, oldState);
 		return;

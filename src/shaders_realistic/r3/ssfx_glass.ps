@@ -1,0 +1,29 @@
+// ssfx_glass.ps: X-Ray Native Realistic: glass is seen by what it mirrors, 8 % straight on (two faces) and nearly all
+// at a flat angle, and by its dirt. The rest is what stands behind it.
+#include "common.h"
+
+struct xrn_glass
+{
+	float2 uv : TEXCOORD0;
+	float3 mirror : TEXCOORD1;
+	float3 to_eye : TEXCOORD2;
+	float3 normal : TEXCOORD3;
+	float3 light : COLOR0;
+	float fog : FOG;
+	float4 hpos : SV_Position;
+};
+
+TextureCube s_env; // the surroundings the model comes with
+
+float4 main(xrn_glass I) : SV_Target
+{
+	float4 dirt = s_base.Sample(smp_base, I.uv);
+	float nv = abs(dot(normalize(I.normal), normalize(I.to_eye)));
+	float f = 0.04f + 0.96f * pow(1.0f - nv, 5.0f);
+	float mirror = 2.0f * f / (1.0f + f); // both faces of the pane
+	float3 image = s_env.Sample(smp_rtlinear, I.mirror).rgb;
+	float cover = saturate(dirt.a);
+	float alpha = cover + mirror * (1.0f - cover);
+	float3 color = I.light * 2.0f * (dirt.rgb * cover + image * mirror * (1.0f - cover)) / max(alpha, 1e-3f);
+	return float4(lerp(fog_color.rgb, color, I.fog), alpha * I.fog * I.fog);
+}

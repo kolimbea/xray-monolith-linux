@@ -3,18 +3,22 @@
 // (MiddleGray: x/(lum*y+z), w = blend toward the new value this frame). Metering is centre-weighted and adaptation is
 // faster toward light than toward darkness, as the eye adapts (light: seconds, dark: much longer).
 #include "common.h"
+#include "xrn_flash.h"
 
 uniform float4 MiddleGray;
+uniform float4 xrn_downpour; // x: 0..1 how hard it rains, w: 1 the eye is in the open
 // the log-average of an ordinary frame is lower than its plain mean; the key keeps GAMMA's tuned middle-gray
 // settings at about the same exposure on ordinary scenes
 #define XRN_EXPOSURE_KEY 1.15
-// never meter more than one stop darker than the plain mean: night scenes with a few lights stay dark
-#define XRN_EXPOSURE_MAX_LIFT 0.5
+// never meter more than half a stop darker than the plain mean: cellars and nights with a few lights stay dark
+#define XRN_EXPOSURE_MAX_LIFT 0.75
 // centre weight exp(-r^2 * falloff), r in screen units from the centre: half weight two thirds of the way to the edge
 #define XRN_METER_FALLOFF 6.0
 // adaptation speed relative to the engine's r2_tonemap_adaptation
-#define XRN_ADAPT_TO_LIGHT 1.5
-#define XRN_ADAPT_TO_DARK 0.75
+#define XRN_ADAPT_TO_LIGHT 4.0
+#define XRN_ADAPT_TO_DARK 0.1
+// that slowness belongs to the night vision of the eye; by daylight it is back within seconds, also after a flash
+#define XRN_ADAPT_TO_DAY 2.0
 
 float4 main(p_filter I) : SV_Target
 {
@@ -32,11 +36,15 @@ float4 main(p_filter I) : SV_Target
 		}
 	sum /= weight;
 	const float lum = max(exp2(sum.x) * XRN_EXPOSURE_KEY, sum.y * XRN_EXPOSURE_MAX_LIFT);
-	const float scale = MiddleGray.x / (lum * MiddleGray.y + MiddleGray.z);
+	// the eye never quite makes up for the dark of a cloudburst: it stays gloomy; in a room its lamps count
+	const float gloom = 1.0 - 0.3 * smoothstep(0.4, 1.0, xrn_downpour.x) * xrn_downpour.w;
+	const float scale = gloom * MiddleGray.x / (lum * MiddleGray.y + MiddleGray.z);
 	const float prev = s_tonemap.Load(int3(0, 0, 0)).x;
 	// a smaller scale means the scene got brighter: adapt XRN_ADAPT_TO_LIGHT times as fast, toward darkness
 	// XRN_ADAPT_TO_DARK times; 1 - (1 - w)^k is the per-frame blend of a k times faster exponential
-	const float k = scale < prev ? XRN_ADAPT_TO_LIGHT : XRN_ADAPT_TO_DARK;
+	const float darkness = smoothstep(0.5, 0.9, scale * MiddleGray.z / MiddleGray.x); // 1: next to no light here
+	float k = scale < prev ? XRN_ADAPT_TO_LIGHT : lerp(XRN_ADAPT_TO_DAY, XRN_ADAPT_TO_DARK, darkness);
+	k *= xrn_flash.w > 0.0 ? 0.1 : 1.0; // lightning is over before the pupil moves
 	const float blend = 1.0 - pow(1.0 - saturate(MiddleGray.w), k);
 	return clamp(lerp(prev, scale, blend), 1.0 / 128.0, 20.0);
 }

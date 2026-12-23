@@ -167,11 +167,11 @@ BOOL CObjectSpace::_RayPick(const Fvector& start, const Fvector& dir, float rang
 		// traverse object database
 		u32 d_flags = STYPE_COLLIDEABLE | ((tgt & rqtObstacle) ? STYPE_OBSTACLE : 0) | (
 			(tgt & rqtShape) ? STYPE_SHAPE : 0);
-		g_SpatialSpace->q_ray(CObjectSpaceThreadData::r_spatial, 0, d_flags, start, dir, range);
+		g_SpatialSpace->q_ray(CObjectSpaceThreadData::r_spatial, 0, d_flags, start, dir, R.range); // up to the wall found above: what is behind it cannot be nearer
 		// Determine visibility for dynamic part of scene
 		for (u32 o_it = 0; o_it < CObjectSpaceThreadData::r_spatial.size(); o_it++)
 		{
-			ISpatialShared spatial = CObjectSpaceThreadData::r_spatial[o_it];
+			const ISpatialShared& spatial = CObjectSpaceThreadData::r_spatial[o_it];
 			CObject* cobject = spatial->dcast_CObject();
 
 			// demonized: support for multiple objects

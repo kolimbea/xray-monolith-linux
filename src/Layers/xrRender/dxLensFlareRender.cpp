@@ -27,6 +27,12 @@ void dxLensFlareRender::Copy(ILensFlareRender& _in)
 	*this = *(dxLensFlareRender*)&_in;
 }
 
+#ifdef USE_DX11
+// dxEnvironmentRender.cpp: the moon of the realistic shader set
+bool xrn_moon_drawn(LPCSTR flare);
+void xrn_moon_shader(const Fvector& dir, const Fvector& right, const Fvector& up);
+#endif
+
 void dxLensFlareRender::Render(CLensFlare& owner, BOOL bSun, BOOL bFlares, BOOL bGradient)
 {
 	PROF_EVENT("dxLensFlareRender::Render", PROF_CAT(VFX));
@@ -43,7 +49,32 @@ void dxLensFlareRender::Render(CLensFlare& owner, BOOL bSun, BOOL bFlares, BOOL 
 
 	float fDistance = FAR_DIST * 0.75f;
 
-	if (bSun)
+	bool own_moon = false;
+#ifdef USE_DX11
+	Fvector moon_dir, moon_right, moon_up;
+	if (bSun && xrn_moon_drawn(owner.m_Current->section.c_str()))
+	{
+		own_moon = true;
+		moon_dir.sub(owner.vecLight, Device.vCameraPosition).normalize();
+		moon_right.crossproduct(Fvector().set(0.f, 1.f, 0.f), moon_dir).normalize_safe();
+		moon_up.crossproduct(moon_dir, moon_right);
+		// twice its real size of half a degree: a screen shows the world smaller than the eye sees it
+		const float size = fDistance * tanf(deg2rad(.5f)) * 8.f;
+		Fvector at;
+		at.mad(Device.vCameraPosition, moon_dir, fDistance);
+		const u32 c = color_rgba(255, 255, 255, iFloor(owner.m_StateBlend * 255.f));
+		static const Fvector2 corners[4] = {{0.f, 0.f}, {0.f, 1.f}, {1.f, 0.f}, {1.f, 1.f}};
+		for (const Fvector2& k : corners)
+		{
+			Fvector p;
+			p.mad(at, moon_right, (k.x * 2.f - 1.f) * size).mad(moon_up, (k.y * 2.f - 1.f) * size);
+			pv->set(p.x, p.y, p.z, c, k.x, k.y);
+			pv++;
+		}
+		_2render.push_back(ref_shader());
+	}
+#endif
+	if (bSun && !own_moon)
 	{
 		if (owner.m_Current->m_Flags.is(CLensFlareDescriptor::flSource))
 		{
@@ -135,6 +166,14 @@ void dxLensFlareRender::Render(CLensFlare& owner, BOOL bSun, BOOL bFlares, BOOL 
 	RCache.set_Geometry(hGeom);
 	for (u32 i = 0; i < _2render.size(); i++)
 	{
+#ifdef USE_DX11
+		if (own_moon && i == 0)
+		{
+			xrn_moon_shader(moon_dir, moon_right, moon_up);
+			RCache.Render(D3DPT_TRIANGLELIST, VS_Offset, 0, 4, 0, 2);
+			continue;
+		}
+#endif
 		if (_2render[i])
 		{
 			u32 vBase = i * 4 + VS_Offset;

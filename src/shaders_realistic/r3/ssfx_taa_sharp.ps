@@ -1,0 +1,18 @@
+// ssfx_taa_sharp.ps: X-Ray Native Realistic: gives back the sharpness smoothing took; never brighter or darker than the
+// pixels around, so no halos (after T. Lottes, "FidelityFX CAS", 2019)
+#include "common.h"
+
+uniform float4 taa_setup; // z: the player's sharpness
+Texture2D s_current;
+
+float4 main(p_screen I) : SV_Target
+{
+	int2 p = int2(I.hpos.xy), last = int2(screen_res.xy) - 1;
+	float3 c = s_current.Load(int3(p, 0)).rgb;
+	float3 u = s_current.Load(int3(max(p - int2(0, 1), 0), 0)).rgb, d = s_current.Load(int3(min(p + int2(0, 1), last), 0)).rgb;
+	float3 l = s_current.Load(int3(max(p - int2(1, 0), 0), 0)).rgb, r = s_current.Load(int3(min(p + int2(1, 0), last), 0)).rgb;
+	float3 low = min(c, min(min(u, d), min(l, r))), high = max(c, max(max(u, d), max(l, r)));
+	float3 room = sqrt(saturate(min(low, 1.0f - high) / max(high, 1e-3f)));
+	float3 w = -room * 0.2f * saturate(taa_setup.z);
+	return float4(clamp((c + (u + d + l + r) * w) / (1.0f + 4.0f * w), low, high), 1.0f);
+}

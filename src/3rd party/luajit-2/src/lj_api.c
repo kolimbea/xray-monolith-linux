@@ -1170,6 +1170,11 @@ LUA_API int lua_gc(lua_State *L, int what, int data)
       }
     break;
   }
+  case 100: { /* X-Ray (CLevel::LuaGC): let the heap grow by 'data' KB before an allocation runs a step. */
+    MSize a = (MSize)data << 10;
+    g->gc.threshold = (a < LJ_MAX_MEM - g->gc.total) ? (g->gc.total + a) : LJ_MAX_MEM;
+    break;
+  }
   case LUA_GCSETPAUSE:
     res = (int)(g->gc.pause);
     g->gc.pause = (MSize)data;

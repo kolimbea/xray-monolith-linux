@@ -1,0 +1,182 @@
+// xrn_downpour.ps: X-Ray Native Realistic: rain farther away than the drops the engine lets fall around the player.
+// Made after a film of a cloudburst among trees (30 frames a second, the eye's own blur):
+//  - the grey air is what one sees of it: in the gusts the wood 60 m away is half gone, at the foot more than at the top.
+//    It comes in sheets that the wind drives along, and hides the shapes of the clouds
+//  - the drops are blurred streaks some 6 pixels wide with a part of the light of the sky, seen before dark things and
+//    hardly before the sky (K. Garg, S. Nayar, "Vision and rain", 2007). The film shows them weaker still, but it stands
+//    still: in the game a cloudburst must be seen falling, so there are many of them. They fall on five walls of rain
+//    around the eye (after N. Tatarchuk, "Artist-directable real-time rain rendering in city environments", 2006).
+//    The walls are round and stand along the way the drops fall, slanted like the wind has it: a line along such a wall is
+//    a straight line in the world and on the screen. Round an upright axis the slant would bend the falling into an arc
+//  - farther than that no drop is seen for itself: long soft curtains wander through the grey
+// Under a roof nothing falls: the light probes (xrn_probes.h) know how much of the sky each place sees.
+#define XRN_COMBINE
+#include "common.h"
+#include "lmodel.h"
+#include "xrn_probes.h"
+#include "xrn_rain.h"
+#include "xrn_noise.h"
+#include "xrn_rain_air.h"
+
+#define XRN_FALL 9.0f         // m/s, a big drop
+#define XRN_STREAK 0.5f       // m, what the eye makes of its way
+#define XRN_STREAK_HALF 0.01f // m, half the width
+#define XRN_STREAK_BLUR 2.8f  // pixels, no streak is sharper than that
+#define XRN_COLUMN 0.1f       // m from streak to streak near the eye, farther off as wide on the screen
+#define XRN_ROW 0.75f         // m
+#define XRN_SPLASH 0.11f      // m from splash to splash
+
+// how open to the rain the place is; before: what to take where nothing is known
+float xrn_open(float3 P, float3 shift, float before)
+{
+	[branch] if (xrn_probe_on.x < 0.5f)
+		return before;
+	[unroll] for (int grid = 0; grid < 2; ++grid)
+	{
+		float3 p = P / xrn_probe_grid[grid].w - xrn_probe_grid[grid].xyz + shift;
+		int3 c = int3(floor(p));
+		[branch] if (all(c >= 0) && all(c < XRN_PROBE_SIZE))
+		{
+			float4 a = xrn_probe_load(grid, xrn_probe_slot(c + int3(xrn_probe_grid[grid].xyz)), 0);
+			if (a.w > 0.0f)
+				return smoothstep(0.06f, 0.2f, a.z);
+		}
+	}
+	return before;
+}
+
+// 0..1; at: angle around the way of the drops, up: metres back along it, r: distance of the wall, reach: of what stands
+// behind it (both across that way), pixel: size of a pixel there
+float xrn_streaks(float at, float up, float r, float reach, float pixel, float amount)
+{
+	float wide = max(XRN_COLUMN, 0.024f * r), columns = floor(6.2831853f * r / wide);
+	// the walls turn slowly, one way and the other: in a wall that stands still the drops keep falling down the same lines
+	float x = at / 6.2831853f * columns + (timers.x * (frac(r * 0.37f) < 0.5f ? 0.31f : -0.23f)) / wide;
+	float column = floor(x);
+	float2 h = xrn_hash22(float2(column - columns * floor(column / columns), r * 7.3f));
+	// no wall is flat: where they all met the ground at one distance, the rain would end in an arc around the feet
+	float there = step(r * (0.8f + 0.4f * frac(h.x * 7.0f + h.y)), reach);
+	float y = (up + timers.x * XRN_FALL * (0.85f + 0.3f * h.y)) / XRN_ROW + h.x * 17.0f;
+	float row = fmod(floor(y), 1021.0f);
+	float2 g = xrn_hash22(float2(row + h.x * 91.0f, h.y * 57.0f + r));
+	there *= step(g.x, amount);
+	float2 k = xrn_hash22(float2(row * 3.1f + h.y * 23.0f, column + r));
+	float half_width = max(XRN_STREAK_HALF, XRN_STREAK_BLUR * pixel);
+	// no two drops alike: each leans its own way, is as long and as bright as its size
+	float share = XRN_STREAK / XRN_ROW * (0.45f + 0.55f * k.x), along = frac(y) / share;
+	// anywhere in the column, as far as the whole streak stays inside: gaps between the columns would show as stripes
+	float margin = min(1.3f * half_width / wide, 0.45f), place = lerp(margin, 1.0f - margin, g.y);
+	float lean = (k.y - 0.5f) * (along - 0.5f) * min(0.02f, 4.0f * (min(place, 1.0f - place) - margin) * wide);
+	float away = abs((frac(x) - place) * wide - lean) / half_width;
+	float across = exp(-3.0f * away * away) * step(away, 1.3f);
+	return there * across * smoothstep(0.0f, 0.5f, along) * smoothstep(1.0f, 0.5f, along) * (0.4f + 0.6f * k.x);
+}
+
+// 0..1: water thrown up where drops land on open ground; pixel: size of a pixel there
+float xrn_splashes(float2 at, float pixel, float amount)
+{
+	float2 p = at / XRN_SPLASH, cell = floor(p);
+	float2 h = xrn_hash22(cell);
+	float phase = timers.x * (2.2f + h.x) + h.y * 9.0f, age = frac(phase) * 3.5f; // seen for a third of the time
+	float2 g = xrn_hash22(cell + fmod(floor(phase), 1021.0f) * 0.37f);
+	float size = max(0.014f + 0.026f * age, 1.4f * pixel);
+	float away = length((p - cell - 0.25f - 0.5f * g) * XRN_SPLASH) / size;
+	return step(frac(g.x * 5.0f + h.x), amount) * saturate(1.0f - age) * exp(-2.0f * away * away) * min(0.03f / size, 1.0f);
+}
+
+struct v2p_downpour // xrn_downpour.vs
+{
+	float4 hpos : SV_Position;
+	float2 tc0 : TEXCOORD0;
+	nointerpolation float3 air : TEXCOORD1;
+	nointerpolation float3 drop : TEXCOORD2;
+	nointerpolation float3 turn : TEXCOORD3;
+};
+
+uniform float4 xrn_react; // x: how much a lightning changed the light since the last frame
+
+struct xrn_downpour_out
+{
+	float4 color : SV_Target0;
+	float4 react : SV_Target1; // for the upscaler: drops leave no trail, a flash no patches
+};
+
+xrn_downpour_out main(v2p_downpour I)
+{
+	float2 pix = floor(I.tc0.xy * screen_res.xy);
+	float z = s_position.Load(int3(pix, 0)).z;
+	float3 ray = float3((pix + 0.5f) * pos_decompression_params.zw - pos_decompression_params.xy, 1.0f);
+	float len = length(ray);
+	float3 dir = mul((float3x3)m_inv_V, ray / len);
+	bool sky = z <= 0.001f;
+	// above the roofs the rain goes on up to the clouds, but the grey must not swallow them
+	float dist = sky ? min(90.0f / max(dir.y, 0.05f), 350.0f) : z * len;
+
+	// where the drops come from; gusts lean all of them a little
+	float3 from_dir = normalize(float3(I.turn.x - xrn_downpour.y / XRN_FALL, 1.0f, I.turn.y - xrn_downpour.z / XRN_FALL));
+	float3 side = normalize(float3(from_dir.y, -from_dir.x, 0.0f)), front = cross(side, from_dir);
+	float along_way = dot(dir, from_dir);
+	float2 around = float2(dot(dir, side), dot(dir, front));
+	float across_len = max(length(around), 1e-3f); // of the look, across the way of the drops
+	float at = atan2(around.x, abs(around.y) < 1e-6f ? 1e-6f : around.y) + 3.14159265f;
+	float steep = smoothstep(0.35f, 0.6f, across_len); // along the way of the drops the walls have no meaning
+	float amount = xrn_downpour.x;
+	float2 noise = xrn_noise2(pix);
+	float3 shift = float3(noise, frac(noise.x * 7.0f + noise.y));
+
+	const float walls[6] = {1.4f, 2.6f, 4.8f, 8.5f, 15.0f, 30.0f};
+	const float share[5] = {0.5f, 0.75f, 0.9f, 1.0f, 1.0f}, strength[5] = {0.42f, 0.42f, 0.38f, 0.32f, 0.25f};
+	float open = xrn_downpour.w, from = 0.0f, wet_way = 0.0f, clear_view = 1.0f, streaks = 0.0f, reach = dist * across_len;
+	[loop] for (int i = 0; i < 6 && from < dist; ++i)
+	{
+		float t = walls[i] / across_len;
+		float to = i < 5 ? 0.5f * (walls[i] + walls[i + 1]) / across_len : dist;
+		float3 P = eye_position + dir * min(t, dist);
+		[branch] if (i != 0) // next to the eye it is as open as over the eye
+			open = xrn_open(P, shift, open);
+		[branch] if (i > 3) // most of the grey lies there: one look a pixel would show as grain before the sky
+			open = 0.5f * (open + xrn_open(P, frac(shift + 0.5f), open));
+		wet_way += max(min(to, dist) - from, 0.0f) * open;
+		from = to;
+		[branch] if (i < 5 && walls[i] * 0.8f < reach && open > 0.0f && steep > 0.0f)
+		{
+			// gusts: more and less of it from place to place
+			float gust = 0.55f + 0.9f * xrn_noise21((P.xz - xrn_downpour.yz * timers.x) / 7.0f);
+			float s = xrn_streaks(at, along_way * t, walls[i], reach, t * pos_decompression_params.w,
+				saturate(amount * gust) * share[i]) * open * steep * strength[i] * (sky ? 0.3f : 1.0f);
+			streaks += clear_view * s;
+			clear_view *= 1.0f - s;
+		}
+	}
+	[branch] if (!sky && dist > 1.0f && dist < 14.0f && xrn_downpour.w > 0.0f)
+	{
+		float up = mul((float3x3)m_inv_V, gbuf_unpack_normal(s_position.Load(int3(pix, 0)).xy)).y;
+		float s = smoothstep(0.75f, 0.9f, up) * xrn_open(eye_position + dir * dist, shift, xrn_downpour.w) * smoothstep(14.0f, 9.0f, dist);
+		[branch] if (s > 0.0f)
+		{
+			float2 ground = eye_position.xz + dir.xz * dist;
+			s *= 0.6f * xrn_splashes(ground, dist * pos_decompression_params.w, amount);
+			streaks += clear_view * s;
+			clear_view *= 1.0f - s;
+		}
+	}
+	float sheet = 0.6f + 0.8f * xrn_noise21((eye_position.xz + dir.xz * min(dist, 60.0f) - xrn_downpour.yz * timers.x) / 23.0f);
+	// curtains: seen against the distance, some tens of metres off
+	// low over the ground only: higher up they would run together over the eye like a fan of dark rays
+	float far_way = smoothstep(12.0f, 40.0f, dist) * smoothstep(0.4f, 0.12f, dir.y);
+	float2 veil = float2(at * 26.0f, along_way / across_len * 1.6f + timers.x * 0.45f);
+	// the angle starts again behind the eye: the last of it goes over into the first, or there would be a seam
+	float2 veil_first = veil - float2(6.2831853f * 26.0f, 0.0f);
+	float over = smoothstep(5.8f, 6.2831853f, at);
+	float curtain = lerp(xrn_noise21(veil), xrn_noise21(veil_first), over);
+	float folds = lerp(xrn_noise21(veil * float2(2.3f, 1.4f) + 5.0f), xrn_noise21(veil_first * float2(2.3f, 1.4f) + 5.0f), over);
+	sheet *= 1.0f + far_way * 0.9f * (0.6f * curtain + 0.4f * folds - 0.5f);
+	// what the drops throw up hangs low over the ground
+	sheet *= sky ? 1.0f : 0.85f + 0.3f * exp(-max(dir.y * dist + 1.7f, 0.0f) / 7.0f);
+	float seen = exp(-xrn_rain_grey(amount) * wet_way * sheet);
+
+	xrn_downpour_out o;
+	o.color = float4(I.air * (1.0f - seen) * clear_view + I.drop * streaks, 1.0f - seen * clear_view);
+	o.react = float4(max(saturate(streaks * 2.0f) * 0.9f, xrn_react.x), 0.0f, 0.0f, 1.0f);
+	return o;
+}

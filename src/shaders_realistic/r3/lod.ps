@@ -1,0 +1,53 @@
+// lod.ps: X-Ray Native Realistic: far trees, two pictures of the tree blended by the angle it is seen from. The same
+// leaves as near the eye (class 6: light passes through them, no gloss), so a tree does not change when it turns into its
+// picture. MSAA keeps the installed shader.
+#if defined(USE_MSAA)
+#include "@mods\r3\lod.ps"
+#else
+#define XRN_AREF
+#include "xrn_gbuffer.h"
+
+struct xrn_lod_in // the installed vertex shader's output
+{
+	float3 position : TEXCOORD0;
+	float2 tc0 : TEXCOORD1;
+	float2 tc1 : TEXCOORD2;
+	float4 af : COLOR1; // x: hemi scale, z: alpha, w: blend
+#if XRN_GBUFFER_VELOCITY
+	float4 vel_curr : VEL_CURRENT;
+	float4 vel_prev : VEL_PREVIOUS;
+#endif
+	float4 hpos : SV_Position;
+};
+
+xrn_gbuffer main(xrn_lod_in I)
+{
+	float4 colour = lerp(s_base.Sample(smp_base, I.tc0), s_base.Sample(smp_base, I.tc1), I.af.w);
+#ifdef XRN_COVERAGE
+	uint covers = xrn_covered(colour.a - 96.0f / 255.0f, fwidth(colour.a), xrn_dots(I.hpos.xy + 7.0f));
+#else
+	clip(colour.a - 96.0f / 255.0f);
+#endif
+	// the picture comes in dot by dot while the tree is still whole, then the tree goes (xrn_gbuffer_base.h)
+	clip(saturate(I.af.z * 2.0f) - xrn_dots(I.hpos.xy));
+	float4 shape = lerp(s_hemi.Sample(smp_linear, I.tc0), s_hemi.Sample(smp_linear, I.tc1), I.af.w); // normal, hemi
+	float3 N = normalize(shape.xyz * 2.0f - 1.0f + float3(0.0f, 0.0f, 1e-3f));
+
+#ifdef MAT_FLORA_SENTINEL
+	float mtl = MAT_FLORA_SENTINEL;
+#else
+	float mtl = xmaterial;
+#endif
+	xrn_gbuffer O = xrn_pack(N, shape.w * I.af.x, I.position, mtl, colour.rgb, 0.2f, 1.0f, 0.0f);
+#if XRN_MATERIAL_RT
+	O.material = float4(0.0f, 0.3f, 6.0f / 7.0f, 1.0f);
+#endif
+#if XRN_GBUFFER_VELOCITY
+	O.velocity = xrn_velocity(I.vel_curr, I.vel_prev, -0.5f);
+#endif
+#ifdef XRN_COVERAGE
+	O.covers = covers;
+#endif
+	return O;
+}
+#endif

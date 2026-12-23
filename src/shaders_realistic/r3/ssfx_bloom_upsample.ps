@@ -1,0 +1,19 @@
+// ssfx_bloom_upsample.ps: X-Ray Native Realistic: the halo built up from the widest ring to the narrowest
+#include "common.h"
+
+Texture2D s_downsample;    // this ring, half the size of the target; s_bloom: all wider ones, the same size
+uniform float4 blur_setup; // xy: size of the target
+
+float4 main(p_screen I) : SV_Target
+{
+	float2 uv = I.tc0.xy, s = 2.0f / blur_setup.xy;
+	float3 wide = 0.0f, ring = 0.0f;
+	[unroll] for (int y = -1; y <= 1; ++y)
+	[unroll] for (int x = -1; x <= 1; ++x)
+	{
+		float w = (2 - abs(x)) * (2 - abs(y)) / 16.0f;
+		wide += s_bloom.SampleLevel(smp_rtlinear, uv + s * float2(x, y), 0).rgb * w;
+	}
+	ring = s_downsample.SampleLevel(smp_rtlinear, uv, 0).rgb;
+	return float4(lerp(ring, wide, 0.6f), 1.0f);
+}

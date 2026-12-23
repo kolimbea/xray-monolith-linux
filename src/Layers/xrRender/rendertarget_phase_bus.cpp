@@ -554,6 +554,7 @@ static void bus_pass_compute(bus_pass_run& r)
 	bus_pass_time(r, t);
 	SPass& P = *r.shader->E[0]->passes[0];
 	RCache.set_States(P.state);
+	RCache.pass_textures = P.T._get();
 	RCache.set_Constants(P.constants);
 	RCache.set_Textures(P.T);
 	RCache.set_CS(P.cs);

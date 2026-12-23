@@ -1,0 +1,44 @@
+// ssfx_motion_blur.ps: X-Ray Native Realistic: what moves during the exposure is drawn out along its way. The amount
+// follows time, not frames: the same at 30 and at 120 frames a second.
+#include "common.h"
+#include "xrn_trace.h"
+
+uniform float4 ssfx_timedelta;  // x: seconds since the last frame
+uniform float4 ssfx_motionblur; // x: samples, y: strength, z: first person only
+#ifdef USE_MSAA
+Texture2DMS<float4> ssfx_motion_vectors;
+#else
+Texture2D ssfx_motion_vectors;
+#endif
+
+float4 main(p_screen I) : SV_Target
+{
+	float3 frame = s_image.Load(int3(I.hpos.xy, 0), 0).rgb;
+	float3 motion = XRN_LOAD(ssfx_motion_vectors, I.hpos.xy).xyz;
+	bool weapon = motion.z > 0.5f;
+	[branch] if (ssfx_motionblur.z > 0.0f && !weapon)
+		return float4(frame, 1.0f);
+	float2 way = motion.xy * ssfx_motionblur.y / (60.0f * max(ssfx_timedelta.x, 1.0f / 240.0f));
+	way *= min(1.0f, 0.05f / max(length(way), 1e-5f)); // a jump of the camera is no motion
+	int count = int(clamp(length(way * screen_res.xy), 0.0f, clamp(ssfx_motionblur.x, 1.0f, 16.0f)));
+	[branch] if (count < 2)
+		return float4(frame, 1.0f);
+	float z = XRN_LOAD(s_position, I.hpos.xy).z;
+	z = z > 0.001f ? z : 1e4f;
+	float shift = xrn_trace_noise(I.hpos.xy) - 0.5f;
+	float3 sum = SRGBToLinear(frame);
+	float weight = 1.0f;
+	[loop] for (int i = 0; i < count; ++i)
+	{
+		float2 uv = I.hpos.xy * screen_res.zw + way * ((i + 0.5f + shift) / count - 0.5f);
+		if (any(uv <= 0.0f) || any(uv >= 1.0f))
+			continue;
+		float zs = XRN_LOAD(s_position, uv * screen_res.xy).z;
+		// what stands before the moving background is not smeared into it
+		if (zs > 0.001f && zs < z * 0.9f - 0.05f)
+			continue;
+		sum += SRGBToLinear(s_image.SampleLevel(smp_rtlinear, uv, 0).rgb);
+		weight += 1.0f;
+	}
+	return float4(LinearTosRGB(sum / weight), 1.0f);
+}

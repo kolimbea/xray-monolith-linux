@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="windows-1251"?>
+<string_table>
+    <string id="ui_mm_menu_xrn_realistic"><text>Реалистик</text></string>
+    <string id="ui_mm_title_xrn_realistic"><text>X-Ray Native Realistic</text></string>
+    <string id="ui_mm_desc_xrn_realistic"><text>Собственная графика движка. Включается и выключается в лаунчере. При включённом MSAA большая часть эффектов не работает.</text></string>
+    <string id="ui_mm_lst_xrn_quality_1"><text>Низкое</text></string>
+    <string id="ui_mm_lst_xrn_quality_2"><text>Среднее</text></string>
+    <string id="ui_mm_lst_xrn_quality_3"><text>Высокое</text></string>
+    <string id="ui_mm_video_xrn_realistic_quality"><text>Качество</text></string>
+    <string id="ui_mm_video_xrn_realistic_quality_desc"><text>Низкое: для слабых карт, без лучей солнца, дальнего дождя, наших облаков и отражённого света. Среднее: без теней травы и мелких теней от ламп. Высокое: всё включено.</text></string>
+    <string id="ui_mm_video_xrn_realistic_budget"><text>Предел времени видеокарты, мс</text></string>
+    <string id="ui_mm_video_xrn_realistic_budget_desc"><text>Если кадр занимает у видеокарты больше времени, эффекты становятся менее точными. 16 - это около 60 кадров в секунду. 0 - без предела.</text></string>
+    <string id="ui_mm_video_xrn_realistic_sky"><text>Небо и облака</text></string>
+    <string id="ui_mm_video_xrn_realistic_sky_desc"><text>Синева воздуха и объёмные облака. Нужно среднее качество.</text></string>
+    <string id="ui_mm_video_xrn_realistic_air"><text>Лучи солнца и туман</text></string>
+    <string id="ui_mm_video_xrn_realistic_air_desc"><text>Лучи солнца и ламп в дымке, туман в низинах. Нужно среднее качество.</text></string>
+    <string id="ui_mm_video_xrn_realistic_rain"><text>Дальний дождь</text></string>
+    <string id="ui_mm_video_xrn_realistic_rain_desc"><text>Дождь дальше капель вокруг игрока. Нужно среднее качество.</text></string>
+    <string id="ui_mm_video_xrn_realistic_water"><text>Вода</text></string>
+    <string id="ui_mm_video_xrn_realistic_water_desc"><text>Наша вода вместо воды установленных модов.</text></string>
+    <string id="ui_mm_video_xrn_realistic_bounce"><text>Отражённый свет</text></string>
+    <string id="ui_mm_video_xrn_realistic_bounce_desc"><text>Свет, отражённый от стен и земли. Нужно среднее качество.</text></string>
+    <string id="ui_mm_video_xrn_realistic_probes"><text>Отражённый свет вне кадра</text></string>
+    <string id="ui_mm_video_xrn_realistic_probes_desc"><text>То же от того, чего нет в кадре.</text></string>
+    <string id="ui_mm_video_xrn_realistic_grass_shadow"><text>Тени травы</text></string>
+    <string id="ui_mm_video_xrn_realistic_grass_shadow_desc"><text>Трава рядом с игроком отбрасывает тени. Нужно высокое качество.</text></string>
+    <string id="ui_mm_video_xrn_realistic_steps"><text>Следы</text></string>
+    <string id="ui_mm_video_xrn_realistic_steps_desc"><text>Следы на мягкой земле.</text></string>
+    <string id="ui_mm_video_xrn_realistic_cloud_shadows"><text>Тени облаков</text></string>
+    <string id="ui_mm_video_xrn_realistic_cloud_shadows_desc"><text>Насколько темнеет земля под облаком. 0 - выключено.</text></string>
+</string_table>

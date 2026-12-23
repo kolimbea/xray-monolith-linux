@@ -8,6 +8,25 @@
 #include "FLOD.h"
 #include "ParticleGroup.h"
 #include "FTreeVisual.h"
+#include "../../xrCore/ShaderSet.h"
+#include "ab_select.h"
+
+namespace xrvk
+{
+bool gpu_limited(); // vkDXGI.cpp
+}
+
+extern int ps_r__near_first; // xrRender_console.cpp
+
+// More program binds for fewer shaded pixels: worth it only while the GPU is the limit (r__near_first 1; 2: always)
+static bool near_first()
+{
+#ifdef USE_VK
+	if (ps_r__near_first == 1 && !xrvk::gpu_limited())
+		return false;
+#endif
+	return ps_r__near_first && !xrvk::ab_old_path("near_first");
+}
 
 using namespace R_dsgraph;
 
@@ -337,6 +356,18 @@ void CDSGraphManager::r_dsgraph_insert_dynamic(dxRender_Visual *pVisual, Fmatrix
 	}
 }
 
+// The leaves of a tree go dot by dot in the second half of the way to its picture (shaders_realistic/r3/lod.ps); the mods'
+// shaders do not read the value
+static void xrn_tree_fade(FLOD* lod, float ssa, bool shadows)
+{
+	if (shadows || !ShaderSet::active())
+		return;
+	const float shown = clampr(2.f * (ssa - r_ssaLOD_B) / _max(r_ssaLOD_A - r_ssaLOD_B, EPS_S), 0.f, 1.f);
+	for (IRenderVisual* v : lod->children)
+		if (dxRender_Visual* child = (dxRender_Visual*)v; child->Type == MT_TREE_ST || child->Type == MT_TREE_PM)
+			static_cast<FTreeVisual*>(child)->shown = shown;
+}
+
 extern float ps_r__ssaDISCARD_exp;
 extern float ps_r__ssaDISCARD_fade_k;
 void CDSGraphManager::r_dsgraph_insert_static(dxRender_Visual *pVisual)
@@ -420,7 +451,8 @@ void CDSGraphManager::r_dsgraph_insert_static(dxRender_Visual *pVisual)
 
 	// Water rendering
 #if RENDER==R_R4
-	if (sh->flags.isWater && RImplementation.o.ssfx_water)
+	extern bool xrn_water_on(); // xrRenderPC_R4/r4_rendertarget_xrn_passes.cpp
+	if (sh->flags.isWater && (RImplementation.o.ssfx_water || xrn_water_on()))
 	{
 		RGraph.mapWater.emplace_back(distSQ, SSA, nullptr, pVisual, &Fidentity, sh, false);
 		return;
@@ -488,6 +520,25 @@ void CDSGraphManager::AddToRenderQueue(R_dsgraph::RenderQueue& queue, const R_ds
 	}
 
 	queue.emplace_back(item, pass);
+#if RENDER == R_R4
+	if (this == &RImplementation.GMBase && near_first())
+	{
+		// Near to far in half-octave steps from 2 m on, by material within a step: what stands behind is thrown out by the
+		// depth test before its shader runs. The ground hides little and is hidden by all, and its shader is the dearest: last.
+		u64 step = 15;
+		const dxRender_Visual* v = item.pVisual;
+		if (!(v->shader && v->shader->E[0] && v->shader->E[0]->flags.isLandscape))
+		{
+			Fvector at = v->vis.sphere.P;
+			if (item.pMatrix)
+				item.pMatrix->transform_tiny(at);
+			const float d2 = Device.vCameraPosition.distance_to_sqr(at);
+			step = u64(clampr(int(log2f(_max(d2, 1.f)) - 2.f), 0, 14));
+		}
+		u64& high = queue.back().sortKey.high;
+		high = step << 60 | high >> 4; // the drawing compares the pointers, not the key
+	}
+#endif
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -721,6 +772,7 @@ void CDSGraphManager::add_Static(IRenderVisual* piVisual, CFrustum& frustum, u32
 #endif
 		{
 			// Add all children, perform tests
+			xrn_tree_fade(pV, ssa, i_mask[CDSGraphManager::fl_shmap]);
 			add_leafs_Static(pV->children);
 		}
 	}break;
@@ -888,6 +940,7 @@ void CDSGraphManager::add_leaf_Static(dxRender_Visual* pVisual)
 		if (ssa > r_ssaLOD_B)
 #endif
 		{
+			xrn_tree_fade(pV, ssa, i_mask[CDSGraphManager::fl_shmap]);
 			// Add all children, doesn't perform any tests
 			add_leafs_Static(pV->children);
 		}

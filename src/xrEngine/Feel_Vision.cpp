@@ -264,13 +264,17 @@ void Vision::o_trace(Fvector& P, float dt, float vis_threshold)
 				}
 			}
 			// Log("Vis",feel_params.vis);
-			g_SpatialSpace->q_ray(r_spatial, 0, STYPE_VISIBLEFORAI, P, D, f);
+			// behind a wall already: what else stands in the way changes nothing
+			if (feel_params.vis < feel_params.vis_threshold)
+				r_spatial.clear();
+			else
+				g_SpatialSpace->q_ray(r_spatial, 0, STYPE_VISIBLEFORAI, P, D, f);
 
 			RD.flags = CDB::OPT_ONLYFIRST;
 
 			bool collision_found = false;
 
-			for (ISpatialShared Ptr : r_spatial)
+			for (const ISpatialShared& Ptr : r_spatial)
 			{
 				CObject const* object = Ptr->dcast_CObject();
 
@@ -281,7 +285,7 @@ void Vision::o_trace(Fvector& P, float dt, float vis_threshold)
 					continue;
 
 #ifdef SPATIAL_CHANGE
-				if (object->SpatialComponent->spatial.type & STYPE_FEELVISIONIGNORE)
+				if (object && object->SpatialComponent->spatial.type & STYPE_FEELVISIONIGNORE)
 					/* See through objects that have the flag. */
 					continue;
 #endif

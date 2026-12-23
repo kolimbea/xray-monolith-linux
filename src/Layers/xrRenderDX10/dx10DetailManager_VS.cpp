@@ -8,6 +8,7 @@
 #include "../../xrEngine/Environment.h"
 
 #include "../xrRenderDX10/dx10BufferUtils.h"
+float grass_shadow_cascades(); // xrRender_console.cpp
 #if defined(USE_VK)
 #include "../xrRenderVK/vkCore.h"
 #include "../xrRender/ab_select.h"
@@ -220,6 +221,17 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 				(unsigned long long)s_pip_grass_seen);
 	}
 
+	// a shadow map takes only the cells it can see; the margin is for the wind and for bent grass
+	const bool outside_view = !outdoor_visible || (smap_light && !light_sees_outdoor);
+	const bool smap_cull = RImplementation.phase == CRender::PHASE_SMAP;
+	CFrustum smap_view;
+	if (smap_cull)
+	{
+		Fmatrix view_project;
+		view_project.mul(RCache.get_xform_project(), RCache.get_xform_view());
+		smap_view.CreateFromMatrix(view_project, FRUSTUM_P_LRTB);
+	}
+
 	CEnvDescriptor& desc = *g_pGamePersistent->Environment().CurrentEnv;
 	Fvector c_sun, c_ambient, c_hemi;
 	c_sun.set(desc.sun_color.x, desc.sun_color.y, desc.sun_color.z);
@@ -304,7 +316,7 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 	for (u32 O = 0; O < objects.size(); O++)
 	{
 		CDetail& Object = *objects[O];
-		xr_vector<SlotItemVec*>& vis = list[O];
+		xr_vector<VisibleCell>& vis = list[O];
 		if (!vis.empty())
 		{
 			for (u32 iPass = 0; iPass < Object.shader->E[lod_id]->passes.size(); ++iPass)
@@ -364,53 +376,54 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 
 				u32 dwBatch = 0;
 
-				xr_vector<SlotItemVec*>::iterator _vI = vis.begin();
-				xr_vector<SlotItemVec*>::iterator _vE = vis.end();
-				for (; _vI != _vE; _vI++)
+				for (const VisibleCell& cell : vis)
 				{
-					SlotItemVec* items = *_vI;
-					SlotItemVecIt _iI = items->begin();
-					SlotItemVecIt _iE = items->end();
-					for (; _iI != _iE; _iI++)
-					{
-						SlotItem& Instance = **_iI;
+					if (outside_view)
+						break;
 
-						if (!outdoor_visible)
+					// what is the same for a whole cell
+					if (smap_light && L->position.distance_to_sqr(cell.center) >= _sqr(L->range))
+						continue;
+
+					float scale = 1.f;
+
+					// Sort of fade using the scale
+					// fade_distance == -1 use light_position to define "fade", anything else uses fade_distance
+					if (fade_distance <= -1)
+						scale *= 1.0f - cell.center.distance_to_xz_sqr(light_position) * 0.005f;
+					else if (cell.distance > fade_distance)
+						scale *= 1.0f - abs(cell.distance - fade_distance) * 0.005f;
+					if (scale <= 0)
+						continue;
+
+					if (smap_cull)
+					{
+						u32 mask = 0xff;
+						Fvector center = cell.center;
+						if (fcvNone == smap_view.testSphere(center, cell.radius + 1.f, mask))
+							continue;
+					}
+
+					for (Blade& Instance : *cell.blades)
+					{
+						if (Instance.ex.w != Instance.alpha_target)
+						{
+							Instance.ex.w += GoToValue(Instance.ex.w, Instance.alpha_target);
+							Instance.item->alpha = Instance.ex.w; // the blades are built again from the items
+						}
+						if (Instance.ex.w <= 0)
 							continue;
 
-						if (smap_light)
-						{
-							if (!light_sees_outdoor)
-								continue;
-
-							if (L->position.distance_to_sqr(Instance.position) >= _sqr(L->range))
-								continue;
-						}
-
-						u32 base = dwBatch * 4;
-
-						Instance.alpha += GoToValue(Instance.alpha, Instance.alpha_target);
-
-						float scale = 1.f;
-
-						// Sort of fade using the scale
-						// fade_distance == -1 use light_position to define "fade", anything else uses fade_distance
-						if (fade_distance <= -1)
-							scale *= 1.0f - Instance.position.distance_to_xz_sqr(light_position) * 0.005f;
-						else if (Instance.distance > fade_distance)
-							scale *= 1.0f - abs(Instance.distance - fade_distance) * 0.005f;
-
-						if (scale <= 0 || Instance.alpha <= 0)
-							break;
-
-						Fmatrix& M = Instance.mRotY_calculated;
+						const u32 base = dwBatch * 4;
+						const Fvector4* row = Instance.row;
+						const auto blade_scale = [row] { return _sqrt(_sqr(row[0].x) + _sqr(row[1].x) + _sqr(row[2].x)); };
 						if (pip_cull)
 						{
 							// after the alpha step above, so fading advances exactly as without the cull
 							// bound: the model's sphere at the instance scale, plus room for wind sway and bending
-							const float s_total = M.i.magnitude() * scale;
+							const float s_total = blade_scale() * scale;
 							const float r = (Object.bv_sphere.P.magnitude() + Object.bv_sphere.R) * s_total;
-							Fvector at = {M._41, M._42, M._43};
+							Fvector at = {row[0].w, row[1].w, row[2].w};
 							++s_pip_grass_seen;
 							u32 mask = 0xff;
 							if (fcvNone == pip_view.testSphere(at, r * 1.5f + 1.f, mask))
@@ -422,41 +435,42 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 						if (instanced)
 						{
 							// the shader rebuilds the matrix as setHPB(hpb) * scale (its setMatrix() is Fmatrix::setHPB)
-							const float s = M.i.magnitude();
-							if (s <= EPS_S)
+							if (Instance.angles_scale < 0)
+							{
+								const float s = Instance.angles_scale = blade_scale();
+								if (s > EPS_S)
+								{
+									Fmatrix R;
+									R.identity();
+									R.i.set(row[0].x, row[1].x, row[2].x).div(s);
+									R.j.set(row[0].y, row[1].y, row[2].y).div(s);
+									R.k.set(row[0].z, row[1].z, row[2].z).div(s);
+									R.getHPB(Instance.angles);
+								}
+							}
+							if (Instance.angles_scale <= EPS_S)
 								continue;
-							Fmatrix R = M;
-							R.i.div(s);
-							R.j.div(s);
-							R.k.div(s);
 							InstanceData &d = hw_InstData.emplace_back();
-							R.getHPB(d.hpb);
-							d.scale = s * scale;
-							d.pos.set(M._41, M._42, M._43);
+							d.hpb = Instance.angles;
+							d.scale = Instance.angles_scale * scale;
+							d.pos.set(row[0].w, row[1].w, row[2].w);
 							// |hemi| = hemisphere light; the sign carries the sun term (0 or 0.5 in the shader)
-							d.hemi = _max(Instance.c_hemi, 1.f / 255.f) * (Instance.c_sun > 0.25f ? 1.f : -1.f);
-							d.exdata.set(Instance.normal.x, Instance.normal.y, Instance.normal.z, Instance.alpha);
+							d.hemi = _max(Instance.light.w, 1.f / 255.f) * (Instance.light.x > 0.25f ? 1.f : -1.f);
+							d.exdata = Instance.ex;
 							continue;
 						}
 
-						// Build matrix ( 3x4 matrix, last row - color )
-						c_storage[base + 0].set(M._11 * scale, M._21 * scale, M._31 * scale, M._41);
-						c_storage[base + 1].set(M._12 * scale, M._22 * scale, M._32 * scale, M._42);
-						c_storage[base + 2].set(M._13 * scale, M._23 * scale, M._33 * scale, M._43);
-						//RCache.set_ca(&*constArray, base+0, M._11*scale,	M._21*scale,	M._31*scale,	M._41	);
-						//RCache.set_ca(&*constArray, base+1, M._12*scale,	M._22*scale,	M._32*scale,	M._42	);
-						//RCache.set_ca(&*constArray, base+2, M._13*scale,	M._23*scale,	M._33*scale,	M._43	);
-
-						// Build color
-						// R2 only needs hemisphere
-						float h = Instance.c_hemi;
-						float s = Instance.c_sun;
-						c_storage[base + 3].set(s, s, s, h);
+						// 3x4 matrix, last row - color; R2 only needs hemisphere
+						if (scale == 1.f)
+							CopyMemory(c_storage + base, row, 3 * sizeof(Fvector4));
+						else
+							for (u32 r = 0; r < 3; r++)
+								c_storage[base + r].set(row[r].x * scale, row[r].y * scale, row[r].z * scale, row[r].w);
+						c_storage[base + 3] = Instance.light;
 
 						if (c_ExData)
-							c_ExData[dwBatch].set(Instance.normal.x, Instance.normal.y, Instance.normal.z, Instance.alpha);
+							c_ExData[dwBatch] = Instance.ex;
 
-						//RCache.set_ca(&*constArray, base+3, s,				s,				s,				h		);
 						dwBatch ++;
 						if (dwBatch == hw_BatchSize)
 						{
@@ -527,7 +541,7 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 			}
 			// Clean up
 			// KD: we must not clear vis on r2 since we want details shadows
-			if (ps_ssfx_grass_shadows.x <= 0)
+			if (grass_shadow_cascades() <= 0)
 			{
 				if (!psDeviceFlags2.test(rsGrassShadow) || RImplementation.PHASE_NORMAL == RImplementation.phase) // phase normal without shadows
 					vis.clear_not_free();

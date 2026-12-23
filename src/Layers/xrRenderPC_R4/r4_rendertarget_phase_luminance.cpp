@@ -17,6 +17,8 @@ struct v_filter
 };
 #pragma pack(pop)
 
+void xrn_luminance_constants(); // r4_rendertarget_xrn_passes.cpp
+
 void CRenderTarget::phase_luminance()
 {
 	u32 Offset = 0;
@@ -158,6 +160,7 @@ void CRenderTarget::phase_luminance()
 		RCache.set_Element(s_luminance->E[2]);
 		RCache.set_Geometry(g_bloom_filter);
 		RCache.set_c("MiddleGray", _result.x, _result.y, _result.z, f_luminance_adapt);
+		xrn_luminance_constants();
 		RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 	}
 

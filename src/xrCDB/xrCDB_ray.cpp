@@ -11,6 +11,8 @@
 using namespace CDB;
 using namespace Opcode;
 
+// The options are template arguments: they were tested again in every node of the tree
+template <bool bCull, bool bFirst, bool bNearest>
 class _MM_ALIGN16 cform_ray_collider
 {
 public:
@@ -20,15 +22,6 @@ public:
 
 	ray_t ray;
 	float rRange;
-	float rRange2;
-
-	bool bSSE = false;
-	bool bCull = false;
-	bool bFirst = false;
-	bool bNearest = false;
-
-	cform_ray_collider(bool SSE, bool Cull, bool First, bool Nearest)
-		:bSSE(SSE), bCull(Cull), bFirst(First), bNearest(Nearest) {}
 
 	IC void _init(COLLIDER* CL, Fvector* V, TRI* T, const Fvector& C, const Fvector& D, float R)
 	{
@@ -39,32 +32,6 @@ public:
 		ray.inv_dir.set(1.f, 1.f, 1.f).div(D);
 		ray.fwd_dir.set(D);
 		rRange = R;
-		rRange2 = R * R;
-		if (!bSSE)
-		{
-			// for FPU - zero out inf
-			if (_abs(D.x) > flt_eps)
-			{
-			}
-			else ray.inv_dir.x = 0;
-			if (_abs(D.y) > flt_eps)
-			{
-			}
-			else ray.inv_dir.y = 0;
-			if (_abs(D.z) > flt_eps)
-			{
-			}
-			else ray.inv_dir.z = 0;
-		}
-	}
-
-	// fpu
-	ICF BOOL _box_fpu(const Fvector& bCenter, const Fvector& bExtents, Fvector& coord)
-	{
-		Fbox BB;
-		BB.min.sub(bCenter, bExtents);
-		BB.max.add(bCenter, bExtents);
-		return isect_fpu(BB.min, BB.max, ray, coord);
 	}
 
 	// sse
@@ -153,7 +120,6 @@ public:
 					R.verts[2] = verts[tris[prim].verts[2]];
 					R.dummy = tris[prim].dummy;
 					rRange = r;
-					rRange2 = r * r;
 				}
 			}
 			else
@@ -168,7 +134,6 @@ public:
 				R.verts[2] = verts[tris[prim].verts[2]];
 				R.dummy = tris[prim].dummy;
 				rRange = r;
-				rRange2 = r * r;
 			}
 		}
 		else
@@ -185,42 +150,52 @@ public:
 		}
 	}
 
-void _stab(const AABBNoLeafNode* node)
-{
-	// Intersection filter stoping 
-	//if (!continue_work)
-	//	return;
-
-	// Actual ray/aabb test
-	if (bSSE)
+	// does the ray reach the node's box within the range; dist: where it enters
+	ICF bool _reached(const AABBNoLeafNode* node, float& dist)
 	{
-		// Should help
+		return _box_sse((Fvector&)node->mAABB.mCenter, (Fvector&)node->mAABB.mExtents, dist) && !(dist > rRange);
+	}
+
+	// the box of the node was tested by the caller
+	void _stab(const AABBNoLeafNode* node)
+	{
 		_mm_prefetch((char*)node->GetNeg(), _MM_HINT_NTA);
 
-	// use SSE
-	float d;
-	if (!_box_sse((Fvector&)node->mAABB.mCenter, (Fvector&)node->mAABB.mExtents, d)) return;
-	if (d > rRange) return;
+		if (bNearest && !bFirst) // with 'first' any hit is the answer, and which one depends on the order
+		{
+			// Triangles first, then the nearer child: each hit shortens the ray, and what is behind it is never entered
+			const AABBNoLeafNode* child[2] = {};
+			float dist[2] = {};
+			if (node->HasLeaf()) _prim(node->GetPrimitive());
+			else child[0] = node->GetPos();
+			if (node->HasLeaf2()) _prim(node->GetPrimitive2());
+			else child[1] = node->GetNeg();
+			for (int i = 0; i < 2; ++i)
+				if (child[i] && !_reached(child[i], dist[i])) child[i] = nullptr;
+			const int nearer = child[0] && child[1] && dist[1] < dist[0] ? 1 : 0;
+			if (child[nearer]) _stab(child[nearer]);
+			if (child[nearer ^ 1] && !(dist[nearer ^ 1] > rRange)) _stab(child[nearer ^ 1]);
+			return;
+		}
+
+		float dist;
+		// 1st chield
+		if (node->HasLeaf()) _prim(node->GetPrimitive());
+		else if (_reached(node->GetPos(), dist)) _stab(node->GetPos());
+
+		// Early exit for "only first"
+		if (bFirst && dest->r_count()) return;
+
+		// 2nd chield
+		if (node->HasLeaf2()) _prim(node->GetPrimitive2());
+		else if (_reached(node->GetNeg(), dist)) _stab(node->GetNeg());
 	}
-	else
+
+	void _run(const AABBNoLeafNode* root)
 	{
-		// use FPU
-		Fvector P;
-		if (!_box_fpu((Fvector&)node->mAABB.mCenter, (Fvector&)node->mAABB.mExtents, P)) return;
-		if (P.distance_to_sqr(ray.pos) > rRange2) return;
+		float dist;
+		if (_reached(root, dist)) _stab(root);
 	}
-
-	// 1st chield
-	if (node->HasLeaf()) _prim(node->GetPrimitive());
-	else _stab(node->GetPos());
-
-	// Early exit for "only first"
-	if (bFirst && dest->r_count()) return;
-
-	// 2nd chield
-	if (node->HasLeaf2()) _prim(node->GetPrimitive2());
-	else _stab(node->GetNeg());
-}
 };
 
 void COLLIDER::ray_query(const MODEL* m_def, const Fvector& r_start, const Fvector& r_dir, float r_range)
@@ -242,13 +217,20 @@ void COLLIDER::ray_query(const MODEL* m_def, const Fvector& r_start, const Fvect
 	const AABBNoLeafNode* N = T->GetNodes();
 	r_clear();
 
-	// SSE
-	// Binary dispatcher
-	const bool OptCull    = ray_mode & OPT_CULL;
-	const bool OptFirst   = ray_mode & OPT_ONLYFIRST;
-	const bool OptNearest = ray_mode & OPT_ONLYNEAREST;
-
-	cform_ray_collider RC(CPU::ID.feature && _CPU_FEATURE_SSE, !!(ray_mode&OPT_CULL), !!(ray_mode&OPT_ONLYFIRST), !!(ray_mode&OPT_ONLYNEAREST));
-	RC._init(this, m_def->verts, m_def->tris, r_start, r_dir, r_range);
-	RC._stab(N);
+	auto run = [&](auto RC)
+	{
+		RC._init(this, m_def->verts, m_def->tris, r_start, r_dir, r_range);
+		RC._run(N);
+	};
+	switch ((ray_mode & OPT_CULL ? 1 : 0) | (ray_mode & OPT_ONLYFIRST ? 2 : 0) | (ray_mode & OPT_ONLYNEAREST ? 4 : 0))
+	{
+	case 0: run(cform_ray_collider<false, false, false>()); break;
+	case 1: run(cform_ray_collider<true, false, false>()); break;
+	case 2: run(cform_ray_collider<false, true, false>()); break;
+	case 3: run(cform_ray_collider<true, true, false>()); break;
+	case 4: run(cform_ray_collider<false, false, true>()); break;
+	case 5: run(cform_ray_collider<true, false, true>()); break;
+	case 6: run(cform_ray_collider<false, true, true>()); break;
+	default: run(cform_ray_collider<true, true, true>()); break;
+	}
 }

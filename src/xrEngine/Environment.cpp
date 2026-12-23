@@ -6,6 +6,9 @@
 #endif
 
 #include "Environment.h"
+#include "xrn_breath.h"
+#include "IGame_Persistent.h"
+#include <atomic>
 #include "xr_efflensflare.h"
 #include "Rain.h"
 #include "thunderbolt.h"
@@ -294,6 +297,88 @@ void CEnvironment::ChangeGameTime(float game_time)
 {
 	fGameTime = NormalizeTime(fGameTime + game_time);
 };
+
+// day of the game's calendar, 1 = January 1st: set by the level, read by the renderer for the stars
+int g_game_day_of_year = 299;
+int ps_r__realistic_days = 0; // r__realistic_days: this many days later for the season and the moon
+float g_game_moon_age = .5f; // 0 new moon, .5 full moon (xrGame/Level.cpp)
+
+// temperature of the air outdoors, degrees Celsius: the climate of the Zone by day of the year and hour
+float xrn_air_temperature()
+{
+	CEnvironment& env = g_pGamePersistent->Environment();
+	const float season = 8.5f - 13.f * _cos(PI_MUL_2 * float(g_game_day_of_year - 20) / 365.f);
+	// clouds keep the days cooler and the nights warmer
+	const float clear = 1.f - .6f * clampr(env.CurrentEnv->rain_density * 3.f, 0.f, 1.f);
+	return season + 5.f * clear * _cos(PI_MUL_2 * (env.GetGameTime() / 3600.f - 15.f) / 24.f);
+}
+
+float xrn_night_cooling()
+{
+	const float hour = g_pGamePersistent->Environment().GetGameTime() / 3600.f;
+	const float night = clampr((hour < 12.f ? hour + 24.f : hour) - 21.f, 0.f, 9.f) / 9.f;
+	const float day = clampr((hour < 12.f ? 10.f - hour : hour < 21.f ? 0.f : 1.f) / 3.5f, 0.f, 1.f);
+	return night * day;
+}
+
+// breath in cold air: who breathes tells it here every frame, the realistic shader set draws the puffs
+// (xrRenderPC_R4/r4_rendertarget_xrn_passes.cpp)
+xrn_puff g_xrn_puffs[xrn_puff_count];
+static std::atomic<u32> xrn_puff_next{0};
+
+void xrn_breathe(u32 who, const Fvector& mouth, const Fvector& direction)
+{
+	constexpr float period = 3.8f, exhale = 1.1f, interval = .11f;
+	const float t = Device.fTimeGlobal + float(who % 97) * .37f;
+	const float in = fmodf(t, period), before = in - Device.fTimeDelta;
+	if (in > exhale || iFloor(in / interval) == iFloor(before / interval) && before >= 0.f)
+		return;
+	xrn_puff& p = g_xrn_puffs[xrn_puff_next++ % xrn_puff_count];
+	p.position = mouth;
+	p.velocity.mul(direction, .9f + Random.randF(-.15f, .15f));
+	p.velocity.add(Fvector().random_dir().mul(.12f));
+	p.strength = _sin(PI * clampr(in / exhale, .1f, .9f));
+	p.born = Device.fTimeGlobal;
+}
+
+// footprints and rings (xrRenderPC_R4/r4_rendertarget_xrn_steps.cpp); all from the game's thread
+xrn_footstep g_xrn_steps[xrn_step_count];
+u32 g_xrn_step_next = 0;
+
+void xrn_step(const Fvector& foot, const Fvector& ahead, const char* ground, bool liquid, bool paw)
+{
+	const float wet = g_pGamePersistent ? g_pGamePersistent->Environment().wetness_factor : 0.f;
+	float soft = 0.f;
+	if (!liquid && ground)
+	{
+		if (strstr(ground, "snow"))
+			soft = 1.f;
+		else if (strstr(ground, "mud") || strstr(ground, "sand"))
+			soft = .8f;
+		else if (strstr(ground, "earth") || strstr(ground, "dirt") || strstr(ground, "ground"))
+			soft = .25f + .75f * wet; // dry earth takes little
+		else if (strstr(ground, "grass"))
+			soft = .1f + .5f * wet;
+	}
+	const float ring = liquid ? 1.f : wet > .3f ? .6f : 0.f; // puddles
+	if (soft <= 0.f && ring <= 0.f)
+		return;
+	xrn_footstep& s = g_xrn_steps[g_xrn_step_next % xrn_step_count];
+	s.position = foot;
+	s.ahead.set(ahead.x, ahead.z);
+	const float l = s.ahead.magnitude();
+	if (l > EPS_S)
+		s.ahead.div(l);
+	else
+		s.ahead.set(0.f, 1.f);
+	s.soft = soft;
+	s.ring = ring;
+	s.born = Device.fTimeGlobal;
+	s.paw = paw;
+	++g_xrn_step_next;
+}
+
+void xrn_steps_forget() { g_xrn_step_next = 0; }
 
 void CEnvironment::SetGameTime(float game_time, float time_factor)
 {

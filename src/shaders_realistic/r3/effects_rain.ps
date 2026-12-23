@@ -1,0 +1,36 @@
+// effects_rain.ps: X-Ray Native Realistic: a falling drop, as the far ones of xrn_downpour.ps: a blurred streak with a
+// part of the light around, mostly the sky's. It shows before dark things and hardly before the sky (K. Garg, S. Nayar,
+// "Vision and rain", 2007).
+#include "common.h"
+
+struct xrn_drop
+{
+	float2 uv : TEXCOORD0; // x along the streak, y across
+	float strength : TEXCOORD1;
+	float4 hpos : SV_Position;
+};
+
+Texture2D ssfx_color_buffer; // ssfx_rain.ps
+
+#define XRN_DROP_WIDTH 0.013f // of the quad, which is 0.2 m wide at the usual setting: a drop and its shaking in the wind
+
+float4 main(xrn_drop I) : SV_Target
+{
+	bool sky = s_position.Load(int3(I.hpos.xy, 0)).z <= 0.001f;
+	float pixel = max(fwidth(I.uv.y), 1e-4f);
+	float width = max(XRN_DROP_WIDTH, 3.0f * pixel);
+	float away = abs(I.uv.y - 0.5f) / width;
+	float across = exp(-3.0f * away * away) * step(away, 1.3f);
+	float along = smoothstep(0.0f, 0.5f, I.uv.x) * smoothstep(1.0f, 0.5f, I.uv.x);
+	float alpha = (sky ? 0.12f : 0.45f) * across * along * saturate(I.strength);
+	clip(alpha - 0.002f);
+
+	float2 uv = I.hpos.xy * screen_res.zw;
+	float side = (I.uv.y - 0.5f) / width;
+	float3 near = ssfx_color_buffer.SampleLevel(smp_rtlinear, uv - float2(side * 0.06f, 0.0f), 0).rgb;
+	float3 above = ssfx_color_buffer.SampleLevel(smp_rtlinear, float2(uv.x, uv.y * 0.25f), 0).rgb;
+	float3 below = ssfx_color_buffer.SampleLevel(smp_rtlinear, float2(uv.x, 0.5f + uv.y * 0.5f), 0).rgb;
+	float3 light = (SRGBToLinear(near) + SRGBToLinear(above) * 2.0f + SRGBToLinear(below)) * 0.25f; // mostly the sky
+	// never darker than what is behind it: the sky it shows is as bright as the one it hides
+	return float4(max(LinearTosRGB(light), near), alpha);
+}

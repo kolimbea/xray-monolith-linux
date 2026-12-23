@@ -1,0 +1,19 @@
+// ssfx_sss_ext_combine.ps: X-Ray Native Realistic: both sets of four lamps side by side in one picture (xrn_local.h)
+#include "common.h"
+
+Texture2D sss_image_1;
+Texture2D sss_image_2;
+
+uniform float4 xrn_chess; // x: 1 each holds every other pixel in its left half
+
+float4 main(p_screen I) : SV_Target
+{
+	float2 uv = float2(frac(I.tc0.x * 2.0f), I.tc0.y);
+	[branch] if (xrn_chess.x > 0.5f)
+		uv.x = clamp(uv.x * 0.5f, 0.5f * screen_res.z, 0.5f - screen_res.z);
+	// the noise of two neighbours goes with it
+	float2 s = float2(0.0f, 0.75f * screen_res.w);
+	if (I.tc0.x < 0.5f)
+		return 0.5f * (sss_image_1.SampleLevel(smp_linear, uv - s, 0) + sss_image_1.SampleLevel(smp_linear, uv + s, 0));
+	return 0.5f * (sss_image_2.SampleLevel(smp_linear, uv - s, 0) + sss_image_2.SampleLevel(smp_linear, uv + s, 0));
+}

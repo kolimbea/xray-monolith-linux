@@ -743,6 +743,12 @@ extern "C" HRESULT WINAPI D3DCompile(const void *data, SIZE_T data_size, const c
                                   // (RWTexture2D<float2> over R16G16_FLOAT); needs the *WithoutFormat features
                                   "-fspv-use-unknown-image-format", "-E", entrypoint,
                                   "-fspv-entrypoint-name=main", "-T", std::string(target, 2) + "_6_0"};
+    // the one caller that asks for it (Dlss/Fsr3ShadersVK.cpp) checked that the card computes with 16 bits
+    if (!strcmp(target + 2, "_6_2"))
+    {
+        args.back() = target;
+        args.push_back("-enable-16bit-types");
+    }
     static const char *const shift_option[4] = {"-fvk-b-shift", "-fvk-t-shift", "-fvk-s-shift", "-fvk-u-shift"};
     for (uint32_t c = 0; c < 4; ++c)
     {

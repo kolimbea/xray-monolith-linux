@@ -22,7 +22,9 @@ u16 CPartition::part_id(const shared_str& name) const
 	return u16(-1);
 }
 
-extern bool force_hands_bone_parts;
+extern thread_local bool force_hands_bone_parts;
+
+static xrCriticalSection parts_lock; // writers of any partition
 
 void CPartition::load(IKinematics* V, LPCSTR model_name)
 {
@@ -60,22 +62,35 @@ void CPartition::load(IKinematics* V, LPCSTR model_name)
 
 		if (!S.Data.size()) continue;
 
-		while (!P[i]) create();
-		P[i]->bones.clear_not_free();
+		// Every model that shares these motions comes here, some on the prefetch thread, while others animate by the part:
+		// it is built aside, and one that says the same is left alone.
+		CPartDef* fresh = xr_new<CPartDef>();
 
 		for (; it != it_e; ++it)
 		{
 			const CInifile::Item& I = *it;
 			if (I.first == part_name)
 			{
-				P[i]->Name = I.second;
+				fresh->Name = I.second;
 			}
 			else
 			{
 				u32 bid = V->LL_BoneID(I.first.c_str());
-				P[i]->bones.push_back(bid);
+				fresh->bones.push_back(bid);
 			}
 		}
+
+		xrCriticalSectionGuard guard(parts_lock);
+		while (P.size() <= i) create();
+		if (!fresh->Name.size()) fresh->Name = P[i]->Name;
+		if (P[i]->Name == fresh->Name && P[i]->bones == fresh->bones)
+		{
+			xr_delete(fresh);
+			continue;
+		}
+		replaced.push_back(P[i]);
+		std::atomic_thread_fence(std::memory_order_release);
+		*const_cast<CPartDef* volatile*>(&P[i]) = fresh;
 	}
 }
 
@@ -108,8 +123,14 @@ BOOL motions_value::load(LPCSTR N, IReader* data, vecBones* bones)
 
 		for (u16 part_i = 0; part_i < part_count; part_i++)
 		{
+			CPartDef skipped; // more parts than can be played: read over them
 			CPartDef* PART = m_partition[part_i];
-			while (!PART) PART = m_partition.create();
+			if (!PART) PART = m_partition.create();
+			if (!PART)
+			{
+				PART = &skipped;
+				Msg("! [%s] has %u animation parts, only %u can be played", N, u32(part_count), MAX_PARTS);
+			}
 			MP->r_stringZ(buf, sizeof(buf));
 			PART->Name = _strlwr(buf);
 			PART->bones.resize(MP->r_u16());
@@ -290,31 +311,52 @@ motions_container::~motions_container()
 
 bool motions_container::has(shared_str key)
 {
+	xrCriticalSectionGuard guard(lock);
 	return (container.find(key) != container.end());
 }
 
 motions_value* motions_container::dock(shared_str key, IReader* data, vecBones* bones)
 {
-	motions_value* result = 0;
-	SharedMotionsMapIt I = container.find(key);
-	if (I != container.end()) result = I->second;
-	if (0 == result)
+	// the caller's reference is taken here, under the lock
 	{
-		// loading motions
-		VERIFY(data);
-		result = xr_new<motions_value>();
-		result->m_dwReference = 0;
-		BOOL bres = result->load(key.c_str(), data, bones);
-		if (bres)
-			container.insert(mk_pair(key, result));
-		else
-			xr_delete(result);
+		xrCriticalSectionGuard guard(lock);
+		SharedMotionsMapIt I = container.find(key);
+		if (I != container.end())
+		{
+			I->second->m_dwReference++;
+			return I->second;
+		}
 	}
+	if (!data)
+		return nullptr;
+
+	// loading motions without the lock: a big file on the prefetch thread must not hold up the frame
+	motions_value* result = xr_new<motions_value>();
+	result->m_dwReference = 0;
+	if (!result->load(key.c_str(), data, bones))
+	{
+		xr_delete(result);
+		return nullptr;
+	}
+	motions_value* spare = nullptr;
+	{
+		xrCriticalSectionGuard guard(lock);
+		const auto placed = container.insert(mk_pair(key, result));
+		if (!placed.second)
+		{
+			// another thread has loaded the same file meanwhile
+			spare = result;
+			result = placed.first->second;
+		}
+		result->m_dwReference++;
+	}
+	xr_delete(spare);
 	return result;
 }
 
 void motions_container::clean(bool force_destroy)
 {
+	xrCriticalSectionGuard guard(lock);
 	SharedMotionsMapIt it = container.begin();
 	SharedMotionsMapIt _E = container.end();
 	if (force_destroy)
@@ -349,6 +391,7 @@ void motions_container::clean(bool force_destroy)
 
 void motions_container::dump()
 {
+	xrCriticalSectionGuard guard(lock);
 	SharedMotionsMapIt it = container.begin();
 	SharedMotionsMapIt _E = container.end();
 	Log("--- motion container --- begin:");
@@ -356,7 +399,7 @@ void motions_container::dump()
 	for (u32 k = 0; it != _E; k++, it++)
 	{
 		sz += it->second->mem_usage();
-		Msg("#%3d: [%3d/%5d Kb] - %s", k, it->second->m_dwReference, it->second->mem_usage() / 1024, it->first.c_str());
+		Msg("#%3d: [%3d/%5d Kb] - %s", k, it->second->m_dwReference.load(), it->second->mem_usage() / 1024, it->first.c_str());
 	}
 	Msg("--- items: %d, mem usage: %d Kb ", container.size(), sz / 1024);
 	Log("--- motion container --- end.");
@@ -397,8 +440,6 @@ bool CMotionDef::StopAtEnd()
 bool shared_motions::create(shared_str key, IReader* data, vecBones* bones)
 {
 	motions_value* v = g_pMotionsContainer->dock(key, data, bones);
-	if (0 != v)
-		v->m_dwReference++;
 	destroy();
 	p_ = v;
 	return (0 != v);

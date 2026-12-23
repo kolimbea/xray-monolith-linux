@@ -1,0 +1,42 @@
+// xrn_real_sky.ps: X-Ray Native Realistic: the day sky: air (xrn_atmosphere.h) and clouds (xrn_clouds.ps) over the
+// painted one. As bright on average as the sky of the weather, so the light on the ground still belongs to it.
+#define XRN_COMBINE
+#include "common.h"
+#include "lmodel.h"
+#include "night_vision.h"
+#include "xrn_light.h"
+#include "xrn_overcast.h"
+#include "xrn_tonemap.h"
+#include "xrn_cloud.h"
+#include "xrn_noise.h"
+
+Texture2D s_xrn_clouds;
+Texture2D s_xrn_air;           // haze before the sky (xrn_air.h)
+uniform float4 xrn_volume_on; // x: 1 it belongs to this frame
+
+struct v2p { float3 dir : TEXCOORD0; nointerpolation float2 power : TEXCOORD1; float4 hpos : SV_Position; };
+struct xrn_out { float4 low : SV_Target0; float4 high : SV_Target1; };
+
+xrn_out main(v2p I)
+{
+	float3 c = s_xrn_clouds.SampleLevel(smp_rtlinear, I.hpos.xy * screen_res.zw, 0).rgb * I.power.x;
+	// the curve of the installed sky: bright parts bend, nothing burns out
+	c = LinearTosRGB(c);
+	c = c * (1.0f + c / 2.89f) / (c + 1.0f);
+	// the haze that the sun lights, as bright here as before the trees next to it (combine_1)
+	[branch] if (xrn_volume_on.x > 0.5f)
+	{
+		float3 sun = xrn_light_color(L_sun_color.rgb) * ((1.0f - saturate(xrn_overcast.x)) * xrn_moonlight());
+		float4 low, high;
+		xrn_tonemap(low, high, LinearTosRGB(sun * s_xrn_air.SampleLevel(smp_rtlinear, I.hpos.xy * screen_res.zw, 0).r), s_tonemap.Load(int3(0, 0, 0)).x);
+		c = LinearTosRGB(SRGBToLinear(c) + SRGBToLinear(low.rgb));
+	}
+	c += (xrn_noise2(I.hpos.xy).x - 0.5f) / 255.0f; // no bands in the blue
+	[branch] if (floor(shader_param_8.x) > 0.0f &&
+		compute_lens_mask(aspect_ratio_correction(I.hpos.xy * screen_res.zw), frac(shader_param_8.x) * 10.0f) > 0.5f)
+		c = float3(dot(c, float3(0.299f, 0.587f, 0.114f)) * 5.0f * floor(shader_param_8.y) / 10.0f, 0.0f, 0.0f);
+	xrn_out o;
+	o.low = float4(saturate(c), xrn_cloud_move.w);
+	o.high = float4(saturate(c) / def_hdr, xrn_cloud_move.w);
+	return o;
+}

@@ -1061,6 +1061,10 @@ void CRenderDevice::on_idle()
 			rr = refresh_rate;
 
 		time_span = std::chrono::duration_cast<std::chrono::duration<float>>(tcurrentf - tlastf);
+		// sleep through most of the wait: spinning takes a whole core, and on a laptop its heat and power from the GPU
+		if (const float left = rr - time_span.count(); left > .002f)
+			std::this_thread::sleep_until(tlastf + std::chrono::duration_cast<std::chrono::high_resolution_clock::duration>(
+				std::chrono::duration<float>(rr - .001f)));
 		while (time_span.count() < rr)
 		{
 			tcurrentf = std::chrono::high_resolution_clock::now();

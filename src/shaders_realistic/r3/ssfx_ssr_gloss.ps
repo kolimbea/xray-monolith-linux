@@ -1,0 +1,60 @@
+// ssfx_ssr_gloss.ps: X-Ray Native Realistic: how much of a mirror each pixel is, for the installed reflection pass.
+// rgb: what a ray that hits nothing sees: the sky, or the walls around by the light probes; a: share of the traced reflection in the picture (the pass blends by it).
+// The pass traces one sharp ray, so only smooth surfaces may show it: standing water, wet metal, glass. Rough ones
+// (soil, asphalt, bark, leaves) already have their broad sheen from the ambient light (xrn_sky.h).
+#include "common.h"
+#include "lmodel.h"
+#include "xrn_probes.h"
+#include "xrn_night_sky.h"
+#ifndef SKY_EPS
+#define SKY_EPS 0.001f
+#endif
+
+uniform float4 ssfx_ssr_2; // the player's settings: x strength, y sky, z weapon strength, w weapon limit
+uniform float4 ssfx_is_underground;
+uniform float4 xrn_water_sky; // rgb: what the sky box is multiplied with
+
+Texture2D s_motion_vectors;
+
+float4 main(p_screen I) : SV_Target
+{
+#ifndef USE_MSAA
+	float4 pos = s_position.Sample(smp_nofilter, I.tc0);
+	float gloss = s_diffuse.Sample(smp_nofilter, I.tc0).a;
+#else
+	float4 pos = s_position.Load(int3(I.hpos.xy, 0), 0);
+	float gloss = s_diffuse.Load(int3(I.hpos.xy, 0), 0).a;
+#endif
+	[branch] if (pos.z < SKY_EPS)
+		return 0.0f;
+
+	float3 P = float3(pos.z * (I.hpos.xy * pos_decompression_params.zw - pos_decompression_params.xy), pos.z);
+	float3 N = gbuf_unpack_normal(pos.xy);
+	float3 V = normalize(P);
+	float tag = s_motion_vectors.Sample(smp_nofilter, I.tc0).z; // 1 first person, -0.5 flora
+	bool hud = abs(tag - 1.0f) < 0.05f;
+
+	float nv = saturate(-dot(N, V));
+	float fresnel = 0.04f + 0.96f * pow(1.0f - nv, 5.0f);
+	// the pass blends display values. The sky is several times brighter than the ground it lights, which display values
+	// compress: 4 % of it changes the ground as much as about 10 % does here, a full mirror stays one
+	float mirror = smoothstep(0.55f, 0.92f, gloss) * fresnel * 2.6f / (1.0f + 1.6f * fresnel);
+	float share = hud ? min(mirror * ssfx_ssr_2.z, ssfx_ssr_2.w + 0.15f * rain_params.x) : saturate(mirror * ssfx_ssr_2.x);
+	if (abs(tag + 0.5f) < 0.05f)
+		share = 0.0f;
+
+	float clear_air = 1.0f - saturate(length(P) * fog_params.w + fog_params.x);
+	float3 R = mul((float3x3)m_inv_V, reflect(V, N));
+	// the sky as it is seen, blurred as the surface is rough
+	float3 up = normalize(float3(R.x, max(R.y, 0.02f), R.z));
+	float3 sky = xrn_sky_box(up, 5.0f * saturate(1.0f - gloss)) * xrn_water_sky.rgb + xrn_flash_sky(up);
+	sky *= ssfx_ssr_2.y * (ssfx_is_underground.x > 0.0f ? 0.0f : 1.0f);
+	[branch] if (xrn_probe_on.x > 0.5f && share > 0.004f)
+	{
+		float sure;
+		float4 around = xrn_probe_mirror(mul(m_inv_V, float4(P, 1.0f)).xyz, normalize(mul((float3x3)m_inv_V, N)), R, sure);
+		// in the open the mirror has the sky down to the horizon, whatever the coarse share of the points says
+		sky = lerp(sky, LinearTosRGB(SRGBToLinear(sky) * around.a + around.rgb * (1.0f - 0.7f * around.a)), sure);
+	}
+	return float4(sky, share * clear_air * clear_air);
+}

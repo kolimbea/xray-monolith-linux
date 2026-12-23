@@ -1,0 +1,217 @@
+// xrn_water.ps: X-Ray Native Realistic: standing water.
+//  - waves: a sum of travelling waves with the speeds of real ones (deep water dispersion with surface tension), steep
+//    as the wind makes them (C. Cox, W. Munk, "Measurement of the roughness of the sea surface", 1954, less for small
+//    waters); waves finer than a pixel turn into roughness, so nothing sparkles far away
+//  - below: the ground seen through the water, refracted, dimmed by Beer and Lambert's law with the colour of a marsh,
+//    and the light its silt scatters back
+//  - above: Fresnel reflection of the scene (a ray through the depth buffer) and of the sky
+// Drawn after combine_1: the scene is in display values, what is lit here goes through the same curve.
+#define XRN_COMBINE
+#include "common.h"
+#include "lmodel.h"
+#include "night_vision.h"
+#include "xrn_light.h"
+#include "xrn_sky.h"
+#include "xrn_fog.h"
+#include "xrn_tonemap.h"
+#include "xrn_rain.h"
+#include "xrn_probes.h"
+#include "xrn_steps.h"
+#include "xrn_air.h"
+#include "xrn_air_light.h"
+#include "xrn_night_sky.h"
+
+Texture2D s_xrn_scene; // the frame without water
+uniform float4 xrn_water; // x: speed of the wind, m/s, yz: its direction, w: 1 = mist and beams are there
+uniform float4 xrn_water_sky; // rgb: what the sky box is multiplied with
+
+struct v2p { float4 pos : TEXCOORD0; float4 hpos : SV_Position; };
+
+#define XRN_WATER_TAKES float3(1.25f, 0.85f, 1.5f)      // extinction per metre: one sees some two metres deep
+#define XRN_WATER_GIVES float3(0.017f, 0.017f, 0.009f)  // colour of deep water: peat, silt and some algae
+#define XRN_WATER_STEPS 20
+
+float3 xrn_water_curve(float3 lin, float scale)
+{
+	float4 low, high;
+	xrn_tonemap(low, high, LinearTosRGB(max(lin, 0.0f)), scale);
+	return SRGBToLinear(low.rgb);
+}
+
+// xy: slope of the surface, z: mean square slope of the waves too fine to draw
+float3 xrn_waves(float2 p, float wind, float2 towards, float footprint)
+{
+	float steep = 0.0004f + 0.0016f * wind; // mean square slope
+	float2 sum = 0.0f;
+	float lost = 0.0f, t = timers.x;
+	// calm patches and cat's paws, and no wave that runs on for ever
+	float2 bend = float2(xrn_noise21(p * 0.23f), xrn_noise21(p * 0.23f + 17.0f)) * 5.0f;
+	float gust = 0.35f + 1.3f * xrn_noise21(p * 0.09f - towards * t * 0.25f);
+	float length_m = 1.7f;
+	[unroll] for (int i = 0; i < 11; ++i)
+	{
+		float2 h = xrn_hash22(float2(i * 3.1f + 1.0f, i * 7.7f + 2.0f));
+		float a = (h.x - 0.5f) * 3.4f; // spread around the wind
+		float2 dir = float2(towards.x * cos(a) - towards.y * sin(a), towards.x * sin(a) + towards.y * cos(a));
+		float k = 6.2832f / length_m;
+		float speed = sqrt(9.81f * k + 7.4e-5f * k * k * k);
+		float share = steep * 2.0f / 11.0f;
+		float seen = saturate(2.0f - footprint / length_m * 5.0f);
+		sum += dir * cos(dot(dir, p) * k - speed * t + dot(bend, h - 0.5f) * 4.0f + h.y * 6.2832f) * sqrt(share) * seen;
+		lost += share * 0.5f * (1.0f - seen * seen);
+		length_m *= 0.74f;
+	}
+	return float3(sum * gust, lost * gust * gust);
+}
+
+float2 xrn_water_pixel(float3 P) { return (P.xy / P.z + pos_decompression_params.xy) / pos_decompression_params.zw; }
+
+float4 main(v2p I) : SV_Target
+{
+	float2 pix = I.hpos.xy;
+	float3 Pw = I.pos.xyz;
+	float3 to_eye = eye_position - Pw;
+	float dist = length(to_eye);
+	float3 V = to_eye / dist;
+	float3 P = mul(m_V, float4(Pw, 1.0f)).xyz;
+	float exposure = s_tonemap.Load(int3(0, 0, 0)).x;
+	float open = saturate(I.pos.w / XRN_SKY_OPEN);
+	bool tubes = floor(shader_param_8.x) > 0.0f; // night vision: the scene is the picture of the tubes already
+
+	float footprint = max(length(ddx(Pw.xz)), length(ddy(Pw.xz)));
+	float3 w = xrn_waves(Pw.xz, xrn_water.x * lerp(0.15f, 1.0f, open), xrn_water.yz, footprint);
+	float2 slope = w.xy + xrn_rain_rings(Pw.xz, saturate(rain_params.x) * open, dist) + xrn_step_rings(Pw.xz);
+	float3 N = normalize(float3(-slope.x, 1.0f, -slope.y));
+
+	// the ground below, looked at through a bent ray
+	float z0 = s_position.Load(int3(pix, 0)).z;
+	float behind = z0 > 0.001f ? z0 : 1000.0f;
+	float way = max(dist * (behind / P.z - 1.0f), 0.0f);
+	float2 bent = pix + mul((float3x3)m_V, float3(slope.x, 0.0f, slope.y)).xy * float2(1.0f, -1.0f)
+	              * (min(way, 1.5f) * 0.25f / (P.z * pos_decompression_params.z));
+	bent = clamp(bent, 0.5f, screen_res.xy - 0.5f);
+	float z1 = s_position.Load(int3(bent, 0)).z;
+	[flatten] if (z1 > P.z || z1 <= 0.001f)
+		way = max(dist * ((z1 > 0.001f ? z1 : 1000.0f) / P.z - 1.0f), 0.0f);
+	else
+		bent = pix; // something stands out of the water there
+	float3 below = SRGBToLinear(s_xrn_scene.SampleLevel(smp_rtlinear, bent * screen_res.zw, 0).rgb);
+	float deep = way * V.y; // under the surface, straight down
+	// what stands in cellars is rain water with some rust, clearer than a marsh
+	float3 through = exp(-XRN_WATER_TAKES * lerp(0.4f, 1.0f, open) * (way * 0.75f + deep * 0.5f)); // the way to the eye and that of the light
+
+	// what the water itself sends back
+	float3 up_sky = xrn_sky(float3(0.0f, 1.0f, 0.0f), XRN_ENV_MIPS);
+	float sky_lum = dot(SRGBToLinear(up_sky * env_color.rgb), LUMINANCE_VECTOR);
+	float night = lerp(1.0f, XRN_NIGHT_EYE, xrn_is_night(sky_lum) * xrn_night_outdoors(I.pos.w)); // as combine_1
+	float3 daylight = xrn_env_light(up_sky, I.pos.w) + xrn_sun_on_ground() * open;
+	float3 body = tubes ? 0.0f : xrn_water_curve(XRN_WATER_GIVES * daylight * night, exposure);
+	// lamps shine on the silt too: as much light as the ground below shows (its colour is some 0.15)
+	body += below * (XRN_WATER_GIVES * (1.0f - open) / 0.15f);
+	float3 under = below * through + body * (1.0f - through);
+
+	// reflection
+	float nv = max(dot(N, V), 0.02f);
+	float rough = sqrt(w.z);
+	float fresnel = 0.02f + 0.98f * pow(1.0f - nv, 5.0f) / (1.0f + 6.0f * rough);
+	float3 R = reflect(-V, N);
+	R.y = max(R.y, 0.02f);
+	R = normalize(R);
+	float3 sky = xrn_sky_box(R, 1.0f + saturate(rough * 3.0f) * 3.0f) * xrn_water_sky.rgb;
+	sky += float3(0.030f, 0.036f, 0.048f) * xrn_sky_gap(R) + xrn_flash_sky(R); // xrn_night_sky.ps
+	float3 above = tubes ? under : SRGBToLinear(sky) * lerp(0.03f, 1.0f, open);
+	// the banks where the picture ends: the light probes know how much of the sky a ray sees and what the ground gives
+	[branch] if (!tubes && xrn_probe_on.x > 0.5f)
+	{
+		float sure;
+		float4 around = xrn_probe_mirror(Pw, float3(0.0f, 1.0f, 0.0f), R, sure);
+		above = lerp(above, lerp(xrn_water_curve(around.rgb * night, exposure), above, around.a), sure);
+	}
+	float free_way = 1.0f; // nothing met between the water and the sky
+	{
+		float3 ray = mul((float3x3)m_V, R);
+		float shift = frac(52.9829189f * frac(dot(floor(pix), float2(0.06711056f, 0.00583715f))));
+		float before = 0.0f, reach = clamp(dist * 3.0f, 12.0f, 150.0f);
+		[loop] for (int i = 0; i < XRN_WATER_STEPS; ++i)
+		{
+			float a = (i + shift + 0.15f) / XRN_WATER_STEPS;
+			float t = reach * a * a;
+			float3 Q = P + ray * t;
+			float2 q = xrn_water_pixel(Q);
+			if (Q.z < 0.1f || any(q < 0.0f) || any(q >= screen_res.xy))
+				break;
+			float z = s_position.Load(int3(q, 0)).z;
+			[branch] if (z > 0.001f && z < Q.z)
+			{
+				// between this step and the last one
+				float lo = before, hi = t;
+				[unroll] for (int j = 0; j < 5; ++j)
+				{
+					float mid = 0.5f * (lo + hi);
+					float3 M = P + ray * mid;
+					float zm = s_position.Load(int3(xrn_water_pixel(M), 0)).z;
+					if (zm > 0.001f && zm < M.z)
+						hi = mid;
+					else
+						lo = mid;
+				}
+				Q = P + ray * hi;
+				q = xrn_water_pixel(Q);
+				z = s_position.Load(int3(q, 0)).z;
+				if (z > 0.001f && Q.z - z < 0.3f + 0.05f * Q.z)
+				{
+					float2 rim = min(q, screen_res.xy - q) * screen_res.zw;
+					float sure = smoothstep(0.0f, 0.08f, min(rim.x, rim.y));
+					above = lerp(above, SRGBToLinear(s_xrn_scene.Load(int3(q, 0)).rgb), sure);
+					free_way = 1.0f - sure;
+					break;
+				}
+			}
+			before = t;
+		}
+		// the sky itself where it is in the picture: clouds, haze and all
+		float2 far = xrn_water_pixel(ray);
+		[branch] if (free_way == 1.0f && ray.z > 0.05f && all(far >= 0.0f) && all(far < screen_res.xy))
+		{
+			if (s_position.Load(int3(far, 0)).z <= 0.001f)
+			{
+				float2 rim = min(far, screen_res.xy - far) * screen_res.zw;
+				above = lerp(above, SRGBToLinear(s_xrn_scene.Load(int3(far, 0)).rgb), smoothstep(0.0f, 0.12f, min(rim.x, rim.y)));
+			}
+		}
+	}
+	float3 color = lerp(under, above, fresnel);
+
+	// the sun or the moon on the waves
+	[branch] if (!tubes && open > 0.05f)
+	{
+		float3 L = -normalize(L_sun_dir_w);
+		float3 H = normalize(L + V);
+		float alpha = sqrt(0.0004f + 2.0f * w.z);
+		float nl = saturate(dot(N, L));
+		float fh = 0.02f + 0.98f * pow(1.0f - saturate(dot(V, H)), 5.0f);
+		float3 sun = xrn_light_color(L_sun_color.rgb) * (xrn_sun_direct() * xrn_moonlight() * night);
+		float glint = xrn_d_ggx(saturate(dot(N, H)), alpha) * fh / (4.0f * max(nv, nl) + 0.05f) * nl * XRN_PI;
+		color += xrn_water_curve(sun * min(glint, 60.0f) * free_way * open, exposure);
+	}
+
+	// haze and mist before the water: the ground seen through it has its own already
+	[branch] if (!tubes)
+	{
+		float own = 1.0f - dot(through, 0.333f) * (1.0f - fresnel);
+		float haze = 1.0f - xrn_fog_transmittance(dist, Pw.y);
+		float3 hue = SRGBToLinear(fog_color.rgb) * xrn_fog_sky_hue(-V);
+		color = lerp(color, xrn_water_curve(hue * night, exposure), haze * own * open);
+		[branch] if (xrn_water.w > 0.5f)
+		{
+			float4 air = s_xrn_air.SampleLevel(smp_rtlinear, pix * screen_res.zw, 0);
+			color = lerp(color, xrn_water_curve(xrn_air_mist_light() * night, exposure), air.g * own);
+			color += xrn_water_curve((xrn_air_sun_light() * air.r + s_xrn_lamps.SampleLevel(smp_rtlinear, pix * screen_res.zw, 0).rgb) * night, exposure) * own;
+		}
+	}
+
+	// a film at the shore, no edge
+	float3 dry = SRGBToLinear(s_xrn_scene.Load(int3(pix, 0)).rgb);
+	color = lerp(dry, color, smoothstep(0.0f, 0.06f, max(dist * (behind / P.z - 1.0f), 0.0f) * V.y));
+	return float4(LinearTosRGB(max(color, 0.0f)), 1.0f);
+}

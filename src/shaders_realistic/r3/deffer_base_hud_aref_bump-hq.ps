@@ -1,0 +1,12 @@
+// deffer_base_hud_aref_bump-hq.ps: X-Ray Native Realistic (xrn_gbuffer_base.h). MSAA keeps the installed shader.
+#if defined(USE_MSAA)
+#include "@mods\r3\deffer_base_hud_aref_bump-hq.ps"
+#else
+#ifndef XRN_HUD
+#define XRN_HUD
+#endif
+#ifndef XRN_AREF
+#define XRN_AREF
+#endif
+#include "xrn_gbuffer_base.h"
+#endif

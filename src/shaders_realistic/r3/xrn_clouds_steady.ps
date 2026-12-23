@@ -1,0 +1,52 @@
+// xrn_clouds_steady.ps: X-Ray Native Realistic: the clouds of the last frames and of this one, half the size: every
+// fourth pixel is new, the others are where they were in the sky (xrn_clouds.ps)
+#include "common.h"
+#include "xrn_flash.h"
+
+uniform float4 xrn_sky_step; // xy: shift inside the block of pixels, zw: 1 / size of the small target
+float4x4 m_previous;
+Texture2D s_xrn_clouds_raw;
+Texture2D s_xrn_clouds_history;
+
+float4 main(p_screen I) : SV_Target
+{
+	float2 small = 1.0f / xrn_sky_step.zw;
+	float2 at = I.tc0.xy * small;
+	int2 cell = clamp(int2(at), int2(0, 0), int2(small) - 1);
+	float4 now = s_xrn_clouds_raw.SampleLevel(smp_rtlinear, (at - xrn_sky_step.xy + 0.5f) * xrn_sky_step.zw, 0);
+	float4 lo = 1e6f, hi = -1e6f, sum = 0.0f;
+	float count = 0.0f;
+	[unroll] for (int y = -1; y <= 1; ++y)
+		[unroll] for (int x = -1; x <= 1; ++x)
+		{
+			float4 t = s_xrn_clouds_raw.Load(int3(clamp(cell + int2(x, y), int2(0, 0), int2(small) - 1), 0));
+			[flatten] if (dot(t.rgb, 1.0f) > 0.0f) // black: nothing was drawn there, a tree stood before it
+			{
+				lo = min(lo, t);
+				hi = max(hi, t);
+				sum += t;
+				count += 1.0f;
+			}
+		}
+	[branch] if (count < 0.5f)
+		return now;
+	[flatten] if (count < 8.5f)
+		now = sum / count;
+	// every frame walks the clouds from another start: the picture of one frame is rough, only what is far off is wrong
+	float4 more = (hi - lo) * 0.35f + 0.01f;
+	lo -= more;
+	hi += more;
+	float2 pix = I.tc0.xy * screen_res.xy;
+	float3 P = float3(pix * pos_decompression_params.zw - pos_decompression_params.xy, 1.0f) * 4000.0f;
+	float4 q = mul(m_previous, float4(P, 1.0f));
+	float2 prev = float2(q.x, -q.y) / max(q.w, 1e-3f) * 0.5f + 0.5f;
+	// lightning is over before four frames are
+	[branch] if (xrn_flash.w > 0.0f || q.w <= 0.0f || any(prev <= 0.0f) || any(prev >= 1.0f))
+		return now;
+	float4 was = s_xrn_clouds_history.SampleLevel(smp_rtlinear, prev, 0);
+	[branch] if (dot(was.rgb, 1.0f) <= 0.0f)
+		return now;
+	was = clamp(was, lo, hi);
+	float2 off = abs(frac(at) - xrn_sky_step.xy);
+	return lerp(was, now, max(off.x, off.y) < 0.3f ? 0.14f : 0.03f);
+}

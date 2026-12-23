@@ -34,12 +34,10 @@ void CDetailManager::soft_Render()
 		u32 vCount_Object = Object.number_vertices;
 		u32 iCount_Object = Object.number_indices;
 
-		xr_vector<SlotItemVec*>& _vis = m_visibles[0][O];
-		xr_vector<SlotItemVec*>::iterator _vI = _vis.begin();
-		xr_vector<SlotItemVec*>::iterator _vE = _vis.end();
-		for (; _vI != _vE; _vI++)
+		xr_vector<VisibleCell>& _vis = m_visibles[0][O];
+		for (const VisibleCell& cell : _vis)
 		{
-			SlotItemVec* items = *_vI;
+			const BladeVec* items = cell.blades;
 			u32 vCount_Total = items->size() * vCount_Object;
 			// calculate lock count needed
 			u32 lock_count = vCount_Total / vs_size;
@@ -76,14 +74,12 @@ void CDetailManager::soft_Render()
 				// Filling itself
 				for (u32 item_idx = item_start; item_idx < item_end; ++item_idx)
 				{
-					SlotItem& Instance = *items->at(item_idx);
-
 					// Build matrix
-					Fmatrix& M = Instance.mRotY_calculated;
-					mXform._11 = M._11; mXform._12 = M._12;	mXform._13 = M._13; mXform._14 = M._14;
-					mXform._21 = M._21; mXform._22 = M._22;	mXform._23 = M._23; mXform._24 = M._24;
-					mXform._31 = M._31; mXform._32 = M._32;	mXform._33 = M._33; mXform._34 = M._34;
-					mXform._41 = M._41; mXform._42 = M._42; mXform._43 = M._43; mXform._44 = 1;
+					const Fvector4* row = items->at(item_idx).row;
+					mXform._11 = row[0].x; mXform._12 = row[1].x; mXform._13 = row[2].x; mXform._14 = 0;
+					mXform._21 = row[0].y; mXform._22 = row[1].y; mXform._23 = row[2].y; mXform._24 = 0;
+					mXform._31 = row[0].z; mXform._32 = row[1].z; mXform._33 = row[2].z; mXform._34 = 0;
+					mXform._41 = row[0].w; mXform._42 = row[1].w; mXform._43 = row[2].w; mXform._44 = 1;
 
 					// Transfer vertices
 					{

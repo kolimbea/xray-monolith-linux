@@ -456,10 +456,32 @@ void CResourceManager::DeleteGeom(const SGeometry* Geom)
 
 //--------------------------------------------------------------------------------------------------------------
 xr_task_group textures_load_tasks;
-CTexture* CResourceManager::_CreateTexture(LPCSTR _Name)
+// A texture leaves the registry at the end of its destructor, so a lookup can meet one whose last owner is gone: a new
+// reference would bring it back and it would be deleted twice. Such a one is dropped from the registry (false).
+// Under creationGuard.
+static bool claim_texture(CTexture* T, ref_texture& out)
+{
+	if (T->dwFlags & xr_resource_flagged::RF_UNCLAIMED)
+	{
+		T->dwFlags &= ~u32(xr_resource_flagged::RF_UNCLAIMED);
+		out = T;
+		return true;
+	}
+	u32 refs = T->dwReference.load(std::memory_order_relaxed);
+	while (refs)
+		if (T->dwReference.compare_exchange_weak(refs, refs + 1, std::memory_order_acq_rel))
+		{
+			out = T;
+			T->dwReference.fetch_sub(1, std::memory_order_relaxed);
+			return true;
+		}
+	return false;
+}
+
+ref_texture CResourceManager::_CreateTexture(LPCSTR _Name)
 {
 	// DBG_VerifyTextures	();
-	if (0 == xr_strcmp(_Name, "null")) return 0;
+	if (0 == xr_strcmp(_Name, "null")) return ref_texture();
 	R_ASSERT(_Name && _Name[0]);
 	xrCriticalSectionGuard guard(creationGuard);
 	string_path Name;
@@ -473,10 +495,15 @@ CTexture* CResourceManager::_CreateTexture(LPCSTR _Name)
 	// ***** first pass - search already loaded texture
 	LPSTR N = LPSTR(Name);
 	map_TextureIt I = m_textures.find(N);
-	if (I != m_textures.end()) return I->second;
-	else
+	ref_texture found;
+	if (I != m_textures.end())
+	{
+		if (claim_texture(I->second, found)) return found;
+		m_textures.erase(I);
+	}
 	{
 		CTexture* T = xr_new<CTexture>();
+		found = T;
 		T->dwFlags |= xr_resource_flagged::RF_REGISTERED;
 		m_textures.insert(mk_pair(T->set_name(Name), T));
 		T->Preload();
@@ -490,7 +517,7 @@ CTexture* CResourceManager::_CreateTexture(LPCSTR _Name)
 				T->Load();
 			});
 		}
-		return T;
+		return found;
 	}
 }
 
@@ -502,26 +529,67 @@ void CResourceManager::_DeleteTexture(const CTexture* T)
 	xrCriticalSectionGuard guard(creationGuard);
 	LPSTR N = LPSTR(*T->cName);
 	map_Texture::iterator I = m_textures.find(N);
+	// not its entry: _CreateTexture found it dying and put a new texture under the name
 	if (I != m_textures.end())
 	{
-		m_textures.erase(I);
+		if (I->second == T)
+			m_textures.erase(I);
 		return;
 	}
 	Msg("! ERROR: Failed to find texture surface '%s'", *T->cName);
 }
 
-CTexture* CResourceManager::_FindTexture(LPCSTR _Name)
+// loaded ahead of its first user: it stays in the registry without an owner until one asks for it
+void CResourceManager::_PrefetchTexture(LPCSTR Name)
 {
-	if (!_Name || !_Name[0]) return 0;
-	if (0 == xr_strcmp(_Name, "null")) return 0;
-
 	xrCriticalSectionGuard guard(creationGuard);
+	ref_texture T = _CreateTexture(Name);
+	if (!T || T->dwReference.load() != 1)
+		return;
+	T->dwFlags |= xr_resource_flagged::RF_UNCLAIMED;
+	T->dwReference.fetch_sub(1);
+	T._clear();
+}
+
+bool CResourceManager::_HasTexture(LPCSTR _Name)
+{
+	if (!_Name || !_Name[0] || 0 == xr_strcmp(_Name, "null")) return false;
+
 	string_path Name;
 	xr_strcpy(Name, _Name);
 	fix_texture_name(Name);
 
-	map_TextureIt I = m_textures.find(LPSTR(Name));
-	return I != m_textures.end() ? I->second : 0;
+	xrCriticalSectionGuard guard(creationGuard);
+	return m_textures.find(LPSTR(Name)) != m_textures.end();
+}
+
+bool CResourceManager::_GetTextureSize(LPCSTR _Name, u32& w, u32& h)
+{
+	if (!_Name || !_Name[0] || 0 == xr_strcmp(_Name, "null")) return false;
+
+	string_path Name;
+	xr_strcpy(Name, _Name);
+	fix_texture_name(Name);
+
+	ref_texture T;
+	{
+		xrCriticalSectionGuard guard(creationGuard);
+		map_TextureIt I = m_textures.find(LPSTR(Name));
+		if (I == m_textures.end()) return false;
+		if (I->second->dwFlags & xr_resource_flagged::RF_UNCLAIMED)
+		{
+			// nobody can free it while the registry is locked
+			if (!I->second->flags.bLoaded) return false;
+			w = I->second->get_Width();
+			h = I->second->get_Height();
+			return true;
+		}
+		if (!claim_texture(I->second, T)) return false;
+	}
+	if (!T->flags.bLoaded) return false;
+	w = T->get_Width();
+	h = T->get_Height();
+	return true;
 }
 
 #ifdef DEBUG

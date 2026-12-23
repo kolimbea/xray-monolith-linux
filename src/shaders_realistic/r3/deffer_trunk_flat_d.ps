@@ -1,0 +1,13 @@
+// deffer_trunk_flat_d.ps: X-Ray Native Realistic G-buffer variant (xrn_gbuffer_base.h). MSAA keeps the installed shader.
+#if defined(USE_MSAA)
+#include "@mods\r3\deffer_base_flat_d.ps"
+#else
+#ifndef XRN_FLAT
+#define XRN_FLAT
+#endif
+#ifndef USE_TDETAIL
+#define USE_TDETAIL
+#endif
+#define XRN_TREE_FADE // trunks go into their picture dot by dot, as the leaves do (lod.ps)
+#include "xrn_gbuffer_base.h"
+#endif

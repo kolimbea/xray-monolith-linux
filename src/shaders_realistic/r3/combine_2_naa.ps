@@ -1,0 +1,84 @@
+// combine_2_naa.ps: X-Ray Native Realistic: the last touch of the frame: heat haze and other distortion, scattered light
+// (xrn_bloom.h), the player's picture settings and colour table, noise against bands in the sky.
+#include "common.h"
+#if __has_include("check_screenspace.h") // not there without Screen Space Shaders
+#include "check_screenspace.h"
+#endif
+#if defined(SSFX_BEEFS_NVG) && !defined(USE_MSAA)
+#include "night_vision.h" // where the tubes of the installed night vision are
+#endif
+#include "anomaly_shaders.h"
+#include "mblur.h"
+#include "img_corrections.h"
+#include "xrn_bloom.h"
+#include "xrn_lut.h"
+
+#ifdef USE_MSAA
+Texture2DMS<float4> s_distort;
+#else
+Texture2D s_distort;
+#endif
+Texture2D s_ssfx_bloom;
+uniform float4 vignette_control; // the player's: x corners darker, y middle darker, z how far in the corners reach
+
+struct xrn_last
+{
+	float4 color : SV_Target;
+#ifdef USE_MSAA
+	float depth : SV_Depth;
+#endif
+};
+
+float xrn_last_noise(float2 p) { return frac(52.9829189f * frac(dot(p, float2(0.06711056f, 0.00583715f)))); }
+
+xrn_last main(v2p_aa_AA I)
+{
+	gbuffer_data g = gbuffer_load_data(I.Tex0, I.HPos, 0);
+	float2 uv = I.Tex0;
+#ifdef USE_DISTORT
+#ifdef USE_MSAA
+	float4 bend = s_distort.Load(int2(I.Tex0 * screen_res.xy), 0);
+#else
+	float4 bend = s_distort.Load(int3(I.Tex0 * screen_res.xy, 0));
+#endif
+	uv += (bend.xy - 127.0f / 255.0f) * def_distort;
+	// nothing near is dragged into what is behind it
+	if (gbuffer_load_data_offset(I.Tex0, uv, I.HPos, 0).P.z + 0.001f < g.P.z)
+		uv = I.Tex0;
+#endif
+
+	float3 frame = s_image.Load(int3(uv * screen_res.xy, 0), 0).rgb;
+	frame = mblur(uv, g.P, frame);
+
+	float share = 1.0f;
+#if defined(SSFX_BEEFS_NVG) && !defined(USE_MSAA)
+	// the tubes scatter light in their own way, the installed night vision has drawn it
+	if (shader_param_8.x >= 1.0f)
+		share = 0.0f;
+	else if (frac(shader_param_8.x) * 10.0f > 0.99f)
+		share = 1.0f - saturate(compute_lens_mask(aspect_ratio_correction(I.Tex0), frac(shader_param_8.x) * 10.0f));
+#endif
+	float4 halo = s_ssfx_bloom.SampleLevel(smp_rtlinear, uv, 0);
+	[branch] if (halo.a * share > 0.0f)
+		frame = xrn_bloom_display(lerp(xrn_bloom_light(frame), halo.rgb, halo.a * share));
+
+	frame = xrn_lut(saturate(img_corrections(frame)));
+	float rim = length(I.Tex0 - 0.5f) * 1.41421356f; // 1 in the corner
+	frame *= 1.0f - lerp(vignette_control.y, vignette_control.x, saturate(rim / max(1.0f - saturate(vignette_control.z), 1e-3f)));
+#ifdef USE_DISTORT
+	frame = lerp(frame, s_blur_2.SampleLevel(smp_rtlinear, uv, 0).rgb, bend.z);
+#endif
+
+	// two noises make a triangle: the step of 1/255 disappears evenly; black stays black
+	float2 p = floor(I.HPos.xy) + 5.588238f * floor(frac(timers.x) * 60.0f);
+	float noise = xrn_last_noise(p) + xrn_last_noise(p + float2(47.0f, 17.0f)) - 1.0f;
+	frame += noise / 255.0f * saturate(dot(frame, 170.0f));
+
+	xrn_last O;
+	O.color = float4(saturate(frame), 1.0f);
+#ifdef USE_MSAA
+	float4 clip = mul(m_P, float4(g.P, 1.0f));
+	O.depth = clip.w == 0.0f ? 1.0f : clip.z / clip.w;
+#endif
+	return O;
+}

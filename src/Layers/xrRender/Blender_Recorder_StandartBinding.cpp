@@ -12,12 +12,19 @@
 #include "blenders/Blender.h"
 
 #include "../../xrEngine/IGame_Persistent.h"
+#include "../../xrEngine/xrn_breath.h"
 #include "../../xrEngine/Environment.h"
 
 extern float ps_r__realistic_cloud_shadows; // xrRender_console.cpp
 #include "../../xrEngine/shader_bus.h"
 
 #include "dxRenderDeviceRender.h"
+#include "../../xrCore/ShaderSet.h"
+#ifdef USE_DX11
+#include "../xrRenderPC_R4/Dlss/DlssIntegration.h"
+#endif
+
+float xrn_daylight();
 
 // matrices
 #define	BIND_DECLARE(xf)	\
@@ -71,9 +78,22 @@ class cl_material : public R_constant_setup
 
 static cl_material binder_material;
 
+extern Fvector4 g_xrn_flash; // xrEngine/thunderbolt.cpp
+extern int ps_r__realistic_quality; // r4_rendertarget_xrn_passes.cpp
+extern float g_xrn_load;
+bool xrn_volume_on();
+bool xrn_steps_on(); // r4_rendertarget_xrn_steps.cpp
+bool xrn_sky_drawn(); // r4_rendertarget_xrn_sky.cpp
+bool xrn_probes_on(); // r4_rendertarget_xrn_probes.cpp
+Fvector4 xrn_probe_grid(u32 i);
+
 // xrn_material (realistic shader set): metal, porosity, class / 7, foliage transmission of the pass's base
 // texture, from the path conventions of the game's textures (folder and name parts). GAMMA textures carry no
 // metal/porosity channels; this table is the one place that decides them.
+// samples of a pixel of the scene with the realistic set (xrRenderPC_R4/r4_rendertarget_xrn_passes.cpp)
+extern u32 g_xrn_msaa;
+bool xrn_msaa_on();
+
 namespace
 {
 struct xrn_material_rule
@@ -85,6 +105,9 @@ struct xrn_material_rule
 };
 // first match wins: specific parts before folder names
 const xrn_material_rule xrn_material_rules[] = {
+	// the light model knows these two by their porosity (xrn_light.h)
+	{"eyeball", 0.f, 0.f, 7, 0.f}, {"act_eye", 0.f, 0.f, 7, 0.f}, {"_eyes", 0.f, 0.f, 7, 0.f},
+	{"_hair", 0.f, 0.2f, 7, 0.f}, {"\\hair", 0.f, 0.2f, 7, 0.f}, {"_beard", 0.f, 0.2f, 7, 0.f},
 	// rusted steel: rough, partly dielectric
 	{"rust", 0.35f, 0.55f, 2, 0.f}, {"_rja", 0.35f, 0.55f, 2, 0.f}, {"_rza", 0.35f, 0.55f, 2, 0.f}, {"rzhav", 0.35f, 0.55f, 2, 0.f},
 	{"glass", 0.f, 0.f, 1, 0.f}, {"glas\\", 0.f, 0.f, 1, 0.f}, {"steklo", 0.f, 0.f, 1, 0.f}, {"wind\\", 0.f, 0.f, 1, 0.f},
@@ -176,35 +199,60 @@ public:
 };
 cl_xrn_material binder_xrn_material;
 
+// realistic set: what the names of the weathers in the sky tell, blended as the sky itself is. env.CurrentWeatherName
+// is not enough: a script announces the next weather long before the sky begins to turn into it.
+class xrn_sky_value
+{
+	typedef float (*of_name_fn)(const char* name);
+	const of_name_fn of_name;
+	const CEnvDescriptor* known[2] = {};
+	float values[2] = {};
+
+	float of(const CEnvironment& env, const CEnvDescriptor* D, u32 slot)
+	{
+		if (D == known[slot])
+			return values[slot];
+		for (const CEnvironment::EnvsMap* cycles : {&env.WeatherCycles, &env.WeatherFXs})
+			for (const auto& cycle : *cycles)
+				for (const CEnvDescriptor* it : cycle.second)
+					if (it == D)
+					{
+						known[slot] = D;
+						return values[slot] = of_name(cycle.first.size() ? cycle.first.c_str() : "");
+					}
+		return values[slot]; // not in a list (a script's own descriptor): as before
+	}
+
+public:
+	explicit xrn_sky_value(of_name_fn fn) : of_name(fn) {}
+
+	float get(const CEnvironment& env)
+	{
+		if (!env.Current[0] || !env.Current[1])
+			return 0.f;
+		const float a = of(env, env.Current[0], 0), b = of(env, env.Current[1], 1);
+		return a + (b - a) * clampr(env.CurrentEnv->weight, 0.f, 1.f);
+	}
+};
+
 // realistic set, cloud shadows (shaders_realistic/r3/xrn_sun.h): x = strength (r__realistic_cloud_shadows, times the
 // dome clouds' intensity when the weather has them), y = cloud cover 0..1 for procedural shapes, or -1 - blend
-// weight when the weather's dome cloud textures shape the shadows, zw = wind velocity (m/s, world x/z)
+// weight when the weather's dome cloud textures shape the shadows
 class cl_xrn_clouds : public R_constant_setup
 {
-	shared_str cover_of_name;
-	float cover = 0.f;
-
 	// GAMMA's weathers draw clouds into the skybox (clouds_color 0, no clouds texture): the cover comes from the
 	// weather's name, the only description of its sky; rain, storm and fog dim the sun themselves
-	float cover_for(const shared_str& weather)
+	static float cover_for(const char* n)
 	{
-		if (weather == cover_of_name)
-			return cover;
-		cover_of_name = weather;
-		const char* n = weather.c_str() ? weather.c_str() : "";
 		if (strstr(n, "rain") || strstr(n, "storm") || strstr(n, "fog"))
-			cover = 0.f;
-		else if (strstr(n, "cloudy"))
-			cover = strstr(n, "dark") ? 0.85f : 0.7f;
-		else if (strstr(n, "partly"))
-			cover = 0.45f;
-		else if (strstr(n, "clear"))
-			cover = 0.15f;
-		else
-			cover = 0.3f;
-		Msg("* [xrn clouds] weather '%s': cloud shadow cover %.2f", n, cover);
-		return cover;
+			return 0.f;
+		if (strstr(n, "cloudy"))
+			return strstr(n, "dark") ? 0.85f : 0.7f;
+		if (strstr(n, "partly"))
+			return 0.45f;
+		return strstr(n, "clear") ? 0.15f : 0.3f;
 	}
+	xrn_sky_value cover{cover_for};
 
 	virtual void setup(R_constant* C)
 	{
@@ -217,12 +265,289 @@ class cl_xrn_clouds : public R_constant_setup
 			shape = -1.f - E.weight;
 		}
 		else
-			shape = cover_for(env.CurrentWeatherName);
-		RCache.set_c(C, strength, shape, _sin(E.wind_direction) * E.wind_velocity,
-		             _cos(E.wind_direction) * E.wind_velocity);
+			shape = cover.get(env);
+		RCache.set_c(C, strength, shape, 0.f, 0.f);
 	}
 };
 static cl_xrn_clouds binder_xrn_clouds;
+
+// The real day sky (r4_rendertarget_xrn_sky.cpp) for a weather, by its name like the shadows above. A weather's clouds are
+// painted into its sky box; only their kind is taken over
+class xrn_sky_kind
+{
+	static bool has(const char* n, const char* what) { return strstr(n, what) != nullptr; }
+	static float cover_for(const char* n)
+	{
+		if (has(n, "storm"))
+			return 1.f;
+		if (has(n, "rain"))
+			return .97f;
+		if (has(n, "cloudy"))
+			return has(n, "dark") ? .9f : .72f;
+		if (has(n, "fog"))
+			return .8f;
+		return has(n, "partly") ? .45f : has(n, "clear") ? .14f : .3f;
+	}
+	static float sheet_for(const char* n)
+	{
+		if (has(n, "storm"))
+			return .5f;
+		if (has(n, "rain") || has(n, "fog"))
+			return .9f;
+		if (has(n, "cloudy"))
+			return has(n, "dark") ? .75f : .4f;
+		return has(n, "partly") ? .1f : 0.f;
+	}
+	static float tower_for(const char* n) { return has(n, "storm") ? 1.f : 0.f; }
+	// emissions, psi storms and cellars keep their own sky
+	static float shown_for(const char* n)
+	{
+		return has(n, "blowout") || has(n, "psi") || has(n, "indoor") || has(n, "surge") ? 0.f : 1.f;
+	}
+	xrn_sky_value cover{cover_for}, sheet{sheet_for}, tower{tower_for}, shown{shown_for};
+	Fvector2 carried = {0.f, 0.f};
+	float seconds = 0.f;
+	u32 frame = u32(-1);
+
+public:
+	Fvector4 sky, move;
+
+	void update()
+	{
+		if (frame == Device.dwFrame)
+			return;
+		frame = Device.dwFrame;
+		const CEnvironment& env = g_pGamePersistent->Environment();
+		const CEnvDescriptorMixer& E = *env.CurrentEnv;
+		sky.set(cover.get(env), sheet.get(env), tower.get(env), 0.f);
+		sky.w = 1300.f - 500.f * sky.y + 3200.f * sky.z;
+		// a kilometre up the wind is stronger than on the ground; summed up, a turn of it does not throw the clouds about
+		const float speed = clampr(4.f + E.wind_velocity * .02f, 4.f, 25.f); // the weathers count in cm/s
+		const float dt = _min(Device.fTimeDelta, .1f);
+		carried.x += _sin(E.wind_direction) * speed * dt;
+		carried.y += _cos(E.wind_direction) * speed * dt;
+		seconds += dt;
+		// all or nothing except while the weather or the day changes
+		const float s = clampr(shown.get(env) * 2.f - 1.f, 0.f, 1.f);
+		move.set(carried.x, carried.y, seconds, s * xrn_daylight());
+	}
+};
+static xrn_sky_kind sky_kind;
+class cl_xrn_cloud_sky : public R_constant_setup
+{
+	virtual void setup(R_constant* C) { sky_kind.update(); RCache.set_c(C, sky_kind.sky); }
+};
+static cl_xrn_cloud_sky binder_xrn_cloud_sky;
+class cl_xrn_cloud_move : public R_constant_setup
+{
+	virtual void setup(R_constant* C)
+	{
+		sky_kind.update();
+		const Fvector4& m = sky_kind.move;
+		RCache.set_c(C, m.x, m.y, m.z, xrn_sky_drawn() ? m.w : 0.f);
+	}
+};
+static cl_xrn_cloud_move binder_xrn_cloud_move;
+
+// realistic set (shaders_realistic/r3/xrn_overcast.h): x = how much of the sky is shut by clouds or fog, 0..1. An
+// overcast sky sends the sun's light from everywhere. The weather's name decides: the sun and sky colours of the
+// weathers do not tell (their ratio jumps from hour to hour).
+class cl_xrn_overcast : public R_constant_setup
+{
+public:
+	static float overcast_for(const char* n)
+	{
+		if (strstr(n, "storm") || strstr(n, "blowout")) // psi storms too: their sky is shut
+			return 1.f;
+		if (strstr(n, "rain"))
+			return .95f;
+		if (strstr(n, "cloudy"))
+			return strstr(n, "dark") ? .9f : .75f;
+		if (strstr(n, "fog"))
+			return .7f;
+		return strstr(n, "partly") ? .15f : 0.f;
+	}
+	static float indoor_for(const char* n) { return strstr(n, "indoor") ? 1.f : 0.f; }
+	xrn_sky_value overcast{overcast_for}, indoor{indoor_for};
+
+	// The night emissions' skies burn at the horizon, but the small copies of them that light the ground
+	// (sky\af3_blowout\*_night#small) were made five times darker: how much of the sky is one of those, 0..1
+	static float burning_night(const CEnvironment& env)
+	{
+		if (!env.Current[0] || !env.Current[1])
+			return 0.f;
+		const auto is = [](const CEnvDescriptor* D) {
+			const char* n = D->sky_texture_name.c_str();
+			return n && strstr(n, "blowout") && strstr(n, "_night") ? 1.f : 0.f;
+		};
+		const float a = is(env.Current[0]), b = is(env.Current[1]);
+		return a + (b - a) * clampr(env.CurrentEnv->weight, 0.f, 1.f);
+	}
+
+	virtual void setup(R_constant* C)
+	{
+		CEnvironment& env = g_pGamePersistent->Environment();
+		const float day = xrn_daylight();
+		// at night lightning takes the moon's place for a moment and is far brighter than any moon of the weathers (0.1)
+		const Fvector3& sun = env.CurrentEnv->sun_color;
+		const float moon = (1.f - day) * clampr((.2f - _max(sun.x, _max(sun.y, sun.z))) / .08f, 0.f, 1.f);
+		// y: the "sun" is the moon; z: day under the open sky (cellars have no time of day)
+		RCache.set_c(C, _max(overcast.get(env), _min(env.CurrentEnv->rain_density * 1.5f, .95f)), moon,
+			day * (1.f - indoor.get(env)), burning_night(env));
+	}
+};
+static cl_xrn_overcast binder_xrn_overcast;
+
+}
+
+// realistic shader set: day by the clock, 0..1. Under rain and storm clouds the weathers' sun is as weak as their moon, or
+// zero, all day. Their night begins at 21:00 and ends at 5:00.
+void xrn_sky_weather(Fvector4& sky, Fvector4& move)
+{
+	sky_kind.update();
+	sky = sky_kind.sky;
+	move = sky_kind.move;
+}
+
+float xrn_daylight()
+{
+	const float hour = g_pGamePersistent->Environment().GetGameTime() / 3600.f;
+	return clampr(_min(hour - 4.5f, (21.f - hour) * 2.f), 0.f, 1.f);
+}
+
+// realistic shader set: what soil, brick and asphalt have soaked up. Films and puddles dry with the engine's wetness, the
+// dark damp in the pores goes three times slower and faster by day than at night. 0..1
+extern Fvector3 ssfx_wetness_multiplier; // y: speed of drying
+float xrn_damp()
+{
+	static float damp = 0.f;
+	static u32 frame = u32(-1);
+	const CEnvironment& env = g_pGamePersistent->Environment();
+	if (!ShaderSet::active())
+		return env.wetness_factor;
+	if (frame != Device.dwFrame)
+	{
+		frame = Device.dwFrame;
+		const float h = g_pGamePersistent->Environment().GetGameTime() / 3600.f;
+		const float day = clampr(_sin((h - 6.f) / 14.f * PI), 0.f, 1.f);
+		damp = _max(env.wetness_factor, damp - Device.fTimeDelta * ssfx_wetness_multiplier.y * (.2f + .25f * day) / 166.f);
+	}
+	return damp;
+}
+
+namespace
+{
+// x: dew, y: hoarfrost on what lies under the open sky, z: damp in the pores after rain, 0..1
+class cl_xrn_frost : public R_constant_setup
+{
+	virtual void setup(R_constant* C)
+	{
+		const CEnvironment& env = g_pGamePersistent->Environment();
+		const float rain = clampr(env.CurrentEnv->rain_density * 3.f, 0.f, 1.f);
+		const float t = xrn_air_temperature();
+		const float cooling = xrn_night_cooling() * (1.f - .8f * binder_xrn_overcast.overcast.get(env)) * (1.f - rain);
+		// the ground under a clear sky is some degrees colder than the air; in a hard frost it stays white all day
+		const float frost = clampr((2.5f - t) / 4.f, 0.f, 1.f);
+		RCache.set_c(C, cooling * (1.f - frost), _max(cooling * frost, .5f * clampr((-3.f - t) / 4.f, 0.f, 1.f)), xrn_damp(), 0.f);
+	}
+};
+static cl_xrn_frost binder_xrn_frost;
+
+// lightning (xrEngine/thunderbolt.cpp)
+class cl_xrn_flash : public R_constant_setup
+{
+	virtual void setup(R_constant* C) { RCache.set_c(C, g_xrn_flash); }
+};
+static cl_xrn_flash binder_xrn_flash;
+
+// samples of a pixel of the scene (xrn_msaa.h)
+class cl_xrn_msaa : public R_constant_setup
+{
+	virtual void setup(R_constant* C) { RCache.set_c(C, xrn_msaa_on() ? float(g_xrn_msaa) : 1.f, 0.f, 0.f, 0.f); }
+};
+static cl_xrn_msaa binder_xrn_msaa;
+
+#ifdef USE_DX11
+class cl_xrn_quality : public R_constant_setup
+{
+	virtual void setup(R_constant* C) { RCache.set_c(C, (ps_r__realistic_quality - 1) * .5f, 0.f, 0.f, 0.f); }
+};
+static cl_xrn_quality binder_xrn_quality;
+
+// xrn_noise.h
+class cl_xrn_frame : public R_constant_setup
+{
+	virtual void setup(R_constant* C) { RCache.set_c(C, float(Device.dwFrame & 1023), g_xrn_load, float(Device.dwFrame & 1),
+		(dlss::Active() || (!dlss::Configured() && ps_ssfx_taa.x > 0 && RImplementation.o.ssfx_taa)) && !Device.m_SecondViewport.IsSVPFrame() ? 1.f : 0.f); }
+};
+static cl_xrn_frame binder_xrn_frame;
+
+// light probes (r4_rendertarget_xrn_probes.cpp)
+class cl_xrn_probe_on : public R_constant_setup
+{
+	virtual void setup(R_constant* C) { RCache.set_c(C, xrn_probes_on() ? 1.f : 0.f, 0.f, 0.f, 0.f); }
+};
+static cl_xrn_probe_on binder_xrn_probe_on;
+class cl_xrn_probe_grid : public R_constant_setup
+{
+	virtual void setup(R_constant* C)
+	{
+		RCache.set_ca(C, 0, xrn_probe_grid(0));
+		RCache.set_ca(C, 1, xrn_probe_grid(1));
+	}
+};
+static cl_xrn_probe_grid binder_xrn_probe_grid;
+// steps (shaders_realistic/r3/xrn_steps.h): the newest rings that are still running
+struct xrn_rings
+{
+	Fvector4 ring[8];
+	u32 count = 0, frame = u32(-1);
+	void update()
+	{
+		if (frame == Device.dwFrame)
+			return;
+		frame = Device.dwFrame;
+		count = 0;
+		const u32 last = g_xrn_step_next, all = _min(last, xrn_step_count);
+		for (u32 i = 0; i < all && count < 8; ++i)
+		{
+			const xrn_footstep& s = g_xrn_steps[(last - 1 - i) % xrn_step_count];
+			const float age = Device.fTimeGlobal - s.born;
+			if (age > 4.f)
+				break;
+			if (age >= 0.f && s.ring > 0.f && s.position.distance_to_sqr(Device.vCameraPosition) < 400.f)
+				ring[count++].set(s.position.x, s.position.z, age, s.ring);
+		}
+	}
+};
+static xrn_rings rings;
+class cl_xrn_steps_on : public R_constant_setup
+{
+	virtual void setup(R_constant* C) { rings.update(); RCache.set_c(C, xrn_steps_on() ? 1.f : 0.f, float(rings.count), 0.f, 0.f); }
+};
+static cl_xrn_steps_on binder_xrn_steps_on;
+class cl_xrn_rings : public R_constant_setup
+{
+	virtual void setup(R_constant* C)
+	{
+		rings.update();
+		for (u32 i = 0; i < rings.count; ++i)
+			RCache.set_ca(C, i, rings.ring[i]);
+	}
+};
+static cl_xrn_rings binder_xrn_rings;
+// 1 for all that is no tree or a near one; FTreeVisual::Render writes its own
+class cl_xrn_tree_shown : public R_constant_setup
+{
+	virtual void setup(R_constant* C) { RCache.set_c(C, 1.f, 0.f, 0.f, 0.f); }
+};
+static cl_xrn_tree_shown binder_xrn_tree_shown;
+class cl_xrn_volume_on : public R_constant_setup
+{
+	virtual void setup(R_constant* C) { RCache.set_c(C, xrn_volume_on() ? 1.f : 0.f, 0.f, 0.f, 0.f); }
+};
+static cl_xrn_volume_on binder_xrn_volume_on;
+#endif
 shared_str xrn_material_name;
 }
 
@@ -399,6 +724,24 @@ class cl_fog_color : public R_constant_setup
 
 static cl_fog_color binder_fog_color;
 
+// realistic shader set: wind comes in gusts, some seconds long with calmer air between them; the strength of the weather
+// stays the mean
+static float xrn_gust()
+{
+	if (!ShaderSet::active())
+		return 1.f;
+	static u32 frame = u32(-1);
+	static float gust = 1.f;
+	if (frame != Device.dwFrame)
+	{
+		frame = Device.dwFrame;
+		const float t = Device.fTimeGlobal;
+		const float n = _sin(t * .43f) * .45f + _sin(t * .71f + 1.3f) * .3f + _sin(t * .197f + 4.1f) * .25f;
+		gust = 1.f + .55f * n + .25f * _max(n, 0.f);
+	}
+	return gust;
+}
+
 static class cl_wind_params : public R_constant_setup
 {
 	u32 marker;
@@ -409,7 +752,7 @@ static class cl_wind_params : public R_constant_setup
 		if (marker != Device.dwFrame)
 		{
 			CEnvDescriptor& E = *g_pGamePersistent->Environment().CurrentEnv;
-			result.set(E.wind_direction, E.wind_velocity, 0.0f, 0.0f);
+			result.set(E.wind_direction, E.wind_velocity * xrn_gust(), 0.0f, 0.0f);
 		}
 		RCache.set_c(C, result);
 	}
@@ -702,7 +1045,9 @@ class cl_sun0_color : public R_constant_setup
 			#if RENDER==R_R1 //Lumscale control for R1
 				result.set(desc.sun_color.x * ps_r2_sun_lumscale * ps_r2_sun_lumscale_color.x, desc.sun_color.y * ps_r2_sun_lumscale * ps_r2_sun_lumscale_color.y, desc.sun_color.z * ps_r2_sun_lumscale * ps_r2_sun_lumscale_color.z, 0);
 			#else
-				result.set(desc.sun_color.x, desc.sun_color.y, desc.sun_color.z, 0);
+				extern float xrn_moonlight(); // dxEnvironmentRender.cpp
+				const float k = xrn_moonlight();
+				result.set(desc.sun_color.x * k, desc.sun_color.y * k, desc.sun_color.z * k, 0);
 			#endif
 		}
 		RCache.set_c(C, result);
@@ -1780,6 +2125,22 @@ void CBlender_Compile::SetMapping()
 	r_Constant("L_material", &binder_material);
 	r_Constant("xrn_material", &binder_xrn_material);
 	r_Constant("xrn_clouds", &binder_xrn_clouds);
+	r_Constant("xrn_cloud_sky", &binder_xrn_cloud_sky);
+	r_Constant("xrn_cloud_move", &binder_xrn_cloud_move);
+	r_Constant("xrn_overcast", &binder_xrn_overcast);
+	r_Constant("xrn_frost", &binder_xrn_frost);
+	r_Constant("xrn_flash", &binder_xrn_flash);
+	r_Constant("xrn_msaa", &binder_xrn_msaa);
+#ifdef USE_DX11
+	r_Constant("xrn_quality", &binder_xrn_quality);
+	r_Constant("xrn_frame", &binder_xrn_frame);
+	r_Constant("xrn_probe_on", &binder_xrn_probe_on);
+	r_Constant("xrn_volume_on", &binder_xrn_volume_on);
+	r_Constant("xrn_tree_shown", &binder_xrn_tree_shown);
+	r_Constant("xrn_steps_on", &binder_xrn_steps_on);
+	r_Constant("xrn_rings", &binder_xrn_rings);
+	r_Constant("xrn_probe_grid", &binder_xrn_probe_grid);
+#endif
 	xrn_material_name = "xrn_material"; // before any draw thread asks for it
 	r_Constant("hemi_cube_pos_faces", &binder_hemi_cube_pos_faces);
 	r_Constant("hemi_cube_neg_faces", &binder_hemi_cube_neg_faces);

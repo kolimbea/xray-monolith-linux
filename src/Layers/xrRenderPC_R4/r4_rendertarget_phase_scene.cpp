@@ -2,6 +2,10 @@
 
 // r4_rendertarget_phase_combine.cpp: keeps the G-buffer albedo for r__realistic_debug (it is reused later)
 void xrn_debug_capture(CRenderTarget& T);
+// r4_rendertarget_xrn_passes.cpp: the scene with several samples a pixel for the realistic shader set
+void xrn_msaa_prepare(CRenderTarget& T);
+bool xrn_msaa_bind(CRenderTarget& T);
+void xrn_msaa_resolve(CRenderTarget& T, bool early);
 
 // startup
 void CRenderTarget::phase_scene_prepare()
@@ -32,6 +36,8 @@ void CRenderTarget::phase_scene_prepare()
 			HW.pContext->ClearDepthStencilView(dlss::SceneDepth(), D3D_CLEAR_DEPTH | D3D_CLEAR_STENCIL, 1.0f, 0);
 		}
 
+	xrn_msaa_prepare(*this);
+
 	//	Igor: for volumetric lights
 	m_bHasActiveVolumetric = false;
 	m_bHasActiveVolumetric_spot = false;
@@ -49,6 +55,7 @@ void CRenderTarget::phase_scene_begin()
 		pZB = rt_MSAADepth->pZRT;
 
 	// Targets, use accumulator for temporary storage
+	if (!xrn_msaa_bind(*this))
 	{
 		//--DSR-- HeatVision_start
 		if (RImplementation.o.albedo_wo) u_setrt(rt_Position, rt_Accumulator, rt_Heat, rt_ssfx_motion_vectors, pZB);
@@ -79,6 +86,7 @@ void CRenderTarget::disable_aniso()
 void CRenderTarget::phase_scene_end()
 {
 	disable_aniso();
+	xrn_msaa_resolve(*this, false);
 
 	RCache.set_RT(NULL, 3); // Always reset the 4th RT ( Motion Vectors )
 	RCache.set_RT(NULL, 4); // and the material target

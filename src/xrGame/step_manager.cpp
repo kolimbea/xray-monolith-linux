@@ -8,6 +8,8 @@
 #include "profiler.h"
 #include "IKLimbsController.h"
 #include "GameObject.h"
+#include "../xrEngine/xrn_breath.h"
+#include "../xrCore/ShaderSet.h"
 #include "../../xrServerEntities/script_engine.h"
 
 #ifdef	DEBUG
@@ -223,6 +225,11 @@ void CStepManager::update(bool b_hud_view)
                      object->FootStepCallback(m_step_info.params.step[i].power, b_play_sound, is_on_ground(), b_hud_view);
 					}	
 				}
+
+				if (ShaderSet::active() && dist < 25.f && is_on_ground() && m_foot_bones[ELegType(i)] != BI_NONE)
+					if (const SGameMtl* ground = GMLib.GetMaterialByID(mtl_pair->GetMtl1()))
+						xrn_step(get_foot_position(ELegType(i)), m_object->XFORM().k, *ground->m_Name,
+							!!ground->Flags.test(SGameMtl::flLiquid), m_legs_count > 2);
 
 				// Играть партиклы
               if (b_play_particles && !mtl_pair->CollideParticles.empty())

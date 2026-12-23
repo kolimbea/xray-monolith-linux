@@ -1,0 +1,27 @@
+// ssfx_taa_prepare.ps: X-Ray Native Realistic: the motion each pixel follows: that of the nearest thing around it, so
+// the smoothed edge of an object goes with the object (B. Karis, "High quality temporal supersampling", 2014).
+// xy: motion, z: tag of the G-buffer, w: depth
+#include "common.h"
+#include "xrn_trace.h"
+#ifdef USE_MSAA
+Texture2DMS<float4> s_motion_vectors;
+#else
+Texture2D s_motion_vectors;
+#endif
+
+float4 main(p_screen I) : SV_Target
+{
+	int2 p = int2(I.hpos.xy), last = int2(screen_res.xy) - 1, best = p;
+	float own = XRN_LOAD(s_position, p).z, near = own > 0.001f ? own : 1e5f;
+	[unroll] for (int i = 0; i < 4; ++i)
+	{
+		int2 q = clamp(p + int2(i & 1 ? 1 : -1, i & 2 ? 1 : -1), int2(0, 0), last);
+		float z = XRN_LOAD(s_position, q).z;
+		[flatten] if (z > 0.001f && z < near)
+		{
+			near = z;
+			best = q;
+		}
+	}
+	return float4(XRN_LOAD(s_motion_vectors, best).xyz, own);
+}

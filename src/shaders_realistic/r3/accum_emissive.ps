@@ -1,0 +1,9 @@
+// X-Ray Native Realistic: surfaces that shine by themselves (bulbs, tubes, eyes: models\selflight). Their vertex shader
+// hands over no texture coordinates, so the colour is taken from the G-buffer later (combine_1). Alpha below zero says
+// how many times brighter than its colour the surface shines; lights only ever add small positive values to alpha.
+#include "common.h"
+
+float4 main() : SV_Target
+{
+	return float4(0.0f, 0.0f, 0.0f, -16.0f);
+}

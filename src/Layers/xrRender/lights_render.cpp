@@ -601,7 +601,8 @@ void light_smap_cache_release()
 bool check_grass_shadow(light* L, CFrustum VB)
 {
 	// Grass shadows are allowed?
-	if (ps_ssfx_grass_shadows.x < 3 || !psDeviceFlags2.test(rsGrassShadow))
+	// x is the number of sun cascades with grass; r2_lights_details is the switch for local lights (as Modded Exes)
+	if (ps_ssfx_grass_shadows.x < 1 || !psDeviceFlags2.test(rsGrassShadow) || !ps_r2_ls_flags.test(R2FLAG_LIGHTS_DETAILS))
 		return false;
 
 	// Inside the range?
@@ -615,6 +616,12 @@ bool check_grass_shadow(light* L, CFrustum VB)
 
 	return true;
 }
+
+#if defined(USE_DX11)
+// xrRenderPC_R4/r4_rendertarget_xrn_passes.cpp: beam of a lamp in dust and mist (realistic shader set)
+void xrn_air_lamp(CRenderTarget& T, const light& L);
+bool xrn_own_beams(CRenderTarget& T);
+#endif
 
 void CRender::render_lights(light_Package& LP)
 {
@@ -850,7 +857,13 @@ void CRender::render_lights(light_Package& LP)
 				{
 					Target->accum_spot(L);
 					render_indirect(L);
-					if (L->flags.bVolumetric && RImplementation.o.advancedpp && ps_r2_ls_flags.is(R2FLAG_VOLUMETRIC_LIGHTS))
+#if defined(USE_DX11)
+					xrn_air_lamp(*Target, *L);
+					const bool own_beams = xrn_own_beams(*Target);
+#else
+					const bool own_beams = false;
+#endif
+					if (L->flags.bVolumetric && !own_beams && RImplementation.o.advancedpp && ps_r2_ls_flags.is(R2FLAG_VOLUMETRIC_LIGHTS))
 					{
 						xrvk::GpuPassScope gpu_pass("volumetric");
 #if defined(USE_DX10) || defined(USE_DX11)

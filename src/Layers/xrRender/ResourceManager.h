@@ -126,8 +126,10 @@ public:
 #endif
 
 	// Low level resource creation
-	CTexture* _CreateTexture(LPCSTR Name);
-	CTexture* _FindTexture(LPCSTR Name);
+	ref_texture _CreateTexture(LPCSTR Name);
+	void _PrefetchTexture(LPCSTR Name);
+	bool _HasTexture(LPCSTR Name);
+	bool _GetTextureSize(LPCSTR Name, u32& w, u32& h); // false until it is loaded
 	void _DeleteTexture(const CTexture* T);
 
 	CMatrix* _CreateMatrix(LPCSTR Name);

@@ -4,7 +4,8 @@
 // reads is never overwritten.
 // Small slices (constant buffers, dynamic geometry: thousands per frame) are bump-allocated in linear
 // pages; a page is rewound once every slice in it was collected. Large ones come from persistently
-// mapped pages sub-allocated with VMA virtual blocks.
+// mapped pages sub-allocated with VMA virtual blocks. A page of either kind nobody used for a while is given back:
+// the uploads of a level load need several times what a frame does.
 #pragma once
 #include <cstdint>
 #include <deque>
@@ -55,6 +56,8 @@ namespace xrvk
             uint8_t *ptr = nullptr;
             VmaVirtualBlock block = VK_NULL_HANDLE;
             VkDeviceSize size = 0;
+            uint32_t live = 0; // slices handed out and not yet collected
+            uint64_t idle = 0; // timeline value at which the last one went
         };
         struct Linear
         {
@@ -63,13 +66,15 @@ namespace xrvk
             uint8_t *ptr = nullptr;
             VkDeviceSize head = 0; // next free byte
             uint32_t live = 0;     // slices handed out and not yet collected
+            uint64_t idle = 0;     // timeline value at which the last one went
         };
         bool create_buffer(VkDeviceSize size, VkBuffer &buffer, VmaAllocation &alloc, uint8_t *&ptr);
         bool add_page(VkDeviceSize size);
+        void trim(uint64_t completed);
         Slice alloc_linear(VkDeviceSize size, VkDeviceSize align);
         std::mutex m_lock;
         VmaAllocator m_vma = nullptr;
-        std::vector<Page> m_pages;
+        std::vector<Page> m_pages;     // slices name their page by index: one given back leaves its place, without a buffer
         std::vector<Linear> m_linear;
         uint32_t m_current = 0; // linear page being filled
         std::deque<std::pair<uint64_t, Slice>> m_released; // in release order = timeline order

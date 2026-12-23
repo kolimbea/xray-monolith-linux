@@ -1,0 +1,15 @@
+// ssfx_bloom_combine.ps: X-Ray Native Realistic: rgb the scattered light, a the share it has in the frame (xrn_bloom.h)
+#include "common.h"
+#include "xrn_bloom.h"
+
+Texture2D s_ssfx_lensdirt;
+uniform float4 mask_control; // x: a mask on the face
+
+float4 main(p_screen I) : SV_Target
+{
+	float share = XRN_BLOOM_SHARE;
+	// scratches and dust of the glass before the eyes scatter more
+	if (mask_control.x > 0.0f)
+		share += 0.05f * saturate(mask_control.x) * dot(s_ssfx_lensdirt.SampleLevel(smp_rtlinear, I.tc0.xy, 0).rgb, 0.333f);
+	return float4(s_bloom.SampleLevel(smp_rtlinear, I.tc0.xy, 0).rgb, share);
+}

@@ -66,6 +66,7 @@ void CBlender_rain::Compile(CBlender_Compile& C)
 
 #if defined(USE_DX11)
 		C.r_dx10Texture("s_hud_mask", r2_RT_ssfx_motion_vectors);
+		C.r_dx10Texture("s_xrn_material", r2_RT_xrn_material); // realistic set only (else not declared)
 #endif
 		C.r_End();
 

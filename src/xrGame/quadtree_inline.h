@@ -266,6 +266,20 @@ IC _object_type*CSQuadTree::remove(const _object_type* object)
 {
 	START_PROFILE("Covers/remove", PROF_CAT(Navigation))
 		_object_type* _object = remove(object, m_root, m_center, m_radius, 0);
+		if (!_object)
+		{
+			// Not where its position says: a crash here before. It must not stay anywhere else either, the pointer would
+			// outlive the object.
+			_object = remove_anywhere(object, m_root, 0);
+			static u32 told = 0;
+			if (told < 10)
+			{
+				++told;
+				const Fvector& at = object->position();
+				Msg("! quadtree: an object at [%.1f, %.1f, %.1f] is %s", at.x, at.y, at.z,
+					_object ? "kept in another place, removed there" : "not in the tree");
+			}
+		}
 		return (_object);
 	STOP_PROFILE
 }
@@ -274,7 +288,8 @@ TEMPLATE_SPECIALIZATION
 IC _object_type*CSQuadTree::remove(const _object_type* object, CQuadNode*& node, Fvector center, float distance,
                                    int depth)
 {
-	VERIFY(node);
+	if (!node)
+		return (0);
 	if (depth == m_max_depth)
 	{
 		CListItem*& node_leaf = ((CListItem*&)((void*&)(node)));
@@ -292,18 +307,49 @@ IC _object_type*CSQuadTree::remove(const _object_type* object, CQuadNode*& node,
 				--m_leaf_count;
 				return (_object);
 			}
-		NODEFAULT;
+		return (0);
 	}
 
 	distance *= .5f;
 	u32 index = neighbour_index(object->position(), center, distance);
 	VERIFY(index < 4);
 	_object_type* _object = remove(object, node->m_neighbours[index], center, distance, depth + 1);
+	if (!_object)
+		return (0);
 	if (node->m_neighbours[index] || node->m_neighbours[0] || node->m_neighbours[1] || node->m_neighbours[2] || node->
 		m_neighbours[3])
 		return (_object);
 	m_nodes->remove(node);
 	return (_object);
+}
+
+TEMPLATE_SPECIALIZATION
+IC _object_type*CSQuadTree::remove_anywhere(const _object_type* object, CQuadNode* node, int depth)
+{
+	if (!node)
+		return (0);
+
+	for (u32 i = 0; i < 4; ++i)
+	{
+		if (depth + 1 < m_max_depth)
+		{
+			if (_object_type* _object = remove_anywhere(object, node->m_neighbours[i], depth + 1))
+				return (_object);
+			continue;
+		}
+
+		CListItem*& first = ((CListItem*&)((void*&)(node->m_neighbours[i])));
+		for (CListItem *leaf = first, *leaf_prev = 0; leaf; leaf_prev = leaf, leaf = leaf->m_next)
+			if (leaf->m_object == object)
+			{
+				(leaf_prev ? leaf_prev->m_next : first) = leaf->m_next;
+				_object_type* _object = leaf->m_object;
+				m_list_items->remove(leaf);
+				--m_leaf_count;
+				return (_object);
+			}
+	}
+	return (0);
 }
 
 TEMPLATE_SPECIALIZATION

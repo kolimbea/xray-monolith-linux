@@ -1,0 +1,47 @@
+// xrn_bounce_blur.ps: X-Ray Native Realistic: noise of the reflected light away (see xrn_bounce.h). Only points of the
+// same plane count, so a wall takes nothing from the floor next to it.
+#include "common.h"
+#include "xrn_bounce.h"
+
+uniform float4 xrn_bounce_step; // x: step in texels
+Texture2D s_xrn_light;
+Texture2D s_xrn_ao; // xrn_bounce.ps
+
+struct xrn_blur_result
+{
+	float4 light : SV_Target0;
+	float2 ao : SV_Target1;
+};
+
+xrn_blur_result main(p_screen I)
+{
+	xrn_blur_result o;
+	int2 p = int2(I.hpos.xy), size = int2(xrn_bounce_size.xy);
+	float2 scale = screen_res.xy * xrn_bounce_size.zw;
+	float4 c = s_xrn_light.Load(int3(p, 0));
+	float2 ao = s_xrn_ao.Load(int3(p, 0)).xy;
+	o.light = c;
+	o.ao = ao;
+	[branch] if (c.a <= 0.0f)
+		return o;
+	float3 N = gbuf_unpack_normal(s_position.Load(int3(floor(I.tc0.xy * screen_res.xy), 0)).xy);
+	float3 P = xrn_bounce_pos((p + 0.5f) * scale, c.a);
+	float tolerance = 1.0f / (0.01f * c.a + 0.015f);
+	float3 sum = c.rgb;
+	float weight = 1.0f;
+	const float2 taps[8] = {float2(1, 0), float2(-1, 0), float2(0, 1), float2(0, -1),
+	                        float2(1.4f, 1.4f), float2(-1.4f, 1.4f), float2(1.4f, -1.4f), float2(-1.4f, -1.4f)};
+	[unroll] for (int i = 0; i < 8; ++i)
+	{
+		int2 q = clamp(p + int2(round(taps[i] * xrn_bounce_step.x)), int2(0, 0), size - 1);
+		float4 t = s_xrn_light.Load(int3(q, 0));
+		float off = abs(dot(N, xrn_bounce_pos((q + 0.5f) * scale, t.a) - P)) * tolerance;
+		float w = step(0.001f, t.a) * exp(-off * off) * (i < 4 ? 0.8f : 0.5f);
+		sum += t.rgb * w;
+		ao += s_xrn_ao.Load(int3(q, 0)).xy * w;
+		weight += w;
+	}
+	o.light = float4(sum / weight, c.a);
+	o.ao = ao / weight;
+	return o;
+}

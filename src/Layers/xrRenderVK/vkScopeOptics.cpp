@@ -75,6 +75,15 @@ void tilemax(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex, uint3 g : 
 float3 to_linear(float3 c) { return pow(max(c, 0.0), 2.2); }
 float3 fetch(float2 p) { return to_linear(src.Load(int3(clamp(int2(p), int2(0, 0), last_pixel()), 0)).rgb); }
 
+// p between pixels (displacement): the nearest pixel made the image jump by whole pixels while the eye moved
+float3 fetch_linear(float2 p)
+{
+    float2 q = p - 0.5;
+    float2 f = frac(q);
+    float2 i = floor(q) + 0.5;
+    return lerp(lerp(fetch(i), fetch(i + float2(1.0, 0.0)), f.x), lerp(fetch(i + float2(0.0, 1.0)), fetch(i + float2(1.0, 1.0)), f.x), f.y);
+}
+
 // where the image of this pixel comes from: parallax moves near and far against the reticle when the eye is off
 // the axis; heat shimmer boils the far field
 float2 displacement(float2 p, float z)
@@ -102,7 +111,7 @@ void main(uint3 id : SV_DispatchThreadID)
     float4 c = src.Load(int3(id.xy, 0));
     float zc = (flags & F_DEPTH) ? view_depth(int2(id.xy)) : 1e6;
     float2 base = float2(id.xy) + 0.5 + displacement(float2(id.xy), zc);
-    float3 col = fetch(base);
+    float3 col = (flags & (F_PARALLAX | F_MIRAGE)) ? fetch_linear(base) : fetch(base);
 
     float smear = length(pc.f.xy);
     if ((flags & F_SMEAR) && smear > 1.5)

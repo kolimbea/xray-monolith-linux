@@ -1,0 +1,93 @@
+// xrn_clouds.ps: X-Ray Native Realistic: the clouds, a quarter of the size, another quarter of the pixels every frame
+// (xrn_cloud.h). rgb: sky and clouds for a sun of brightness 1, a: what is seen of the sky behind.
+#include "common.h"
+#include "xrn_atmosphere.h"
+#include "xrn_cloud.h"
+#include "xrn_flash.h"
+#include "xrn_noise.h"
+#include "xrn_fog.h"
+
+Texture2D s_xrn_air; // g: mist before each pixel (xrn_air.h)
+
+uniform float4 xrn_sky_step; // xy: shift inside the block of pixels, zw: 1 / size of the target
+
+#define XRN_CLOUD_STEPS 36
+
+float4 main(p_screen I) : SV_Target
+{
+	float2 pix = (floor(I.hpos.xy) + xrn_sky_step.xy) * xrn_sky_step.zw * screen_res.xy;
+	float3 ray = float3(pix * pos_decompression_params.zw - pos_decompression_params.xy, 1.0f);
+	float3 dir = normalize(mul((float3x3)m_inv_V, ray));
+	// only the sky and its rim need anything, and what fades into it: far hills in fog, things in thick mist (combine_1)
+	float z = s_position.Load(int3(pix, 0)).z, dist = z * length(ray);
+	bool seen = z <= 0.001f || xrn_fog_transmittance(dist, eye_position.y + dir.y * dist) < 0.9f ||
+	            s_xrn_air.SampleLevel(smp_rtlinear, pix * screen_res.zw, 0).g > 0.1f;
+	[unroll] for (int k = 0; k < 4 && !seen; ++k)
+		seen = any(s_position.GatherBlue(smp_nofilter, (pix + float2(k & 1, k >> 1) * 10.0f - 5.0f) * screen_res.zw) <= 0.001f);
+	[branch] if (!seen)
+		return float4(0.0f, 0.0f, 0.0f, 1.0f);
+	float3 to_sun = -normalize(L_sun_dir_w);
+	float3 sky = xrn_clear_sky(dir, to_sun);
+	[branch] if (dir.y < 0.005f)
+		return float4(sky, 1.0f);
+
+	float from = xrn_cloud_reach(dir.y, XRN_CLOUD_LOW), to = xrn_cloud_reach(dir.y, XRN_CLOUD_LOW + xrn_cloud_sky.w);
+	to = min(to, from + 9000.0f);
+	[branch] if (from > 38000.0f)
+		return float4(sky, 1.0f);
+
+	int steps = max(int(XRN_CLOUD_STEPS * xrn_frame.y), 14);
+	float len = (to - from) / steps;
+	xrn_cloud_step = len;
+	float t = from + len * xrn_noise2(I.hpos.xy).x;
+	float cos_t = dot(dir, to_sun);
+	float3 sun = xrn_sun_left(1.5f, to_sun.y) * smoothstep(-0.06f, 0.02f, to_sun.y);
+	float3 above = xrn_clear_sky(float3(0.0f, 1.0f, 0.0f), to_sun);
+	float3 low_side = xrn_clear_sky(normalize(float3(dir.x, 0.25f, dir.z)), to_sun);
+	float3 ground = 0.16f * (sun * max(to_sun.y, 0.0f) * 0.3183f * (1.0f - 0.8f * xrn_cloud_sky.x) + above);
+
+	// a shut sky is thicker here and thinner there: darker and lighter billows below, the picture of rain clouds
+	float2 base = eye_position.xz + dir.xz * from - xrn_cloud_move.xy;
+	float relief = xrn_cloud_noise(float3(base.x, 500.0f, base.y) / 5200.0f) * 0.5f
+	             + xrn_cloud_noise(float3(base.x, 900.0f + xrn_cloud_move.z * 0.6f, base.y) / 1900.0f) * 0.33f
+	             + xrn_cloud_noise(float3(base.y, 300.0f, base.x) / 640.0f) * 0.17f;
+	relief = lerp(1.0f, clamp(1.0f + (relief - 0.5f) * 3.0f, 0.35f, 1.8f), max(xrn_cloud_sky.y, xrn_cloud_sky.z)) * lerp(1.0f, 0.75f, xrn_cloud_sky.z);
+
+	float3 light = 0.0f;
+	float left = 1.0f, far = 0.0f, far_w = 0.0f;
+	int empty = 0;
+	[loop] for (int i = 0; i < steps && left > 0.02f; ++i)
+	{
+		float up = t * dir.y + t * t * (1.0f - dir.y * dir.y) / (2.0f * XRN_CLOUD_EARTH);
+		float3 P = float3(dir.x * t, up, dir.z * t);
+		P.xz += eye_position.xz;
+		float d = xrn_cloud_density(P, true);
+		[branch] if (d > 0.004f)
+		{
+			float h = saturate((up - XRN_CLOUD_LOW) / xrn_cloud_sky.w);
+			float shade = xrn_cloud_shade(P, to_sun);
+			// thin edges have few drops that send light on sideways: they stay darker than the body, seen from the sun's side
+			float powder = lerp(1.0f, 1.0f - exp(-d * 5.0f), 0.55f * saturate(0.5f - 0.5f * cos_t));
+			float3 c = sun * (xrn_cloud_scatter(shade, cos_t) * powder * 1.9f);
+			c += lerp(low_side, above, h) * (0.35f + 0.65f * h) * exp(-0.25f * shade * (1.0f - h)) * 1.5f + ground * (1.0f - h);
+			[branch] if (xrn_flash.w > 0.0f)
+			{
+				// the bolt burns inside the cloud: some of the heaps near it glow, the others only rim
+				float near = exp(-7.0f * (1.0f - dot(dir, normalize(float3(xrn_flash.x, max(xrn_flash.y, 0.25f), xrn_flash.z)))));
+				c += XRN_FLASH_COLOR * (xrn_flash.w * (0.05f + 0.9f * near) * exp(-d * 1.4f) * 0.6f);
+			}
+			float gone = left * (1.0f - exp(-d * XRN_CLOUD_THICK * len));
+			light += gone * relief * c;
+			left -= gone;
+			far += gone * t;
+			far_w += gone;
+		}
+		t += len;
+	}
+	left = saturate((left - 0.02f) / 0.98f);
+	// far clouds sink into the haze before them
+	float haze = far_w > 1e-4f ? exp(-far / far_w / 17000.0f) : 1.0f;
+	haze *= smoothstep(38000.0f, 24000.0f, from); // gone where the clouds are drawn no more, no line over the horizon
+	left = lerp(1.0f, left, haze);
+	return float4(light * haze + sky * left, left);
+}

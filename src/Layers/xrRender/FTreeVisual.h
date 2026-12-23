@@ -20,6 +20,7 @@ protected:
 	_5color c_bias;
 	Fmatrix xform;
 public:
+	float shown = 1.f; // realistic shader set: 1 whole .. 0 its picture (FLOD) has taken over
 	virtual void Render(float LOD); // LOD - Level Of Detail  [0.0f - min, 1.0f - max], Ignored
 	virtual void Load(LPCSTR N, IReader* data, u32 dwFlags);
 	virtual void Copy(dxRender_Visual* pFrom);

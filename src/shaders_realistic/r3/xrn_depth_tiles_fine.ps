@@ -1,0 +1,15 @@
+// xrn_depth_tiles_fine.ps: X-Ray Native Realistic: the nearest depth in each block of 4x4 pixels (xrn_depth_tiles.ps)
+#include "common.h"
+
+float4 main(p_screen I) : SV_Target
+{
+	float2 corner = (floor(I.hpos.xy) * 4.0f + 1.0f) * screen_res.zw;
+	float near = 1e6f;
+	[unroll] for (int i = 0; i < 4; ++i)
+	{
+		float4 z = s_position.GatherBlue(smp_nofilter, corner + float2(i & 1, i >> 1) * 2.0f * screen_res.zw);
+		z = z > 0.001f ? z : 1e6f;
+		near = min(near, min(min(z.x, z.y), min(z.z, z.w)));
+	}
+	return near;
+}

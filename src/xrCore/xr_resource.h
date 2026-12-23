@@ -20,7 +20,7 @@ public:
 class XRCORE_API xr_resource_flagged : public xr_resource
 {
 public:
-	enum { RF_REGISTERED = 1 << 0 };
+	enum { RF_REGISTERED = 1 << 0, RF_UNCLAIMED = 1 << 1 /* registered before anyone owns it */ };
 
 public:
 	u32 dwFlags;

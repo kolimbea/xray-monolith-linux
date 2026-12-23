@@ -1,0 +1,39 @@
+// xrn_air_lamp.ps: X-Ray Native Realistic: the beam of a torch or a spot lamp in dust and mist (see xrn_air.h); one draw
+// per lamp over the cells of the air, added up in its own colour. Clear air shows no beam of one's own torch, just as outside; mist and dust do.
+#include "common.h"
+#include "xrn_air.h"
+#include "xrn_mist.h"
+#include "xrn_noise.h"
+
+Texture2D s_smap : register(ps, t0);
+SamplerComparisonState smp_smap;
+uniform float4x4 m_shadow;     // view space -> the lamp's part of the shadow map
+uniform float4x4 xrn_lamp;     // view space -> 0..1 over its cone
+uniform float4 xrn_lamp_pos;   // xyz: view space, w: 1 / range^2
+uniform float4 xrn_lamp_power; // xyz: its colour, w: 1 a side of a lamp that shines all around
+
+float4 main(p_screen I) : SV_Target
+{
+	float2 cell;
+	int slice;
+	xrn_vol_cell(I.hpos.xy, cell, slice);
+	float3 ray = normalize(xrn_vol_ray(cell));
+	float from = xrn_vol_distance(slice), to = xrn_vol_distance(slice + 1.0f);
+	float t = lerp(from, to, xrn_noise2(cell + slice * float2(7.0f, 13.0f)).y);
+	float3 P = ray * t;
+	float3 way = P - xrn_lamp_pos.xyz;
+	float d2 = max(dot(way, way), 0.02f), rel = d2 * xrn_lamp_pos.w;
+	float4 C = mul(xrn_lamp, float4(P, 1.0f));
+	float2 side = C.xy / max(C.w, 1e-3f) - 0.5f;
+	float r = xrn_lamp_power.w > 0.5f ? (max(abs(side.x), abs(side.y)) < 0.5f ? 0.0f : 1.0f) : length(side) * 2.0f;
+	[branch] if (rel >= 1.0f || C.w <= 0.02f || r >= 1.0f)
+		return 0.0f;
+	float4 S = mul(m_shadow, float4(P, 1.0f));
+	float lit = s_smap.SampleCmpLevelZero(smp_smap, S.xy / S.w, S.z / S.w).x;
+	float window = 1.0f - rel * rel;
+	float3 ray_w = mul((float3x3)m_inv_V, ray), eye_w = mul(m_inv_V, float4(0.0f, 0.0f, 0.0f, 1.0f)).xyz;
+	float density = xrn_air_weather.x + xrn_mist(eye_w + ray_w * t);
+	float sum = lit * (1.0f - smoothstep(0.25f, 1.0f, r)) * window * window * 0.84f / (1.0f + 10.0f * rel) * density
+	            * xrn_air_phase(dot(way, -ray) / sqrt(d2)) * exp(-0.5f * xrn_air_weather.x * t);
+	return float4(sum * (to - from) * 0.12f * xrn_lamp_power.xyz, 0.0f);
+}

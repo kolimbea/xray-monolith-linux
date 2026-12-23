@@ -5,6 +5,7 @@
 
 #include "R_sun_support.h"
 #include "vkCore.h"
+float grass_shadow_cascades(); // xrRender_console.cpp
 #ifdef USE_VK
 #include "../../xrEngine/Fmesh.h"
 #include "FVisual.h"
@@ -675,12 +676,17 @@ void CRender::render_sun_cascade(u32 cascade_ind, u32 parts)
 	                RCache.set_xform_project(fuckingsun->X.D.combine);
 	                cascade.GMCascade.r_dsgraph_render_graph(0);
 
-	                if (psDeviceFlags2.test(rsGrassShadow) && cascade_ind <= ps_ssfx_grass_shadows.x)
+	                if (cascade_ind < grass_shadow_cascades())
 	                {
 	#if defined(USE_DX10) || defined(USE_DX11)
 	                    PIX_EVENT(SE_SUN_SMAP_GRASS);
 	#endif
-	                    Details->fade_distance = dm_fade * dm_fade * ps_ssfx_grass_shadows.y;
+	                    float fade = dm_fade * dm_fade * _max(ps_ssfx_grass_shadows.y, .35f);
+	                    // Blades beyond the box of the cascade only cost vertices. The box is that wide across the
+	                    // light: the lower the sun, the farther it reaches over the ground
+	                    if (!xrvk::ab_old_path("grass_near"))
+	                        fade = _min(fade, _sqr(cascade.size * 1.5f / _max(_abs(fuckingsun->direction.y), .25f) + 4.f));
+	                    Details->fade_distance = fade;
 	                    Details->Render();
 	                }
 

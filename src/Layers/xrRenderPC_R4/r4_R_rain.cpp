@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "../../xrEngine/IGame_Persistent.h"
 #include "../../xrEngine/IRenderable.h"
+#include "../../xrCore/ShaderSet.h"
 #include "../xrRender/FBasicVisual.h"
 
 #include "../xrRender/R_sun_support.h"
@@ -35,6 +36,9 @@ void CRender::render_rain()
 		fRainFactor = g_pGamePersistent->Environment().CurrentEnv->rain_density;
 	else
 		fRainFactor = g_pGamePersistent->Environment().wetness_factor;
+	extern float xrn_damp(); // Blender_Recorder_StandartBinding.cpp
+	if (ShaderSet::active())
+		fRainFactor = _max(fRainFactor, xrn_damp());
 
 	if (fRainFactor < EPS_L) return;
 

@@ -1,0 +1,18 @@
+// deffer_tree_branch_aref_bump_d-hq.ps: X-Ray Native Realistic (xrn_gbuffer_base.h). MSAA keeps the installed shader.
+#if defined(USE_MSAA)
+#include "@mods\r3\deffer_tree_branch_aref_bump_d-hq.ps"
+#else
+#ifndef USE_PARALLAX
+#define USE_PARALLAX
+#endif
+#ifndef XRN_AREF
+#define XRN_AREF
+#endif
+#ifndef USE_TDETAIL
+#define USE_TDETAIL
+#endif
+#ifndef XRN_FOLIAGE
+#define XRN_FOLIAGE
+#endif
+#include "xrn_gbuffer_base.h"
+#endif

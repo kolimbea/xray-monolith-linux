@@ -12,8 +12,9 @@
 
 class CTexture;
 
-// Mip streaming of world textures (port of Next Gen 1.0.4 r4_texture_streamer), on with XR_TEX_STREAM=1 (read once at
-// startup; without it textures load exactly as before and nothing here runs).
+// Mip streaming of world textures (port of Next Gen 1.0.4 r4_texture_streamer), r__tex_stream 0/1/2 (off / on / by card
+// size). Off: textures load exactly as before. Switching it on in game applies to textures loaded from then on (the next
+// level load); switching it off brings the streamed ones to full detail as they are drawn.
 //   1. A streamable 2D DDS (BC or plain RGBA formats, >= 512 px, complete mip chain, not UI/sky/FX/LUT/detail/...)
 //      loads only its mip tail (<= XR_TEX_STREAM_TAIL px, default 128) as an immutable GPU texture: the CTexture is
 //      valid and bindable at once.
@@ -32,7 +33,8 @@ class CTexture;
 class CTextureStreamer
 {
 public:
-	static bool Enabled(); // XR_TEX_STREAM=1
+	static bool Enabled(); // r__tex_stream / XR_TEX_STREAM: new textures load streamed
+	bool Active(); // Enabled, or textures loaded streamed are still around
 	static CTextureStreamer& Instance();
 
 	// CTexture::Load (any thread). True: the texture is now streamed and out* hold its tail (references owned by the
@@ -57,6 +59,7 @@ public:
 	void DrainAndShutdown();
 
 	void LogStats();
+	void LogTexturesOutsideVram();
 
 private:
 	CTextureStreamer() = default;
@@ -109,6 +112,7 @@ private:
 		bool pinned = false;
 		bool inFlight = false;
 		bool ramping = false;
+		bool outside = false; // hiTex landed in system memory
 	};
 
 	struct SPromoteRequest
@@ -167,6 +171,7 @@ private:
 
 	// render thread only
 	u32 m_lastScanFrame = 0;
+	u64 m_roomBytes = 0; // on the card for textures that lie outside
 	u64 m_vramBudgetBytes = 0;
 	u64 m_vramUsageBytes = 0;
 	u64 m_effectivePoolBudgetBytes = 2048ull << 20;
@@ -176,6 +181,7 @@ private:
 	u32 m_totalPromotions = 0;
 	u32 m_totalDemotions = 0;
 	bool m_vramEmergency = false;
+	std::atomic<bool> m_hasEntries{false};
 };
 
 #endif // USE_DX11

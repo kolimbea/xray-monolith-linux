@@ -77,6 +77,8 @@ namespace xrvk
         }
     }
 
+    uint64_t vram_texture_ceiling(uint64_t budget); // vkDXGI.cpp
+
     namespace
     {
         // Nothing pages VRAM here (Windows' WDDM moves idle resources out): whatever is allocated last lands in
@@ -100,18 +102,19 @@ namespace xrvk
                     vram = h;
             if (vram == UINT32_MAX)
                 return false;
-            // room for as many targets again (the scope view's twins are two thirds of them) and a margin: the
-            // driver's budget does not see everything (alignment, other processes), and with the targets' size
-            // alone 42 MB of the twins still landed outside VRAM (SSS24 at 1080p) with 160 MB "free" by budget
-            const VkDeviceSize targets = VkDeviceSize(std::max<int64_t>(c.mem_bytes[Core::kMemTarget].load(), 0));
-            const VkDeviceSize reserve = std::max<VkDeviceSize>(VkDeviceSize(256) << 20, targets) + (VkDeviceSize(128) << 20);
             const VmaBudget &b = budgets[vram];
-            if (b.usage + size + reserve <= b.budget)
+            const VkDeviceSize ceiling = vram_texture_ceiling(b.budget);
+            // textures that went leave their room inside VMA's blocks: it is free for the next ones, but for what is
+            // too broken up
+            const VkDeviceSize holes = b.statistics.blockBytes > b.statistics.allocationBytes
+                                           ? (b.statistics.blockBytes - b.statistics.allocationBytes) / 4 * 3
+                                           : 0;
+            if (b.usage + size <= ceiling + holes)
                 return false;
             static std::atomic<bool> logged{false};
             if (!logged.exchange(true))
                 log("* vk: VRAM %llu/%llu MB: new textures go to system memory, %llu MB kept for render targets",
-                    (unsigned long long)(b.usage >> 20), (unsigned long long)(b.budget >> 20), (unsigned long long)(reserve >> 20));
+                    (unsigned long long)(b.usage >> 20), (unsigned long long)(b.budget >> 20), (unsigned long long)((b.budget - ceiling) >> 20));
             return true;
         }
 

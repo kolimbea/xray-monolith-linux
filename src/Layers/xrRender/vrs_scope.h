@@ -18,6 +18,7 @@ enum VrsPass : int
 	kVrsBloom = 32,
 	kVrsSSR = 64,
 	kVrsSSS = 128,
+	kVrsTurn = 256, // the geometry itself, only while the view turns too fast to see detail (not in the menu's switch)
 };
 
 struct vrs_scope

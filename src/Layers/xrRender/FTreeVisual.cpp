@@ -168,6 +168,8 @@ void FTreeVisual::Render(float LOD)
 	RCache.tree.set_wave(tvs.wave); // wave
 	RCache.tree.set_wind(tvs.wind); // wind
 
+	static shared_str c_shown = "xrn_tree_shown";
+	RCache.set_c(c_shown, shown, 0.f, 0.f, 0.f);
 	RCache.set_c(c_prev_wave, prev_tvs.wave);
 	RCache.set_c(c_prev_wind, prev_tvs.wind);
 

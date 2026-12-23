@@ -4,6 +4,7 @@
 #include "Rain.h"
 #include "IGame_Persistent.h"
 #include "Environment.h"
+#include "../xrCore/ShaderSet.h"
 
 #include "perlin.h"
 
@@ -292,6 +293,10 @@ void CEffect_Rain::UpdateItems()
 		rain_radius = ps_ssfx_rain_drops_setup.y;
 	}
 #endif
+
+	// our own shaders draw a drop as long as its way in 1/20 s: 4 to 16 m/s, as big drops fall in still air and in gusts
+	if (ShaderSet::active())
+		_drop_speed = .2f;
 
 	u32 desired_items = iFloor(0.01f * (1.f + factor * r_rain_k) * float(rain_max_particles));
 

@@ -1,0 +1,38 @@
+// xrn_air_sky.ps: X-Ray Native Realistic: scattered light before the sky, added to it (see xrn_air.h). In front of
+// surfaces combine_1 adds it before tone mapping.
+#define XRN_COMBINE
+#include "common.h"
+#include "lmodel.h"
+#include "xrn_light.h"
+#include "xrn_sky.h"
+#include "xrn_tonemap.h"
+#include "xrn_air.h"
+#include "xrn_air_light.h"
+
+uniform float4 xrn_cloud_move; // w: 1 our own sky, it has the sun's share already (xrn_real_sky.ps)
+
+struct xrn_air_sky_out
+{
+	float4 low : SV_Target0;
+	float4 high : SV_Target1;
+};
+
+xrn_air_sky_out main(p_screen I)
+{
+	if (s_position.Load(int3(I.hpos.xy, 0)).z > 0.001f)
+		discard;
+	float4 a = s_xrn_air.SampleLevel(smp_rtlinear, I.tc0.xy, 0);
+	xrn_air_sky_out o;
+	float sky_lum = dot(SRGBToLinear(xrn_sky(float3(0.0f, 1.0f, 0.0f), XRN_ENV_MIPS) * env_color.rgb), LUMINANCE_VECTOR);
+	float eye = lerp(1.0f, XRN_NIGHT_EYE, xrn_is_night(sky_lum)); // as combine_1
+	// the sky is stored in display values: mist gets its own through the curve, beams by what they add there
+	xrn_tonemap(o.low, o.high, LinearTosRGB(xrn_air_mist_light() * eye), s_tonemap.Load(int3(0, 0, 0)).x);
+	// light adds up as light, not as display values: how much brighter a sky of the usual brightness gets
+	float4 low, high;
+	xrn_tonemap(low, high, LinearTosRGB((xrn_air_sun_light() * (a.r * (1.0f - xrn_cloud_move.w)) + s_xrn_lamps.SampleLevel(smp_rtlinear, I.tc0.xy, 0).rgb) * eye), s_tonemap.Load(int3(0, 0, 0)).x);
+	float usual = lerp(0.4f, 0.12f, xrn_is_night(sky_lum));
+	float3 beams = LinearTosRGB(SRGBToLinear(low.rgb) + SRGBToLinear(usual)) - usual;
+	o.low = float4(o.low.rgb * a.g + beams, a.g);
+	o.high = float4(o.high.rgb * a.g + beams / def_hdr, a.g);
+	return o;
+}

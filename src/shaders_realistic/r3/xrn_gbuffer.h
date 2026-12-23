@@ -16,13 +16,23 @@
 #ifndef XRN_GBUFFER_H
 #define XRN_GBUFFER_H
 
+// The engine sets the heat of an object whatever shaders are installed, but only some of them declare it. Ours is
+// declared here; the installed declaration, if any, is moved out of the way (nothing of ours reads it).
+#define L_hotness xrn_installed_hotness
 #include "common.h"
+#undef L_hotness
+uniform float4 L_hotness;
 
 #ifndef XRN_GBUFFER_VELOCITY
 #define XRN_GBUFFER_VELOCITY 0
 #endif
 #ifndef XRN_MATERIAL_RT
 #define XRN_MATERIAL_RT 0
+#endif
+
+#if defined(XRN_MSAA_SAMPLES) && defined(XRN_AREF)
+#define XRN_COVERAGE
+#include "xrn_msaa.h"
 #endif
 
 // engine (Blender_Recorder_StandartBinding.cpp): metal, porosity, class / 7, foliage transmission of the base texture
@@ -38,6 +48,9 @@ struct xrn_gbuffer
 #endif
 #if XRN_MATERIAL_RT
 	float4 material : SV_Target4; // metal, porosity, class / 7 (0 = nothing written), cavity
+#endif
+#ifdef XRN_COVERAGE
+	uint covers : SV_Coverage; // the others leave it out: with it depth is tested after the shader
 #endif
 };
 
@@ -62,6 +75,9 @@ float3 xrn_rnm(float3 base, float3 detail)
 }
 
 // specular AA: widen the lobe where the normal changes inside the pixel footprint (needs uniform control flow)
+// even dots for things that come and go (J. Jimenez, "Next generation post processing in Call of Duty", 2014)
+float xrn_dots(float2 pix) { return frac(52.9829189f * frac(dot(floor(pix), float2(0.06711056f, 0.00583715f)))) * 0.99f + 0.005f; }
+
 float xrn_spec_aa(float3 N_eye, float gloss)
 {
 	float3 du = ddx(N_eye);
@@ -93,33 +109,48 @@ float4 xrn_velocity(float4 curr, float4 prev, float tag)
 // skinned geometry is marked by the installed vertex shaders through vel_curr.z (Atmospherics' convention)
 float xrn_skinned_tag(float4 vel_curr) { return vel_curr.z < -0.5f ? -0.7f : 0.0f; }
 
-// Wet surfaces (Lagarde, "Water drop 2b - Dynamic rain and its effects", 2013). The engine's wetness
-// (rain_params.y: rises while it rains, dries after) applies to the sky-exposed part (lightmap/vertex hemi, so
-// roofs and interiors stay dry). Pores fill first: porous dielectrics darken; then a water film on upward
-// faces raises gloss and hides the surface relief (normal toward the geometric one). The installed lighting does
-// this in calc_char_params, which our surfaces no longer go through.
-void xrn_wet(inout float3 albedo_srgb, inout float gloss, inout float3 N, float3 N_geo, float hemi, float metal,
-             float porosity)
+// engine: x dew, y hoarfrost, 0..1: a clear calm night leaves them on what lies under the open sky
+uniform float4 xrn_frost;
+
+float xrn_frost_noise(float2 p)
 {
-	float wet = saturate(rain_params.y);
-	[branch] if (wet <= 0.0f)
-		return;
-	float up = dot(N_geo, normalize(mul(m_V, float4(0.0f, 1.0f, 0.0f, 0.0f))));
-	// wind drives rain onto walls too: vertical faces soak at 60 % of the upward ones
-	// hemi measured ~0.3 under open sky on GAMMA levels, interiors < 0.1
-	wet *= smoothstep(0.08f, 0.22f, hemi) * saturate(0.6f + 0.4f * up);
-	float darken = wet * saturate(porosity) * (1.0f - metal);
-	albedo_srgb *= pow(lerp(1.0f, 0.4f, darken), 1.0f / 2.2f); // linear albedo down to 40 % when soaked
-	float film = wet * smoothstep(0.15f, 0.7f, up);
-	gloss = lerp(gloss, max(gloss, 0.55f), wet * 0.5f); // a thin wet layer everywhere
-	gloss = lerp(gloss, 0.92f, film);
-	N = normalize(lerp(N, N_geo, film * 0.8f));
+	float2 i = floor(p), f = frac(p);
+	f = f * f * (3.0f - 2.0f * f);
+	float4 h = frac(sin(float4(dot(i, float2(127.1f, 311.7f)), dot(i + float2(1, 0), float2(127.1f, 311.7f)),
+	                           dot(i + float2(0, 1), float2(127.1f, 311.7f)), dot(i + 1.0f, float2(127.1f, 311.7f)))) * 43758.5453f);
+	return lerp(lerp(h.x, h.y, f.x), lerp(h.z, h.w, f.x), f.y);
+}
+
+void xrn_dew_and_frost(float3 N_eye, float3 P_eye, float hemi, float cavity, inout float3 albedo, inout float gloss)
+{
+	int cls = int(xrn_material.z * 7.0f + 0.5f); // 6 foliage, 7 cloth and skin: warm bodies stay free
+	[branch] if (xrn_frost.x + xrn_frost.y > 0.01f && cls != 7)
+	{
+		float up = mul((float3x3)m_inv_V, N_eye).y;
+		float open = smoothstep(0.1f, 0.3f, hemi / max(cavity, 0.4f)) * smoothstep(-0.1f, 0.6f, up);
+		float2 Pw = mul(m_inv_V, float4(P_eye, 1.0f)).xz;
+		float patches = 0.55f + 0.45f * xrn_frost_noise(Pw * 0.7f);
+		// crystals grow on edges and tips first; far away their pattern is finer than a pixel
+		float fine = lerp(xrn_frost_noise(Pw * 90.0f), 0.5f, saturate(P_eye.z / 12.0f));
+		float white = xrn_frost.y * open * patches * saturate(0.35f + fine) * (cls == 6 ? 0.75f : 0.5f) * saturate(cavity);
+		albedo = lerp(albedo, float3(0.74f, 0.77f, 0.80f), white);
+		gloss = lerp(gloss, 0.35f, white);
+		float dew = xrn_frost.x * open * patches * (cls == 6 ? 1.0f : cls == 5 ? 0.6f : 0.3f);
+		albedo *= 1.0f - 0.10f * dew;
+		gloss = lerp(gloss, max(gloss, 0.62f), dew * 0.7f);
+	}
 }
 
 xrn_gbuffer xrn_pack(float3 N_eye, float hemi, float3 P_eye, float mtl, float3 albedo, float gloss, float cavity,
                      float metal)
 {
 	xrn_gbuffer O;
+#ifdef XRN_COVERAGE
+	O.covers = 0xffffffffu;
+#endif
+#ifndef XRN_HUD
+	xrn_dew_and_frost(N_eye, P_eye, hemi, cavity, albedo, gloss);
+#endif
 	O.position = float4(gbuf_pack_normal(N_eye), P_eye.z, gbuf_pack_hemi_mtl(hemi, mtl));
 	O.C = float4(albedo, gloss);
 	O.H = xrn_heat();

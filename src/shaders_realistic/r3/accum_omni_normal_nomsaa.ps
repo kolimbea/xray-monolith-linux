@@ -1,5 +1,9 @@
-// accum_omni_normal_nomsaa.ps: X-Ray Native Realistic point/spot light (xrn_local.h)
-#define main xrn_mods_main
+// accum_omni_normal_nomsaa.ps: X-Ray Native Realistic (xrn_local.h). MSAA keeps the installed shader.
+#if defined(USE_MSAA) || defined(USE_SUNFILTER)
 #include "@mods\r3\accum_omni_normal_nomsaa.ps"
-#undef main
+#else
+#ifndef USE_SHADOW
+#define USE_SHADOW
+#endif
 #include "xrn_local.h"
+#endif

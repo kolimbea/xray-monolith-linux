@@ -1,0 +1,8 @@
+// rain_apply_gloss_nomsaa.ps: X-Ray Native Realistic: the engine multiplies the albedo by rgb and adds a to the gloss
+#include "common.h"
+Texture2D s_patched_normal;
+
+float4 main(float2 tc : TEXCOORD0, float2 tcJ : TEXCOORD1, float4 color : COLOR, float4 pos2d : SV_Position) : SV_Target
+{
+	return s_patched_normal.Load(int3(pos2d.xy, 0)).zzzw;
+}
