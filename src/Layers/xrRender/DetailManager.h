@@ -308,6 +308,10 @@ public:
 		float hemi; // |hemi| = hemisphere light, sign = sun (> 0 lit)
 		Fvector4 exdata; // terrain normal, alpha
 	};
+	// These shaders read a vertex of their own: float4 position (w: height in the model, 0..1) and float2 texture
+	// coordinates. One copy of each model; the indices are the first copy in hw_IB.
+	ref_geom hw_InstGeom;
+	ID3DVertexBuffer* hw_InstVB = nullptr;
 	ID3DBuffer* hw_InstBuf = nullptr;
 	ID3DShaderResourceView* hw_InstSRV = nullptr;
 	u32 hw_InstCapacity = 0; // instances hw_InstBuf holds

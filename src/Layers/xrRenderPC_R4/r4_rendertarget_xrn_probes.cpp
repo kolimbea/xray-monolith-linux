@@ -123,7 +123,7 @@ material material_of(const SGameMtl& m)
 // that is written over, some 12 MB
 struct store_head
 {
-	u32 magic = 0x4e525831, version = 1, probe_size = sizeof(probe), count = COUNT * GRIDS;
+	u32 magic = 0x4e525831, version = 2, probe_size = sizeof(probe), count = COUNT * GRIDS;
 	int verts = 0, tris = 0;
 	char level[64] = {};
 	bool operator==(const store_head& o) const { return 0 == std::memcmp(this, &o, sizeof(o)); }
@@ -633,6 +633,9 @@ void xrn_probes_update(const xr_set<light*>& lights)
 			if (L->flags.bHudMode || L->sss_is_playerlight || L->m_moving_frames || L->range < 1.f)
 				continue;
 			if (L->flags.type != IRender_Light::POINT && L->flags.type != IRender_Light::SPOT)
+				continue;
+			// lamps of the old light maps: the game does not draw them (CLight_DB::add_light), so nothing may come back from them
+			if (L->flags.bStatic && !ps_r2_ls_flags.test(R2FLAG_R1LIGHTS))
 				continue;
 			const float d = L->position.distance_to(Device.vCameraPosition);
 			if (d > 60.f + L->range)

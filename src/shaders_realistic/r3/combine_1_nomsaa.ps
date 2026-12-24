@@ -51,6 +51,9 @@ float4 xrn_bounce_at(float2 tc, float3 P, float3 N, out float2 ao)
 	return sum.a > 1e-6f ? float4(sum.rgb / sum.a, 1.0f) : 0.0f;
 }
 
+Texture2D s_motion_vectors;   // z: 1 first person
+uniform float4 ssfx_hud_hemi; // x: how much more of the sky the hands and the weapon see (the player's setting)
+
 uniform float4 xrn_air_on; // x: 1 the passes ran for this view
 
 float2 xrn_air_at(float2 tc, float z, out float3 lamps)
@@ -111,7 +114,11 @@ xrn_combine_out main(xrn_combine_in I)
 		ao = xrn_occlusion(I.tc0.xy);
 
 	L.rgb += SRGBToLinear(saturate(gbd.C)) * max(-L.a, 0.0f); // shines by itself (accum_emissive.ps)
-	float3 color = L.rgb + xrn_ambient(s, gbd.hemi, ao, bounce, near_ao.y);
+	// no reflected light is gathered for hands and weapon: without this they are flat and dark in a room
+	float hemi = gbd.hemi;
+	if (s_motion_vectors.Load(int3(I.pos2d.xy, 0)).z > 0.5f)
+		hemi += 0.4f * ssfx_hud_hemi.x * (1.0f - saturate(dot(env_color.rgb, 0.15f))); // a share of our sky gives more light than of theirs
+	float3 color = L.rgb + xrn_ambient(s, hemi, ao, bounce, near_ao.y);
 	// in very little light the eye's rods take over: they see no colour and are most sensitive to blue-green
 	// (Purkinje effect; J. Ferwerda et al., "A model of visual adaptation for realistic image synthesis", 1996)
 	float lum = dot(color, LUMINANCE_VECTOR);

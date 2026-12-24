@@ -3,6 +3,9 @@
 //   sss_extra.z     random per blade              sss_extra.w  height above the root, m
 // Alpha test with coverage kept in the mips: B. Golus, "Anti-aliased alpha test", 2017.
 #define XRN_AREF
+#ifndef XRN_GRASS_FADE
+#define XRN_GRASS_FADE I.M1.x
+#endif
 #include "xrn_gbuffer.h"
 
 uniform float4 ssfx_floravariation; // tint amount in x (the engine's option, as in the installed grass)
@@ -12,7 +15,7 @@ float xrn_ign(float2 p) { return frac(52.9829189f * frac(dot(p, float2(0.0671105
 xrn_gbuffer main(p_bumped I, float4 pos2d : SV_Position)
 {
 #ifndef XRN_COVERAGE
-	clip(I.M1.x - 0.02f - 0.96f * xrn_ign(floor(pos2d.xy)));
+	clip(XRN_GRASS_FADE - 0.02f - 0.96f * xrn_ign(floor(pos2d.xy)));
 #endif
 
 	float2 tc = I.tcdh.xy;
@@ -25,7 +28,7 @@ xrn_gbuffer main(p_bumped I, float4 pos2d : SV_Position)
 	float mip = max(0.0f, log2(max(max(px.x, px.y), 1.0f)));
 #ifdef XRN_COVERAGE
 	float width = fwidth(base.w); // before any pixel is left out: next to those it is undefined
-	clip(I.M1.x - 0.02f - 0.96f * xrn_ign(floor(pos2d.xy)));
+	clip(XRN_GRASS_FADE - 0.02f - 0.96f * xrn_ign(floor(pos2d.xy)));
 	uint covers = xrn_covered(base.w * (1.0f + mip * 0.2f) - def_aref, width * (1.0f + mip * 0.2f), xrn_dots(pos2d.xy + 7.0f));
 #else
 	clip(base.w * (1.0f + mip * 0.2f) - def_aref);

@@ -34,10 +34,22 @@ float3 xrn_agx(float3 lin)
 	return pow(max(x, 0.0), 2.2); // linear display light
 }
 
+// linear light -> linear display light. The curve runs on each channel by itself, and where it is steep, below the mid
+// tones, it pulls the channels apart: skin, rust and red paint in the shade came out twice as colourful as they are.
+// There the colour stays that of the scene and only the brightness is the curve's; toward the lights the curve's own
+// way to white takes over
+float3 xrn_curve(float3 lin)
+{
+	const float3 luma = float3(0.2126, 0.7152, 0.0722);
+	const float3 c = xrn_agx(lin * XRN_EXPOSURE);
+	const float y = dot(c, luma);
+	return lerp(max(lin, 0.0) * (y / max(dot(lin, luma), 1e-6)), c, smoothstep(0.15, 0.6, y));
+}
+
 void xrn_tonemap(out float4 low, out float4 high, float3 rgb, float scale)
 {
 	const float3 lin = SRGBToLinear(rgb) * SRGBToLinear(scale);
-	low = float4(LinearTosRGB(xrn_agx(lin * XRN_EXPOSURE)), 0);
+	low = float4(LinearTosRGB(xrn_curve(lin)), 0);
 	high = float4(LinearTosRGB(lin) / def_hdr, 0); // bloom source: unchanged convention
 }
 
@@ -45,7 +57,7 @@ void xrn_tonemap(out float4 low, out float4 high, float3 rgb, float scale)
 void xrn_tonemap_linear(out float4 low, out float4 high, float3 rgb, float scale)
 {
 	const float3 lin = rgb * scale;
-	low = float4(LinearTosRGB(xrn_agx(lin * XRN_EXPOSURE)), 0);
+	low = float4(LinearTosRGB(xrn_curve(lin)), 0);
 	high = float4(LinearTosRGB(lin) / def_hdr, 0);
 }
 #endif

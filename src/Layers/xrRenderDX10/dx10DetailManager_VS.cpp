@@ -203,6 +203,7 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 	// Matrices and offsets
 	u32 vOffset = 0;
 	u32 iOffset = 0;
+	u32 vOffsetInst = 0; // in hw_InstVB, which has one copy of each model
 
 	vis_list& list = m_visibles[var_id];
 
@@ -509,7 +510,7 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 								s_gpu_records.emplace_back() = InstanceData{}; // padding, outside every bucket
 							const u32 base = u32(s_gpu_records.size());
 							s_gpu_records.insert(s_gpu_records.end(), hw_InstData.begin(), hw_InstData.end());
-							s_gpu_draws.push_back({O, iPass, base, u32(hw_InstData.size()), vOffset, iOffset});
+							s_gpu_draws.push_back({O, iPass, base, u32(hw_InstData.size()), vOffsetInst, iOffset});
 							hw_InstData.clear();
 						}
 						continue;
@@ -519,11 +520,13 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 					{
 						const u32 n = u32(hw_InstData.size());
 						Device.Statistic->RenderDUMP_DT_Count += n;
-						// the first of the hw_BatchSize copies of the model; the shader ignores the copy index
-						RCache.Render_Instanced(D3DPT_TRIANGLELIST, vOffset, Object.number_vertices, iOffset,
+						// one copy of the model, in the vertex format of these shaders
+						RCache.set_Geometry(hw_InstGeom);
+						RCache.Render_Instanced(D3DPT_TRIANGLELIST, vOffsetInst, Object.number_vertices, iOffset,
 												Object.number_indices / 3, n);
 						RCache.stat.r.s_details.add(n * Object.number_vertices);
 						SRVSManager.SetVSResource(0, nullptr);
+						RCache.set_Geometry(hw_Geom);
 					}
 					continue;
 				}
@@ -549,6 +552,7 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 		}
 		vOffset += hw_BatchSize * Object.number_vertices;
 		iOffset += hw_BatchSize * Object.number_indices;
+		vOffsetInst += Object.number_vertices;
 	}
 #if defined(USE_DX11)
 	if (!s_gpu_draws.empty())
@@ -583,6 +587,7 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 				if (!srv)
 					continue;
 				setup_pass(Object, d.iPass);
+				RCache.set_Geometry(hw_InstGeom);
 				SRVSManager.SetVSResource(0, srv);
 				Device.Statistic->RenderDUMP_DT_Count += d.count;
 				if (culled)
@@ -595,6 +600,7 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 				RCache.stat.r.s_details.add(d.count * Object.number_vertices);
 			}
 			SRVSManager.SetVSResource(0, nullptr);
+			RCache.set_Geometry(hw_Geom);
 		}
 		s_gpu_draws.clear();
 	}

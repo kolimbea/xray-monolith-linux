@@ -1,0 +1,9 @@
+// deffer_intancing_grass.ps: X-Ray Native Realistic: grass of the optional "Grass Instancing" shaders of Screen Space
+// Shaders 24 and Atmospherics (the name is theirs). Their vertex shader stays and tells the fade-in in sss_extra.y.
+// MSAA keeps the installed shader.
+#if defined(USE_MSAA)
+#include "@mods\r3\deffer_intancing_grass.ps"
+#else
+#define XRN_GRASS_FADE I.sss_extra.y
+#include "xrn_grass.h"
+#endif

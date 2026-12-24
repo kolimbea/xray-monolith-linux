@@ -20,6 +20,9 @@ uniform float4 xrn_mirror_on; // x: 1 reflections are drawn for this view
 #endif
 #define XRN_ENV_MIPS 5.0f
 #define XRN_GROUND_ALBEDO float3(0.17f, 0.15f, 0.12f)
+// what comes back from soil, brick and dirty walls is brown, but the eye that lives in this light takes a good part of it
+// for white, as with the blue of the sky and the yellow of bulbs: skin, wood and paint keep their own colour
+float3 xrn_eye_white(float3 light) { return lerp(dot(light, float3(0.2126f, 0.7152f, 0.0722f)).xxx, light, 0.5f); }
 
 // the engine's sky cubes hold only the half above the horizon, stretched over the whole cube
 float3 xrn_sky_dir(float3 d)
@@ -87,6 +90,7 @@ float3 xrn_ambient(xrn_surface_light s, float hemi, float ao, float4 bounce, flo
 {
 	float3 N = normalize(mul((float3x3)m_inv_V, s.N));
 	float3 V = normalize(mul((float3x3)m_inv_V, s.V));
+	bounce.rgb = xrn_eye_white(bounce.rgb);
 	float nv = max(dot(N, V), 1e-3f);
 
 	float3 dome = xrn_sky(normalize(N + float3(0.0f, 0.6f, 0.0f)), XRN_ENV_MIPS);
@@ -98,7 +102,8 @@ float3 xrn_ambient(xrn_surface_light s, float hemi, float ao, float4 bounce, flo
 	                     + SRGBToLinear(L_ambient.rgb) * 0.6f;
 	from_ground *= 1.0f - 0.5f * bounce.a * outdoors; // the ground in view is in the reflected light already
 	from_ground = lerp(from_ground, SRGBToLinear(L_ambient.rgb) * 0.6f, probes);
-	float3 room = xrn_room_light(hemi) * (1.0f - probes);
+	from_ground = xrn_eye_white(from_ground);
+	float3 room = xrn_eye_white(xrn_room_light(hemi)) * (1.0f - probes);
 	// walls get the sky's part, what leans over the ground loses it bit by bit: a step would draw a line round every barrel
 	float3 irradiance = lerp(from_ground, from_sky, saturate(0.5f + 0.5f * N.y) * 0.75f + 0.25f * smoothstep(-0.4f, 0.05f, N.y)) + room;
 

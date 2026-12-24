@@ -32,6 +32,22 @@ struct vertHW
 };
 #pragma pack(pop)
 
+#if defined(USE_DX11)
+// the vertex of the instanced grass shaders (v_detail with USE_DX11)
+static D3DVERTEXELEMENT9 dwDeclInst[] =
+{
+	{0, 0, D3DDECLTYPE_FLOAT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0}, // pos, height in the model
+	{0, 16, D3DDECLTYPE_FLOAT2, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 0}, // uv
+	D3DDECL_END()
+};
+struct vertInst
+{
+	float x, y, z, t;
+	float u, v;
+};
+static_assert(sizeof(vertInst) == 24, "must match dwDeclInst");
+#endif
+
 short QC(float v)
 {
 	int t = iFloor(v * float(quant));
@@ -148,12 +164,37 @@ void CDetailManager::hw_Load_Geom()
 
 	// Declare geometry
 	hw_Geom.create(dwDecl, hw_VB, hw_IB);
+
+#if defined(USE_DX11)
+	xr_vector<vertInst> inst;
+	for (const CDetail* D : objects)
+	{
+		const float height = D->bv_bb.max.y - D->bv_bb.min.y;
+		for (u32 v = 0; v < D->number_vertices; v++)
+		{
+			const auto& src = D->vertices[v];
+			inst.push_back({src.P.x, src.P.y, src.P.z, height > EPS_S ? src.P.y / height : 0.f, src.u, src.v});
+		}
+	}
+	if (!inst.empty())
+	{
+		R_CHK(dx10BufferUtils::CreateVertexBuffer(&hw_InstVB, inst.data(), u32(inst.size() * sizeof(vertInst))));
+		HW.stats_manager.increment_stats_vb(hw_InstVB);
+		hw_InstGeom.create(dwDeclInst, hw_InstVB, hw_IB);
+	}
+#endif
 }
 
 void CDetailManager::hw_Unload()
 {
 	// Destroy VS/VB/IB
 	hw_Geom.destroy();
+#if defined(USE_DX11)
+	hw_InstGeom.destroy();
+	if (hw_InstVB)
+		HW.stats_manager.decrement_stats_vb(hw_InstVB);
+	_RELEASE(hw_InstVB);
+#endif
 	HW.stats_manager.decrement_stats_vb(hw_VB);
 	HW.stats_manager.decrement_stats_ib(hw_IB);
 	_RELEASE(hw_IB);
